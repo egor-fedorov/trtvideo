@@ -123,6 +123,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   longer rebuilds a cached engine in response to unrelated processing errors.
 - Reject explicitly unsupported SDR matrices and unsignallable color tags
   before inference instead of processing with or reporting the wrong matrix.
+- Invalid engines and missing execution contexts raise catchable exceptions
+  instead of exiting an embedding Python process. The CLI still exits with
+  status 1 for these errors.
 - Prevented silent inference corruption when CV-CUDA padded rows beyond the
   stride expected by TensorRT (for example, 854-pixel FP32 input). Linear
   engine bindings now use packed rows and are checked before processing.

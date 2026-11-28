@@ -24,8 +24,8 @@ from trtvideo.pipelines.reporting import (
     summarize_process_timing,
     write_json_document,
 )
-from trtvideo.runtime.bindings import TensorBindingError
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
+from trtvideo.runtime.errors import EngineError
 from trtvideo.video.color import ColorContractError, SdrColorContract
 from trtvideo.video.metadata import VideoMetadata
 from trtvideo.video.nvcodec.bitrate import auto_bitrate_from_source
@@ -96,7 +96,7 @@ class NvcodecPipeline:
             ColorContractError,
             MediaPreservationError,
             ProcessReportingError,
-            TensorBindingError,
+            EngineError,
             VideoProbeError,
         ) as exc:
             raise PipelineError(str(exc)) from exc

@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import cvcuda
 import numpy as np
 import tensorrt as trt
+from check_onnx_provenance import write_input
 from cuda.bindings import runtime as cudart
 
 from trtvideo.runtime.bindings import TensorBindingError
 from trtvideo.runtime.cvcuda_tensorrt import TRT_LOGGER, CvcudaTensorRTRuntime
+from trtvideo.runtime.errors import EngineContractError, EngineLoadError
 
 
 def _build_identity(
@@ -83,7 +87,62 @@ class BindingStridesTest(unittest.TestCase):
                 np.testing.assert_array_equal(actual, expected)
 
     def test_fp32_identity(self) -> None:
+        # A bad job must not terminate the worker or prevent the next inference.
+        with TemporaryDirectory() as directory:
+            broken = Path(directory, "broken.engine")
+            broken.write_bytes(b"not a TensorRT plan")
+            with self.assertRaisesRegex(EngineLoadError, "Failed to load engine"):
+                CvcudaTensorRTRuntime(str(broken))
         self._check_widths(trt.float32, trt.float32)
+
+    def test_null_execution_context(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(trt, "Runtime") as factory:
+            path = Path(directory, "fake.engine")
+            path.touch()
+            engine = factory.return_value.deserialize_cuda_engine.return_value
+            engine.create_execution_context.return_value = None
+            with self.assertRaisesRegex(EngineLoadError, "Cannot create execution context"):
+                CvcudaTensorRTRuntime(str(path))
+            engine.get_tensor_name.assert_not_called()
+
+    def test_unsupported_contract(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory, "gray.engine")
+            _build_identity(path, (1, 1, 32, 32), trt.float32)
+            with self.assertRaisesRegex(EngineContractError, "static single-frame RGB"):
+                CvcudaTensorRTRuntime(str(path))
+
+    def test_cli_engine_error_preserves_output(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_input(root / "input.mp4")
+            (root / "bad.engine").write_bytes(b"not a TensorRT plan")
+            output = root / "output.mp4"
+            output.write_bytes(b"existing output")
+            result = subprocess.run(
+                [
+                    "trtvideo",
+                    "--engine",
+                    "bad.engine",
+                    "--input",
+                    "input.mp4",
+                    "--output",
+                    "output.mp4",
+                    "--max-frames",
+                    "1",
+                    "--result-json",
+                    "-",
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stderr.count("ERROR: Failed to load engine"), 1, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(output.read_bytes(), b"existing output")
 
     def test_rejects_nonlinear_output(self) -> None:
         with TemporaryDirectory() as directory:
