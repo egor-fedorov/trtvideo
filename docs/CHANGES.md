@@ -118,6 +118,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Fixed
 
+- Engine builds honor the same visible GPU index as processing. Demo engines
+  and builder timing caches verify the GPU and runtime before reuse; demo no
+  longer rebuilds a cached engine in response to unrelated processing errors.
 - Reject explicitly unsupported SDR matrices and unsignallable color tags
   before inference instead of processing with or reporting the wrong matrix.
 - Prevented silent inference corruption when CV-CUDA padded rows beyond the

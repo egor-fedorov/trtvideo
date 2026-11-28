@@ -243,6 +243,17 @@ When rebuilding, the engine, requested timing cache and optional manifest
 are staged before replacing the previous files. A cache serialization or
 publication error does not invalidate a previously successful build.
 
+Use the same visible `--gpu-id` for building and processing. The engine
+sidecar records the builder's GPU UUID, name, compute capability and CUDA
+runtime version in addition to TensorRT. These identify the local build;
+the UUID is not included in community report summaries. Running a manually
+selected engine still does not require a sidecar. A requested timing cache
+has its own `<cache>.json` receipt binding its bytes to this GPU and stack,
+not to a single model. Missing or mismatched receipts start a fresh cache;
+`--fresh-timing-cache` explicitly ignores an existing cache on rebuild.
+Older compatibility journals that recorded a different build command cannot
+be resumed with this version: start in a new output directory.
+
 `build-engine` checks the prepared bundle and copies the evidence into
 `.engine.json`; a stale preparation manifest is an error. To link a dynamic
 original to a mixed-precision build, pass `--size` and `--precision` in the

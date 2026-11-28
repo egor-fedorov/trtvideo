@@ -439,6 +439,10 @@ Use `trtvideo demo --root DIR` to keep the cache and output elsewhere,
 `--gpu-id N` to select a visible GPU, or `--force` to rebuild generated
 assets. Keep the root on a mounted host directory so it survives `--rm`;
 use a separate root for each GPU if switching between cards.
+Demo reuses an engine only when the model, engine bytes, GPU UUID, CUDA
+runtime and TensorRT version match. Moving the same card to another visible
+index does not invalidate it. A processing error is reported as-is; it never
+triggers an automatic rebuild. Use `--force` to request one explicitly.
 From a checkout, `make demo` builds the local model-tools image and runs the
 same command; `DEMO_GPU_ID=1` and `DEMO_FORCE=1` are its Make equivalents.
 `make demo-clean` removes the checkout's demo cache. The validation report records
@@ -650,6 +654,13 @@ contract. This step does not require a GPU.
 
 Compilation time depends on the model and GPU. An engine is tied to the
 TensorRT version and GPU class.
+
+`build-engine --gpu-id N` and `trtvideo --gpu-id N` both use the visible CUDA
+index (default 0). For example, with `CUDA_VISIBLE_DEVICES=2,0`, index 1
+selects the second visible card (physical index 0). The optional timing cache
+is reusable across models on the same device and stack. Keep its `.json`
+receipt alongside it: a legacy cache without a receipt is regenerated once,
+and replaced only after a successful build.
 
 ```bash
 docker run --rm --gpus all \

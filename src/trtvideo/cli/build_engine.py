@@ -12,6 +12,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -27,6 +28,7 @@ from trtvideo.models.onnx_bundle import (
     sha256_file,
 )
 from trtvideo.models.onnx_preparation import Preparation, preparation_path, read_preparation
+from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
 
 trt: Any = None
 TRT_LOGGER: Any = None
@@ -183,18 +185,29 @@ def _engine_io_precision(input_dtype: Any, output_dtype: Any) -> str:
     return "mixed"
 
 
-def load_timing_cache(config: Any, timing_cache_path: str | None) -> None:
+def load_timing_cache(
+    config: Any, timing_cache_path: str | None, device: BuildDevice, fresh: bool
+) -> None:
     """Attach an optional TensorRT timing cache to the builder config."""
     if timing_cache_path is None:
         return
 
     cache_data = b""
-    if os.path.exists(timing_cache_path):
-        with open(timing_cache_path, "rb") as f:
-            cache_data = f.read()
-        print(f"  Timing cache: loaded {timing_cache_path} ({len(cache_data)} bytes)")
-    else:
-        print(f"  Timing cache: new cache will be written to {timing_cache_path}")
+    if not fresh and Path(timing_cache_path).is_file():
+        try:
+            record = json.loads(Path(f"{timing_cache_path}.json").read_bytes())
+        except (FileNotFoundError, ValueError):
+            record = None
+        if (
+            isinstance(record, dict)
+            and record.get("schema_version") == 1
+            and device.matches(record)
+        ):
+            candidate = Path(timing_cache_path).read_bytes()
+            if hashlib.sha256(candidate).hexdigest() == record.get("sha256"):
+                cache_data = candidate
+    action = "reusing verified" if cache_data else "starting fresh at"
+    print(f"  Timing cache: {action} {timing_cache_path}")
 
     cache = config.create_timing_cache(cache_data)
     if cache is None or not config.set_timing_cache(cache, False):
@@ -238,9 +251,10 @@ def write_engine_manifest(
     precision: str,
     io_precision: str,
     timing_cache_path: str | None,
+    device: BuildDevice,
 ) -> dict[str, Any]:
     """Write a sidecar manifest with engine compatibility metadata."""
-    manifest = {
+    manifest: dict[str, Any] = {
         "schema_version": 1,
         "engine_path": engine_path,
         "engine_sha256": sha256_file(staged_engine),
@@ -248,7 +262,7 @@ def write_engine_manifest(
         "model_sha256": onnx_identity["graph_sha256"],
         "onnx_bundle": onnx_identity,
         "onnx_opset": None,
-        "tensorrt_version": trt.__version__,
+        **device.metadata(),
         "precision": precision,
         "io_precision": io_precision,
         "input": {
@@ -267,8 +281,6 @@ def write_engine_manifest(
         "timing_cache": timing_cache_path,
         "preprocess_version": "uint8_to_float_0_1",
         "postprocess_version": "float_0_1_to_uint8",
-        "cuda_version": None,
-        "gpu_compute_capability": None,
     }
     if preparation is not None:
         manifest["onnx_preparation"] = preparation
@@ -287,6 +299,9 @@ def build_engine(
     max_shape: ShapeArg | None = None,
     timing_cache_path: str | None = None,
     manifest_path: str | None = None,
+    *,
+    gpu_id: int = 0,
+    fresh_timing_cache: bool = False,
 ) -> bool:
     """Compile an ONNX file to a TensorRT engine.
 
@@ -307,8 +322,11 @@ def build_engine(
     source_identity = bundle.identity()
     engine_dest = Path(engine_path)
     cache_dest = Path(timing_cache_path) if timing_cache_path is not None else None
+    cache_record = Path(f"{cache_dest}.json") if cache_dest is not None else None
     manifest_dest = Path(manifest_path) if manifest_path is not None else None
-    outputs = [dest for dest in (engine_dest, cache_dest, manifest_dest) if dest is not None]
+    outputs = [
+        dest for dest in (engine_dest, cache_dest, cache_record, manifest_dest) if dest is not None
+    ]
     validate_destinations(
         outputs,
         [
@@ -319,6 +337,7 @@ def build_engine(
     )
     preparation = read_preparation(source, source_identity)
     _load_tensorrt()
+    device = inspect_build_device(gpu_id, select=True)
     builder = trt.Builder(TRT_LOGGER)
     network = builder.create_network()
     parser = trt.OnnxParser(network, TRT_LOGGER)
@@ -332,7 +351,7 @@ def build_engine(
 
     # Builder config
     config = builder.create_builder_config()
-    load_timing_cache(config, timing_cache_path)
+    load_timing_cache(config, timing_cache_path, device, fresh_timing_cache)
 
     # 8 GB workspace for intermediate buffers during optimization
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 8 << 30)  # 8 GB
@@ -394,8 +413,21 @@ def build_engine(
 
     with staged_build(outputs) as staged:
         size_mb = staged[engine_dest].write_bytes(serialized_engine) / (1024 * 1024)
-        if cache_dest is not None:
+        if cache_dest is not None and cache_record is not None:
             save_timing_cache(config, staged[cache_dest])
+            staged[cache_record].write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        **device.metadata(),
+                        "sha256": sha256_file(staged[cache_dest]),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         if manifest_dest is not None:
             write_engine_manifest(
                 manifest_path=staged[manifest_dest],
@@ -410,6 +442,7 @@ def build_engine(
                 precision=precision,
                 io_precision=io_precision,
                 timing_cache_path=timing_cache_path,
+                device=device,
             )
     print(f"  Engine saved: {engine_path} ({size_mb:.1f} MB)")
     if cache_dest is not None:
@@ -422,6 +455,10 @@ def build_engine(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build TensorRT engine from ONNX")
     parser.add_argument("onnx", help="Path to ONNX file")
+    parser.add_argument("--gpu-id", type=int, default=0, help="Visible CUDA GPU index (default: 0)")
+    parser.add_argument(
+        "--fresh-timing-cache", action="store_true", help="Do not load the existing --timing-cache"
+    )
     parser.add_argument(
         "-o", "--output", default=None, help="Path to .engine file (default: next to ONNX)"
     )
@@ -456,6 +493,10 @@ def main() -> None:
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
     args = parser.parse_args()
+    if args.gpu_id < 0 or (args.fresh_timing_cache and not args.timing_cache):
+        parser.error(
+            "--gpu-id must be non-negative and --fresh-timing-cache requires --timing-cache"
+        )
 
     if not os.path.exists(args.onnx):
         print(f"ERROR: File not found: {args.onnx}")
@@ -489,8 +530,10 @@ def main() -> None:
             parsed_max,
             timing_cache_path=args.timing_cache,
             manifest_path=manifest_path,
+            gpu_id=args.gpu_id,
+            fresh_timing_cache=args.fresh_timing_cache,
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(f"ERROR: {exc}")
     if not success:
         sys.exit(1)

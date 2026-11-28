@@ -293,7 +293,7 @@ def test_engine_build_uses_selected_gpu(tmp_path: Path) -> None:
     plan = build_plan(options, onnx_inspector=lambda _path: _static_contract())
 
     engine_command = plan.steps[2].command
-    assert engine_command[:3] == ("env", "CUDA_VISIBLE_DEVICES=3", "build-engine")
+    assert engine_command[:3] == ("build-engine", "--gpu-id", "3")
 
 
 def test_dynamic_onnx_requires_scale_when_metadata_cannot_prove_it(tmp_path: Path) -> None:

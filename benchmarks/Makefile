@@ -141,6 +141,7 @@ build-project-engine:
 	docker run --rm --gpus all --user "$$(id -u):$$(id -g)" \
 		-v "$(ROOT)/models:/app/models" \
 		$(BENCHMARK_IMAGE) build-engine \
+			--gpu-id $(GPU_ID) \
 			/app/$(ONNX) \
 			-o /app/$(ENGINE) \
 			--timing-cache /app/$(TRT_TIMING_CACHE)

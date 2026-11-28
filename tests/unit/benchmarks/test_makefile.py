@@ -23,6 +23,7 @@ def test_project_engine_build_has_overridable_versioned_timing_cache() -> None:
 
     assert f"TRT_TIMING_CACHE ?= models/cache/benchmark-trt{version}.cache" in source
     assert "--timing-cache /app/$(TRT_TIMING_CACHE)" in recipe("build-project-engine")
+    assert "--gpu-id $(GPU_ID)" in recipe("build-project-engine")
 
 
 def test_benchmark_build_uses_its_declared_base_instead_of_the_production_default() -> None:

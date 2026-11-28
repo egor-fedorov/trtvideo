@@ -450,9 +450,9 @@ def build_plan(
         )
 
     build_command = [
-        "env",
-        f"CUDA_VISIBLE_DEVICES={options.gpu_id}",
         "build-engine",
+        "--gpu-id",
+        str(options.gpu_id),
         str(build_source),
         "--output",
         str(paths.engine),
