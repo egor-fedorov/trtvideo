@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -32,6 +31,7 @@ from benchmarks.scripts.runtime.environment import (
 )
 from benchmarks.scripts.runtime.io import write_json_target, write_summary_target
 from benchmarks.scripts.runtime.nvml import NvmlSampler, summarize_samples, write_samples
+from benchmarks.scripts.runtime.process import ProcessResult, run_logged
 from benchmarks.scripts.runtime.suite import (
     SuitePolicy,
     SuiteRunner,
@@ -106,18 +106,8 @@ def _run_trtexec(
     *,
     stdout_path: Path,
     stderr_path: Path,
-) -> tuple[int, float]:
-    start = time.perf_counter()
-    try:
-        with (
-            stdout_path.open("w", encoding="utf-8") as stdout,
-            stderr_path.open("w", encoding="utf-8") as stderr,
-        ):
-            result = subprocess.run(command, stdout=stdout, stderr=stderr, check=False)
-    except OSError as exc:
-        stderr_path.write_text(f"Failed to start trtexec: {exc}\n", encoding="utf-8")
-        return 127, time.perf_counter() - start
-    return result.returncode, time.perf_counter() - start
+) -> ProcessResult:
+    return run_logged([command], stdout_path, stderr_path, label="trtexec")
 
 
 def build_plan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -192,16 +182,18 @@ def _run_one(context: TrtexecRunContext, run_index: int) -> dict[str, Any]:
     )
     cpu_before = snapshot_child_cpu()
     context.sampler.start(time.perf_counter())
-    sample_origin = time.perf_counter()
     try:
-        returncode, wall_time = _run_trtexec(
+        result = _run_trtexec(
             command,
             stdout_path=stdout_path,
             stderr_path=stderr_path,
         )
     finally:
         cpu_after = snapshot_child_cpu()
-        samples = context.sampler.samples_relative_to(context.sampler.stop(), sample_origin)
+        raw_samples = context.sampler.stop()
+    returncode = result.returncode
+    wall_time = (result.process_finished_ns - result.process_started_ns) / 1e9
+    samples = context.sampler.samples_relative_to(raw_samples, result.process_started_ns / 1e9)
     cpu_summary = summarize_child_cpu(
         cpu_before,
         cpu_after,
@@ -218,6 +210,8 @@ def _run_one(context: TrtexecRunContext, run_index: int) -> dict[str, Any]:
     parsed: dict[str, float] = {}
     if returncode != 0:
         errors.append(f"trtexec exited with code {returncode}")
+        if result.timeout_seconds is not None:
+            errors.append(f"trtexec timed out after {result.timeout_seconds}s")
     else:
         try:
             parsed = parse_trtexec_output(combined_output)
@@ -251,7 +245,7 @@ def _run_one(context: TrtexecRunContext, run_index: int) -> dict[str, Any]:
         "metrics": {
             **parsed,
             "process_wall_time_sec": wall_time,
-            "processed_iterations": parameters["frames"],
+            "processed_iterations": parameters["frames"] if not returncode else None,
             "cpu": cpu_summary,
             "nvml": nvml,
             "nvml_scope": "process-including-setup-and-warmup",

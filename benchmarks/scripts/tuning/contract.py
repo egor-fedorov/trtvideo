@@ -134,6 +134,18 @@ class MeasurementPolicy:
     idle_seconds: float
     bitrate_validation: bool
 
+    def suite_parameters(self) -> dict[str, int | float | bool]:
+        return {
+            "frames": self.measured_frames,
+            "warmup_frames": self.warmup_frames,
+            "initial_runs": self.initial_runs,
+            "extra_runs_on_spread": self.extra_runs_on_spread,
+            "spread_threshold": self.spread_threshold,
+            "max_relative_spread": self.max_relative_spread,
+            "idle_seconds": self.idle_seconds,
+            "bitrate_validation": self.bitrate_validation,
+        }
+
     @classmethod
     def from_dict(cls, value: dict[str, Any], *, field: str) -> MeasurementPolicy:
         extra_runs = value.get("extra_runs_on_spread")

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -64,6 +66,47 @@ def test_summarize_samples_allows_fixed_power_cap() -> None:
 
     assert result["valid"] is True
     assert result["power"]["power_cap_observed"] is True
+
+
+def test_missing_throttle_mask_is_not_measured_zero(tmp_path):
+    nvml = ModuleType("fake_nvml")
+    missing = nvml_module.decode_throttle_reasons(nvml, None)
+    measured_zero = nvml_module.decode_throttle_reasons(nvml, 0)
+    assert missing is None and measured_zero == ()
+    readings = [
+        replace(sample(0, 100, compute_processes=0), throttle_reasons=missing),
+        replace(sample(1, 100), throttle_reasons=measured_zero),
+    ]
+    result = summarize_samples(readings, wall_time_sec=1, frames=10)
+    assert not result["valid"] and any(
+        "throttle reasons unavailable" in e for e in result["errors"]
+    )
+    path = tmp_path / "samples.jsonl"
+    nvml_module.write_samples(path, readings)
+    assert [json.loads(line)["throttle_reasons"] for line in path.read_text().splitlines()] == [
+        None,
+        [],
+    ]
+
+
+@pytest.mark.parametrize("times", [[0], [0.5], [0.5, 0.5], [-2, -1], [2, 3]])
+def test_integration_endpoints_cannot_supply_missing_measurements(times):
+    result = summarize_samples(
+        [sample(t, 120, compute_processes=0) for t in times], wall_time_sec=1, frames=10
+    )
+    assert not result["valid"]
+    assert result["power"]["energy_j"] is None
+    assert result["sample_interval_observed_ms"] is None
+
+
+def test_sample_interval_uses_raw_clock_not_clamped_endpoints():
+    result = summarize_samples(
+        [sample(-0.1, 100, compute_processes=0), sample(1.1, 100)], wall_time_sec=1, frames=10
+    )
+    assert result["valid"]
+    assert result["sample_count"] == 2
+    assert result["sample_interval_observed_ms"] == pytest.approx(1200)
+    assert result["power"]["energy_j"] == pytest.approx(100)
 
 
 def test_summarize_samples_rejects_thermal_throttle() -> None:

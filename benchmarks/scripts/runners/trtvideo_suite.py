@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +12,7 @@ from benchmarks.scripts.runtime.environment import (
     collect_environment,
     sanitize_command,
 )
+from benchmarks.scripts.runtime.process import run_logged
 from benchmarks.scripts.runtime.suite import SuitePolicy
 from benchmarks.scripts.runtime.video_suite import (
     ProcessInvocation,
@@ -238,23 +237,7 @@ def run_child(
     stderr_path: Path,
 ) -> ProcessResult:
     """Run one child process while keeping terminal output out of timed measurements."""
-    stdout_path.parent.mkdir(parents=True, exist_ok=True)
-    started_ns = time.perf_counter_ns()
-    try:
-        with (
-            stdout_path.open("w", encoding="utf-8") as stdout,
-            stderr_path.open("w", encoding="utf-8") as stderr,
-        ):
-            process = subprocess.Popen(command, stdout=stdout, stderr=stderr, text=True)
-            returncode = process.wait()
-    except OSError as exc:
-        stderr_path.write_text(f"Failed to start child process: {exc}\n", encoding="utf-8")
-        returncode = 127
-    return ProcessResult(
-        returncode=returncode,
-        process_started_ns=started_ns,
-        process_finished_ns=time.perf_counter_ns(),
-    )
+    return run_logged([command], stdout_path, stderr_path, label="child process")
 
 
 def run_one(

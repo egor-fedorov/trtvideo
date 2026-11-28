@@ -455,6 +455,12 @@ complete, and every referenced artifact is unchanged.
 
 ## Timing Contract
 
+Each warmup or measured video invocation and each diagnostic trtexec invocation
+has a wall-clock deadline (default 1800 seconds). Set the positive integer
+`TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS` in the host environment to override it.
+On expiry the runner kills the subprocess groups, preserves their logs and
+marks the run invalid. The deadline does not truncate a valid FPS measurement.
+
 The primary metric is full-process end-to-end FPS. An external monotonic timer
 includes startup, decode, colorspace conversion, inference, encode, flush, and
 mux.
@@ -643,6 +649,12 @@ with identical recorded fields; moving to another host still requires a fresh
 session rather than reusing preflight or search results.
 
 ## Validity And Success
+
+Power integration requires at least two actual power readings at distinct
+times. Extending a reading to a process boundary does not create a sample.
+A missing throttle mask is recorded as JSON `null` and invalidates the run;
+an empty list means NVML reported no active reasons. These rules do not
+retroactively change previously published evidence.
 
 A run is invalid when assets/contracts do not match, output validation fails,
 unrelated GPU activity is present, thermal/hardware slowdown occurs, the

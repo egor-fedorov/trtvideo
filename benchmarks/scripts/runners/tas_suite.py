@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +17,7 @@ from benchmarks.scripts.runtime.environment import (
     sanitize_command,
     write_json,
 )
+from benchmarks.scripts.runtime.process import run_logged
 from benchmarks.scripts.runtime.suite import SuitePolicy
 from benchmarks.scripts.runtime.video_suite import (
     ProcessInvocation,
@@ -153,21 +152,7 @@ def run_tas_command(spec: CommandSpec, stdout_path: Path, stderr_path: Path) -> 
     """Time the adapter's full lifetime; it must wait for every upstream subprocess."""
     if len(spec) != 1 or not spec[0]:
         raise CompetitorError("TAS requires one argv-only subprocess adapter command")
-    stdout_path.parent.mkdir(parents=True, exist_ok=True)
-    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-        started_ns = time.perf_counter_ns()
-        try:
-            process = subprocess.Popen(spec[0], stdout=stdout, stderr=stderr)
-            returncode = process.wait()
-        except OSError as exc:
-            stderr.write(f"Failed to start TAS adapter: {exc}\n".encode())
-            returncode = 127
-        finished_ns = time.perf_counter_ns()
-    return ProcessResult(
-        returncode=returncode,
-        process_started_ns=started_ns,
-        process_finished_ns=finished_ns,
-    )
+    return run_logged(spec, stdout_path, stderr_path, label="TAS adapter")
 
 
 def _contract(config: TasSuiteConfig, frames: int, *, bitrate: bool) -> OutputContract:

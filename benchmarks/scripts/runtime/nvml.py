@@ -31,7 +31,7 @@ class NvmlSample:
     power_limit_w: float | None
     compute_process_count: int | None
     graphics_process_count: int | None
-    throttle_reasons: tuple[str, ...]
+    throttle_reasons: tuple[str, ...] | None
 
 
 _THROTTLE_CONSTANTS = {
@@ -64,10 +64,10 @@ def _safe_call(function, *args, default=None):
         return default
 
 
-def decode_throttle_reasons(nvml: ModuleType, mask: int | None) -> tuple[str, ...]:
+def decode_throttle_reasons(nvml: ModuleType, mask: int | None) -> tuple[str, ...] | None:
     """Translate an NVML bit mask without persisting opaque numeric values."""
     if mask is None:
-        return ()
+        return None
     reasons = []
     for name, constant_name in _THROTTLE_CONSTANTS.items():
         constant = getattr(nvml, constant_name, 0)
@@ -99,7 +99,11 @@ def summarize_samples(
     ordered = sorted(samples, key=lambda sample: sample.relative_sec)
     before_start = [sample for sample in ordered if sample.relative_sec <= 0]
     after_end = [sample for sample in ordered if sample.relative_sec >= wall_time_sec]
-    bounded = [sample for sample in ordered if 0 < sample.relative_sec < wall_time_sec]
+    interior = [sample for sample in ordered if 0 < sample.relative_sec < wall_time_sec]
+    observed = before_start[-1:] + interior + after_end[:1]
+    observed_times = sorted({sample.relative_sec for sample in observed})
+    sufficient_power = len({s.relative_sec for s in observed if s.power_w is not None}) >= 2
+    bounded = list(interior)
     if before_start:
         bounded.insert(0, replace(before_start[-1], relative_sec=0.0))
     elif ordered:
@@ -113,8 +117,8 @@ def summarize_samples(
 
     power_samples = [sample for sample in bounded if sample.power_w is not None]
     memory_samples = [sample for sample in bounded if sample.memory_used_mib is not None]
-    if len(power_samples) < 2:
-        errors.append("NVML power sampling requires at least two samples")
+    if not sufficient_power:
+        errors.append("NVML power sampling requires at least two distinct observed power samples")
     if not memory_samples:
         errors.append("NVML memory usage is unavailable")
 
@@ -139,7 +143,11 @@ def summarize_samples(
         if peak_memory is not None and baseline_memory is not None
         else None
     )
-    throttle_reasons = sorted({reason for sample in bounded for reason in sample.throttle_reasons})
+    if any(sample.throttle_reasons is None for sample in observed):
+        errors.append("NVML throttle reasons unavailable during measurement")
+    throttle_reasons = sorted(
+        {reason for sample in observed for reason in sample.throttle_reasons or ()}
+    )
     invalid_throttle = sorted(set(throttle_reasons) & _INVALID_THROTTLE_REASONS)
     if invalid_throttle:
         errors.append(f"Invalid throttle reasons observed: {', '.join(invalid_throttle)}")
@@ -211,15 +219,19 @@ def summarize_samples(
     return {
         "valid": not errors,
         "errors": errors,
-        "sample_count": len(bounded),
+        "sample_count": len(observed),
         "sample_interval_observed_ms": (
-            1000 * wall_time_sec / (len(bounded) - 1) if len(bounded) > 1 else None
+            1000 * (observed_times[-1] - observed_times[0]) / (len(observed_times) - 1)
+            if len(observed_times) > 1
+            else None
         ),
         "power": {
-            "average_w": energy_j / wall_time_sec if wall_time_sec > 0 else None,
+            "average_w": energy_j / wall_time_sec
+            if sufficient_power and wall_time_sec > 0
+            else None,
             "peak_w": max(powers, default=None),
-            "energy_j": energy_j,
-            "joules_per_frame": energy_j / frames if frames > 0 else None,
+            "energy_j": energy_j if sufficient_power else None,
+            "joules_per_frame": energy_j / frames if sufficient_power and frames > 0 else None,
             "power_cap_observed": "sw_power_cap" in throttle_reasons,
             "limit_w": power_limits[0] if len(power_limits) == 1 else None,
         },
@@ -260,7 +272,6 @@ def write_samples(path: Path, samples: list[NvmlSample]) -> None:
     with path.open("w", encoding="utf-8") as output:
         for sample in samples:
             value = asdict(sample)
-            value["throttle_reasons"] = list(sample.throttle_reasons)
             json.dump(value, output, sort_keys=True)
             output.write("\n")
 
