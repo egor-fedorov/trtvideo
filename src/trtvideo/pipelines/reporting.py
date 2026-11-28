@@ -9,6 +9,9 @@ from pathlib import Path
 from types import TracebackType
 from typing import TextIO
 
+from trtvideo.pipelines.config import ProcessConfig
+from trtvideo.video.metadata import VideoMetadata
+
 PROCESS_RESULT_DOCUMENT_TYPE = "trtvideo-process-result"
 PROCESS_RESULT_SCHEMA_VERSION = 1
 PROGRESS_EVENT_DOCUMENT_TYPE = "trtvideo-progress-event"
@@ -164,6 +167,88 @@ def summarize_process_timing(
         pipeline_wall_sec=pipeline_wall_sec,
         pipeline_wall_fps=processed_frames / pipeline_wall_sec if pipeline_wall_sec > 0 else 0.0,
     )
+
+
+def print_process_summary(config: ProcessConfig, summary: ProcessTimingSummary) -> None:
+    if config.quiet or summary.processed_frames == 0:
+        return
+
+    print(f"\n{'=' * 50}", file=sys.stderr)
+    print(f"Frames processed: {summary.processed_frames}", file=sys.stderr)
+    print(
+        f"Frame loop:       {summary.frame_loop_sec:.1f}s ({summary.frame_loop_fps:.1f} FPS)",
+        file=sys.stderr,
+    )
+    print(
+        f"Active pipeline:  {summary.active_pipeline_sec:.1f}s "
+        f"({summary.active_pipeline_fps:.1f} FPS)",
+        file=sys.stderr,
+    )
+    print(
+        f"Pipeline wall:    {summary.pipeline_wall_sec:.1f}s ({summary.pipeline_wall_fps:.1f} FPS)",
+        file=sys.stderr,
+    )
+    if config.verbose:
+        print(
+            "Frame body:       "
+            f"avg {summary.average_frame_processing_sec:.3f}s, "
+            f"post-warmup {summary.post_warmup_average_frame_processing_sec:.3f}s, "
+            f"min/max {summary.min_frame_processing_sec:.3f}s / "
+            f"{summary.max_frame_processing_sec:.3f}s "
+            f"({summary.warmup_frames_excluded} excluded)",
+            file=sys.stderr,
+        )
+    print(f"Output file:      {config.output_path}", file=sys.stderr)
+    print(f"{'=' * 50}", file=sys.stderr)
+
+
+def write_process_result(
+    config: ProcessConfig,
+    summary: ProcessTimingSummary,
+    *,
+    info: VideoMetadata,
+    gpu_name: str,
+    output_width: int,
+    output_height: int,
+) -> None:
+    destination = config.result_json_path
+    if destination is None:
+        return
+    report: dict[str, object] = {
+        "document_type": PROCESS_RESULT_DOCUMENT_TYPE,
+        "schema_version": PROCESS_RESULT_SCHEMA_VERSION,
+        "status": "completed",
+        "engine": {"path": str(config.engine_path)},
+        "gpu": {
+            "id": config.gpu_id,
+            "name": gpu_name,
+        },
+        "input": {
+            "path": str(config.input_path),
+            "width": info.width,
+            "height": info.height,
+            "fps": info.fps,
+            "frame_rate": info.fps_str,
+            "frame_count": info.nb_frames,
+        },
+        "output": {
+            "path": str(config.output_path),
+            "width": output_width,
+            "height": output_height,
+            "fps": info.fps,
+            "frame_rate": info.fps_str,
+            "frame_count": summary.processed_frames,
+            "codec": config.codec,
+        },
+        "request": {
+            "max_frames": config.max_frames or None,
+            "warmup_frames": config.warmup_frames,
+            "log_interval": config.log_interval,
+        },
+        "processed_frames": summary.processed_frames,
+        "timing": summary.as_json(),
+    }
+    write_json_document(destination, report)
 
 
 def _format_duration(seconds: float | None) -> str:

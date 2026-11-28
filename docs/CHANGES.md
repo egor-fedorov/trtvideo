@@ -131,8 +131,14 @@ Before `1.0.0`, use pragmatic semantic versioning:
   engine bindings now use packed rows and are checked before processing.
 - Failed `build-engine` rebuilds no longer overwrite a working engine, timing
   cache or manifest. A requested cache must be successfully serialized.
-- Fixed `compatibility-check --resume` reusing stale results after an external
-  ONNX weight file changed. Older journals require a new output directory.
+- Compatibility resume verifies external ONNX weights and the physical GPU
+  used for the run. Older journals require a new output directory.
+- Compatibility input preparation rejects overlapping paths and preserves the
+  previous video and manifest on failure.
+- Benchmarks reject unavailable throttle telemetry and insufficient real power
+  readings. A configurable per-process deadline prevents stalled runs from
+  blocking a campaign indefinitely.
+- Stage profiles report an unavailable allocator peak as JSON `null`, not zero.
 - Fixed manual compatibility reports accepting an unrelated engine with the
   same tensor shapes. Reports now verify direct and prepared ONNX builds
   against the claimed model or its specific checkpoint export.

@@ -216,7 +216,3 @@ class CvcudaTensorRTRuntime:
     def create_timing_event(self) -> CudaEvent:
         """Create a CUDA event compatible with ProfileCollector."""
         return CudaEvent()
-
-    def peak_memory_allocated_mb(self) -> float:
-        """CV-CUDA does not expose allocator peak usage; benchmark NVML does."""
-        return 0.0

@@ -21,7 +21,7 @@ src/trtvideo/
   demo/         pinned quick-demo assets, orchestration, and media validation
   diagnostics/  opt-in stage timing and external profiler markers
   pipelines/    typed process configuration, orchestration, and reporting
-  runtime/      TensorRT runtime and the common RuntimeEngine protocol
+  runtime/      TensorRT execution, CUDA device identity, and tensor bindings
   video/        generic video metadata, frame iteration, and output contracts
     nvcodec/     NVDEC surfaces, CV-CUDA processing, and NVENC policy
     output/      preservation policy, FFmpeg muxing, and atomic publication
