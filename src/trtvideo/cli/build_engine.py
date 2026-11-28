@@ -20,7 +20,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from trtvideo.models.build_outputs import staged_build, validate_destinations
+from trtvideo.artifacts import staged_outputs, validate_destinations
 from trtvideo.models.onnx_bundle import (
     OnnxBundleError,
     OnnxIdentity,
@@ -411,7 +411,7 @@ def build_engine(
     if manifest_path is not None and inspect_onnx_bundle(source).identity() != source_identity:
         raise OnnxBundleError("ONNX graph or external data changed during the engine build")
 
-    with staged_build(outputs) as staged:
+    with staged_outputs(outputs) as staged:
         size_mb = staged[engine_dest].write_bytes(serialized_engine) / (1024 * 1024)
         if cache_dest is not None and cache_record is not None:
             save_timing_cache(config, staged[cache_dest])
