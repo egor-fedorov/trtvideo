@@ -59,6 +59,7 @@ from trtvideo.models.export_conformance import (
     export_tool_versions,
     validate_conformance_report,
 )
+from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
 
 
 def _sha256_file(path: Path) -> str:
@@ -215,21 +216,22 @@ def _valid_export_conformance(paths: DemoPaths) -> bool:
     return True
 
 
-def _valid_engine_cache(paths: DemoPaths) -> bool:
+def _valid_engine_cache(paths: DemoPaths, device: BuildDevice) -> bool:
     if not paths.engine.is_file() or not paths.engine_manifest.is_file():
         return False
     try:
-        import tensorrt as trt
-
         manifest = json.loads(paths.engine_manifest.read_text(encoding="utf-8"))
-    except (ImportError, OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return False
     return (
-        manifest.get("engine_sha256") == _sha256_file(paths.engine)
+        isinstance(manifest, dict)
+        and device.matches(manifest)
+        and manifest.get("engine_sha256") == _sha256_file(paths.engine)
         and manifest.get("model_sha256") == _sha256_file(paths.fp16_onnx)
-        and manifest.get("tensorrt_version") == trt.__version__
-        and manifest.get("input", {}).get("shape") == [1, 3, DEMO_INPUT_HEIGHT, DEMO_INPUT_WIDTH]
-        and manifest.get("output", {}).get("shape") == [1, 3, DEMO_OUTPUT_HEIGHT, DEMO_OUTPUT_WIDTH]
+        and isinstance(manifest.get("input"), dict)
+        and manifest["input"].get("shape") == [1, 3, DEMO_INPUT_HEIGHT, DEMO_INPUT_WIDTH]
+        and isinstance(manifest.get("output"), dict)
+        and manifest["output"].get("shape") == [1, 3, DEMO_OUTPUT_HEIGHT, DEMO_OUTPUT_WIDTH]
     )
 
 
@@ -343,44 +345,34 @@ def _prepare_model(paths: DemoPaths, *, force: bool) -> None:
     )
 
 
-def _build_engine(paths: DemoPaths, *, gpu_id: int, force: bool) -> bool:
-    reused = not force and _valid_engine_cache(paths)
-    if reused:
+def _build_engine(paths: DemoPaths, *, gpu_id: int, force: bool) -> None:
+    try:
+        device = inspect_build_device(gpu_id)
+    except RuntimeError as exc:
+        raise DemoError(str(exc)) from exc
+    if not force and _valid_engine_cache(paths, device):
         print(f"Using validated engine cache: {paths.engine}")
-        return True
-
-    # build-engine uses its first visible device; keep the caller's CUDA ordering.
-    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
-    device = str(gpu_id)
-    if mask is not None:
-        devices = mask.split(",")
-        if gpu_id >= len(devices) or devices[gpu_id].strip() in {"", "-1"}:
-            raise DemoError(f"GPU {gpu_id} is not visible in CUDA_VISIBLE_DEVICES={mask}")
-        device = devices[gpu_id].strip()
+        return
 
     paths.engine.parent.mkdir(parents=True, exist_ok=True)
     paths.timing_cache.parent.mkdir(parents=True, exist_ok=True)
-    paths.engine.unlink(missing_ok=True)
-    paths.engine_manifest.unlink(missing_ok=True)
-    if force:
-        paths.timing_cache.unlink(missing_ok=True)
     _run(
         [
-            "env",
-            f"CUDA_VISIBLE_DEVICES={device}",
             sys.executable,
             "-m",
             "trtvideo.cli.build_engine",
+            "--gpu-id",
+            str(gpu_id),
             str(paths.fp16_onnx),
             "--output",
             str(paths.engine),
             "--timing-cache",
             str(paths.timing_cache),
+            *(["--fresh-timing-cache"] if force else []),
         ]
     )
-    if not _valid_engine_cache(paths):
+    if not _valid_engine_cache(paths, device):
         raise DemoError("TensorRT engine or sidecar failed cache validation")
-    return False
 
 
 def process_command(paths: DemoPaths, gpu_id: int) -> list[str]:
@@ -404,17 +396,9 @@ def process_command(paths: DemoPaths, gpu_id: int) -> list[str]:
     ]
 
 
-def _run_process(paths: DemoPaths, *, gpu_id: int, engine_reused: bool) -> None:
+def _run_process(paths: DemoPaths, *, gpu_id: int) -> None:
     paths.output_video.parent.mkdir(parents=True, exist_ok=True)
-    command = process_command(paths, gpu_id)
-    try:
-        _run(command)
-    except DemoError:
-        if not engine_reused:
-            raise
-        print("Cached engine failed at runtime; rebuilding it for the current GPU...")
-        _build_engine(paths, gpu_id=gpu_id, force=True)
-        _run(command)
+    _run(process_command(paths, gpu_id))
 
 
 def _write_report(
@@ -488,8 +472,8 @@ def run_demo(root: Path, *, gpu_id: int, force: bool) -> DemoPaths:
     download_video(paths.source_video, force=force)
     input_observed = _prepare_input(paths, force=force)
     _prepare_model(paths, force=force)
-    engine_reused = _build_engine(paths, gpu_id=gpu_id, force=force)
-    _run_process(paths, gpu_id=gpu_id, engine_reused=engine_reused)
+    _build_engine(paths, gpu_id=gpu_id, force=force)
+    _run_process(paths, gpu_id=gpu_id)
     output_observed = validate_demo_video(
         paths.output_video,
         DemoVideoContract(DEMO_OUTPUT_WIDTH, DEMO_OUTPUT_HEIGHT),

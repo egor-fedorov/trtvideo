@@ -9,6 +9,9 @@ import pytest
 
 from trtvideo.cli import build_engine
 from trtvideo.models.build_outputs import validate_destinations
+from trtvideo.runtime.build_device import BuildDevice
+
+DEVICE = BuildDevice("GPU-A", "test GPU", "8.9", 13050, "test")
 
 
 @pytest.fixture
@@ -24,11 +27,21 @@ def build(tmp_path, monkeypatch, make_weighted_onnx):
     builder.build_serialized_network.return_value = b"new engine"
     config.get_timing_cache.return_value.serialize.return_value = b"new cache"
     monkeypatch.setattr(build_engine, "trt", trt)
+
+    def identify(gpu_id, *, select):
+        assert select and gpu_id == 1
+        return DEVICE
+
+    monkeypatch.setattr(build_engine, "inspect_build_device", identify)
     paths = [tmp_path / "engine", tmp_path / "cache", tmp_path / "subdir" / "manifest"]
 
     def run():
         return build_engine.build_engine(
-            str(source), str(paths[0]), timing_cache_path=str(paths[1]), manifest_path=str(paths[2])
+            str(source),
+            str(paths[0]),
+            timing_cache_path=str(paths[1]),
+            manifest_path=str(paths[2]),
+            gpu_id=1,
         )
 
     return run, paths, config
@@ -41,13 +54,17 @@ def test_build_publishes_final_paths_and_hash(build):
     assert record["engine_sha256"] == hashlib.sha256(engine.read_bytes()).hexdigest()
     assert record["engine_path"] == str(engine)
     assert record["timing_cache"] == str(cache)
+    assert DEVICE.matches(record)
     assert cache.read_bytes() == b"new cache"
 
 
 @pytest.mark.parametrize("previous", [False, True])
-@pytest.mark.parametrize("failure", ["create", "attach", "get", "serialize", "cache", "manifest"])
+@pytest.mark.parametrize(
+    "failure", ["create", "attach", "get", "serialize", "cache", "cache.json", "manifest"]
+)
 def test_failed_build_preserves_complete_set(build, previous, failure, monkeypatch, tmp_path):
     run, paths, config = build
+    paths = [*paths, Path(f"{paths[1]}.json")]
     original = os.replace
     if previous:
         for path in paths:
@@ -84,6 +101,33 @@ def test_build_rejects_overlapping_outputs_before_builder(
     monkeypatch.setattr(build_engine, "_load_tensorrt", lambda: pytest.fail("builder started"))
     with pytest.raises(ValueError, match="overlapping"):
         build_engine.build_engine(str(graph), str(graph), timing_cache_path=str(graph))
+
+
+@pytest.mark.parametrize(
+    "change", ["none", "legacy", "uuid", "runtime", "trt", "bytes", "force", "invalid"]
+)
+def test_timing_cache_reuse(build, change):
+    run, (_, cache, _), config = build
+    assert run()
+    receipt = Path(f"{cache}.json")
+    record = json.loads(receipt.read_text())
+    if change == "legacy":
+        receipt.unlink()
+    elif change == "bytes":
+        cache.write_bytes(b"unrelated")
+    elif change == "invalid":
+        receipt.write_text("[]")
+    elif change in {"uuid", "runtime", "trt"}:
+        record[
+            {"uuid": "gpu_uuid", "runtime": "cuda_version", "trt": "tensorrt_version"}[change]
+        ] = "other"
+        receipt.write_text(json.dumps(record))
+    build_engine.load_timing_cache(config, str(cache), DEVICE, fresh=change == "force")
+    config.create_timing_cache.assert_called_with(b"new cache" if change == "none" else b"")
+    if change == "legacy":
+        assert run()
+        assert run()
+        config.create_timing_cache.assert_called_with(b"new cache")
 
 
 @pytest.mark.parametrize("reverse", [False, True])

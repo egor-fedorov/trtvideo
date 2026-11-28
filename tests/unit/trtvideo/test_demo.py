@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from trtvideo.demo.media import (
     validate_demo_probe,
 )
 from trtvideo.demo.workflow import process_command
+from trtvideo.runtime.build_device import BuildDevice
 
 
 def _valid_probe() -> tuple[dict, list[dict]]:
@@ -133,25 +135,68 @@ def test_demo_process_uses_explicit_engine(tmp_path: Path) -> None:
     assert command[command.index("--output") + 1].endswith("demo_1440p.mp4")
 
 
-@pytest.mark.parametrize(("mask", "device"), [(None, "1"), ("GPU-A,GPU-B", "GPU-B")])
-def test_demo_builds_engine_on_selected_gpu(tmp_path, monkeypatch, mask, device) -> None:
+@pytest.mark.parametrize("mask", [None, "2,0", "GPU-A,GPU-B"])
+def test_demo_builds_engine_on_selected_gpu(tmp_path, monkeypatch, mask) -> None:
     if mask is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
     commands = []
     monkeypatch.setattr(demo_workflow, "_run", commands.append)
-    monkeypatch.setattr(demo_workflow, "_valid_engine_cache", lambda _: True)
+    device = BuildDevice("GPU-B", "RTX", "8.9", 13050, "test")
+
+    def inspect(gpu_id):
+        assert gpu_id == 1
+        return device
+
+    monkeypatch.setattr(demo_workflow, "inspect_build_device", inspect)
+    monkeypatch.setattr(demo_workflow, "_valid_engine_cache", lambda paths, dev: dev == device)
 
     demo_workflow._build_engine(DemoPaths.under(tmp_path), gpu_id=1, force=True)
 
     assert commands[0][:5] == [
-        "env",
-        f"CUDA_VISIBLE_DEVICES={device}",
         sys.executable,
         "-m",
         "trtvideo.cli.build_engine",
+        "--gpu-id",
+        "1",
     ]
+    assert "--fresh-timing-cache" in commands[0]
+
+
+@pytest.mark.parametrize("change", [None, "gpu_uuid", "cuda_version", "tensorrt_version", "legacy"])
+def test_engine_cache_bound_to_device_not_ordinal(tmp_path, change):
+    paths = DemoPaths.under(tmp_path)
+    device = BuildDevice("GPU-A", "RTX", "8.9", 13050, "test")
+    for path in (paths.engine, paths.fp16_onnx):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test")
+    record = dict(
+        device.metadata(),
+        engine_sha256=demo_workflow._sha256_file(paths.engine),
+        model_sha256=demo_workflow._sha256_file(paths.fp16_onnx),
+        input={"shape": [1, 3, 720, 1280]},
+        output={"shape": [1, 3, 1440, 2560]},
+    )
+    if change == "legacy":
+        record.pop("gpu_uuid")
+    elif change:
+        record[change] = "other"
+    paths.engine_manifest.write_text(json.dumps(record))
+    assert demo_workflow._valid_engine_cache(paths, device) is (change is None)
+
+
+def test_demo_does_not_rebuild_after_media_error(tmp_path, monkeypatch):
+    def failed(command):
+        assert "trtvideo.cli.process" in command
+        raise DemoError("output not writable")
+
+    monkeypatch.setattr(demo_workflow, "_run", failed)
+    monkeypatch.setattr(
+        demo_workflow, "_build_engine", lambda *a, **kw: pytest.fail("unexpected rebuild")
+    )
+    with pytest.raises(DemoError, match="output not writable"):
+        demo_workflow._run_process(DemoPaths.under(tmp_path), gpu_id=0)
 
 
 def test_demo_probe_accepts_video_with_source_audio() -> None:
