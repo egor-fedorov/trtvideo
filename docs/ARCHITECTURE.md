@@ -366,10 +366,17 @@ A dynamic engine with an optimization profile can be built, but the current
 runtime neither selects a concrete shape nor reallocates buffers. Therefore,
 `trtvideo` requires a static engine.
 
+Expected engine initialization failures raise `EngineError` subclasses:
+loading and context creation raise `EngineLoadError`, and unsupported I/O
+raises `EngineContractError` (including `TensorBindingError`). The exception
+types can be imported without the GPU libraries. The pipeline translates
+them into `PipelineError`; only the CLI prints the error and exits with code 1.
+
 With TensorRT 11, FP16 is defined by ONNX tensor types rather than weak-typing
 builder flags. `prepare-onnx --precision fp16` converts internal floating-point
-tensors to FP16 while retaining the FP32 I/O required by the current video
-contract. `build-engine` then compiles the prepared ONNX without a separate
+tensors to FP16 while retaining FP32 I/O by default. The video runtime also
+supports true FP16 and mixed FP16/FP32 linear RGB bindings. `build-engine`
+then compiles the prepared ONNX without a separate
 FP16 flag.
 
 `export-onnx` validates graph generation before any engine is built. It runs a

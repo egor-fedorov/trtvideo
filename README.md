@@ -643,8 +643,9 @@ docker run --rm \
 
 `--precision fp16` performs a lightweight ONNX graph rewrite through
 `onnxconverter-common`: internal floating-point tensors are converted to FP16,
-while input/output tensors remain FP32 to preserve the current video runtime
-contract. This step does not require a GPU.
+while input/output tensors remain FP32. This is the preparation default,
+not a runtime restriction: static linear RGB engines can also use FP16 or
+mixed FP16/FP32 bindings. This step does not require a GPU.
 
 ### 3. Build A TensorRT Engine
 

@@ -6,9 +6,10 @@ from collections.abc import Sequence
 from math import prod
 
 from trtvideo.models.manifest import TensorSpec
+from trtvideo.runtime.errors import EngineContractError
 
 
-class TensorBindingError(RuntimeError):
+class TensorBindingError(EngineContractError):
     """A GPU buffer cannot be used with the engine's I/O contract."""
 
 
