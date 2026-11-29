@@ -27,7 +27,7 @@ from trtvideo.pipelines.reporting import (
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.runtime.errors import EngineError
 from trtvideo.video.color import ColorContractError, ColorTags, SdrColorContract
-from trtvideo.video.hdr import HdrContract, hdr_contract
+from trtvideo.video.hdr import HLG, HdrContract, hdr_contract
 from trtvideo.video.hevc_hdr import StaticHdr, inspect_hdr
 from trtvideo.video.metadata import VideoMetadata
 from trtvideo.video.nvcodec.bitrate import auto_bitrate_from_source
@@ -62,12 +62,17 @@ class NvcodecPipeline:
     def __init__(self, config: ProcessConfig) -> None:
         self.config = config
         hdr = config.hdr_mode == "preserve"
-        self._input_stage = "p010_to_rgb" if hdr else "nv12_to_rgb"
+        tone = config.hdr_mode == "tonemap"
+        self._input_stage = "p010_tonemap" if tone else ("p010_to_rgb" if hdr else "nv12_to_rgb")
         self._output_stage = "rgb_to_p010" if hdr else "rgb_to_nv12"
         self._stage_keys = {
-            ("P010 to RGB" if hdr else "NV12→RGB (cvcuda)"): self._input_stage,
+            (
+                "P010 to SDR RGB" if tone else ("P010 to RGB" if hdr else "NV12→RGB (cvcuda)")
+            ): self._input_stage,
             "TRT inference": "trt",
-            ("RGB to P010" if hdr else "RGB→NV12 (cvcuda)"): self._output_stage,
+            (
+                "RGB to P010" if hdr else ("RGB to NV12" if tone else "RGB→NV12 (cvcuda)")
+            ): self._output_stage,
             "NVENC encode": "encode",
         }
         self._info: VideoMetadata | None = None
@@ -117,8 +122,6 @@ class NvcodecPipeline:
         self._hdr = hdr_contract(
             info, self.config.hdr_mode, self.config.codec, self.config.output_path
         )
-        if self._hdr and self._hdr.mode != "preserve":
-            raise PipelineError("HDR tonemapping is not implemented")
         self._color = self._hdr.output if self._hdr else SdrColorContract.from_video_info(info)
         self._validate_video_input(info)
         try:
@@ -296,7 +299,12 @@ class NvcodecPipeline:
         info = self._video_info()
         color = self._color_contract()
         if self._hdr:
-            self._frame_processor = HdrFrameProcessor(runtime, self._hdr, self.config.gpu_id)
+            peak = self._static_hdr.source_peak(hlg=self._hdr.source.color_transfer == HLG)
+            self._frame_processor = HdrFrameProcessor(
+                runtime, self._hdr, self.config.gpu_id, source_peak=peak
+            )
+            if self._hdr.mode == "tonemap":
+                self._log(f"HDR tonemap: {peak:g}-nit source to BT.709 100 nits before inference")
         else:
             self._frame_processor = NvcodecFrameProcessor(
                 runtime,
@@ -563,6 +571,8 @@ class NvcodecPipeline:
                 color_args[-1] += (
                     f":chroma_sample_loc_type={2 if self._hdr.chroma == 'topleft' else 0}"
                 )
+            elif self._hdr:
+                color_args[-1] += ":chroma_sample_loc_type=0"
             remux_track(
                 track,
                 self.config.input_path,
@@ -586,6 +596,25 @@ class NvcodecPipeline:
                     raise PipelineError(
                         "Final mux did not preserve Main10 color or static HDR metadata"
                     )
+            elif self._hdr:
+                observed = probe_video(self._working_output())
+                if (
+                    observed.codec_name != self.config.codec
+                    or observed.pix_fmt != "yuv420p"
+                    or (
+                        observed.color_range,
+                        observed.color_space,
+                        observed.color_transfer,
+                        observed.color_primaries,
+                    )
+                    != ("tv", "bt709", "bt709", "bt709")
+                    or any(
+                        item.get("side_data_type")
+                        in {"Content light level metadata", "Mastering display metadata"}
+                        for item in observed.stream_side_data
+                    )
+                ):
+                    raise PipelineError("Final mux did not produce limited-range 8-bit SDR BT.709")
         self._lifecycle.mark_phase("mux_completed")
 
     def _cleanup(self) -> None:

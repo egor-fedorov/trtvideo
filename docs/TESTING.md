@@ -226,6 +226,11 @@ downloading HDR media. Identity FP32 and nearest-neighbour x2 FP16 engines
 check native P010 against a CPU RGB reference before encoding, including
 adjacent 10-bit values. End-to-end assertions cover Main10 signalling, static
 SEI, content-light levels from the decoded output, audio and VFR truncation.
+For both transfers the suite also compares the pre-model SDR tensor against
+an independent double-precision reference and checks that H.264 and 8-bit HEVC
+outputs do not retain HDR signalling. To check for host staging, capture
+`nsys profile --trace=cuda,nvtx` with `TRTVIDEO_NVTX=1`: inspect the
+`trtvideo.frame_loop` range, not initialization or the post-encode light readback.
 
 Competitor Docker images, dry runs, and GPU acceptance commands are documented
 in `benchmarks/GPU_RUNBOOK.md`. The normal GPU entrypoint is

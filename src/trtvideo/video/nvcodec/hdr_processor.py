@@ -38,7 +38,7 @@ def check_hdr_hardware(device: int, mode: str, codec: str, width: int, height: i
         raise ColorContractError(f"GPU {device} lacks the required {codec} NVENC profile")
 
 
-def p010_layout(tensor: cvcuda.Tensor, width: int, height: int) -> tuple[int, int]:
+def surface_layout(tensor: cvcuda.Tensor, width: int, height: int, word: int) -> tuple[int, int]:
     interface = tensor.cuda().__cuda_array_interface__
     shape = interface["shape"]
     strides = interface.get("strides")
@@ -47,19 +47,26 @@ def p010_layout(tensor: cvcuda.Tensor, width: int, height: int) -> tuple[int, in
         or shape[0] != height * 3 // 2
         or shape[1] < width
         or (len(shape) == 3 and shape[2] != 1)
-        or interface["typestr"] not in ("<u2", "=u2")
+        or interface["typestr"] not in (("<u2", "=u2") if word == 2 else ("|u1", "<u1"))
     ):
         raise ColorContractError(
-            f"Expected an MSB-aligned P010 surface, got {shape} {interface['typestr']}"
+            f"Expected a native {word}-byte 4:2:0 surface, got {shape} {interface['typestr']}"
         )
-    pitch = strides[0] if strides else shape[1] * 2
-    if pitch % 2 or pitch < width * 2 or (strides and strides[1] != 2):
-        raise ColorContractError(f"Invalid P010 byte strides: {strides}")
+    pitch = strides[0] if strides else shape[1] * word
+    if pitch % word or pitch < width * word or (strides and strides[1] != word):
+        raise ColorContractError(f"Invalid native surface byte strides: {strides}")
     return int(interface["data"][0]), pitch
 
 
 class HdrFrameProcessor:
-    def __init__(self, runtime: CvcudaTensorRTRuntime, contract: HdrContract, gpu: int):
+    def __init__(
+        self,
+        runtime: CvcudaTensorRTRuntime,
+        contract: HdrContract,
+        gpu: int,
+        *,
+        source_peak: float = 1000,
+    ):
         import cvcuda
 
         self.runtime = runtime
@@ -70,15 +77,31 @@ class HdrFrameProcessor:
         self.half_out = int(runtime.output_specs[0].dtype == "fp16")
         self.full = int(not contract.source.limited_range)
         self.top = int(contract.chroma == "topleft")
+        self.tonemap = contract.mode == "tonemap"
+        self.tone_args: tuple[ct.c_int | ct.c_float, ...] = ()
+        if self.tonemap:
+
+            def pq(nits: float) -> float:
+                p = (nits / 10000) ** (2610 / 16384)
+                return ((3424 / 4096 + 2413 / 128 * p) / (1 + 2392 / 128 * p)) ** (2523 / 32)
+
+            source = pq(max(100, source_peak))
+            self.tone_args = (
+                ct.c_int(contract.source.color_transfer == HLG),
+                ct.c_float(source),
+                ct.c_float((pq(100) - pq(0)) / (source - pq(0))),
+            )
         self.src_ptr = int(runtime.gpu_input.cuda().__cuda_array_interface__["data"][0])
         self.dst_ptr = int(runtime.gpu_output.cuda().__cuda_array_interface__["data"][0])
         self.surface = cvcuda.Tensor(
             (runtime.output_h * 3 // 2, runtime.output_w, 1),
-            cvcuda.Type.U16,
+            cvcuda.Type.U8 if self.tonemap else cvcuda.Type.U16,
             layout="HWC",
             rowalign=1,
         )
-        self.out_ptr, self.out_pitch = p010_layout(self.surface, runtime.output_w, runtime.output_h)
+        self.out_ptr, self.out_pitch = surface_layout(
+            self.surface, runtime.output_w, runtime.output_h, 1 if self.tonemap else 2
+        )
 
     def wrap_surface(self, raw: nvc.DecodedFrame) -> cvcuda.Tensor:
         import cvcuda
@@ -91,14 +114,15 @@ class HdrFrameProcessor:
 
     def preprocess(self, surface: cvcuda.Tensor) -> cvcuda.Tensor:
         w, h = self.runtime.input_w, self.runtime.input_h
-        src, pitch = p010_layout(surface, w, h)
+        src, pitch = surface_layout(surface, w, h, 2)
         self.kernels.launch(
-            "p010_input",
+            "tonemap_input" if self.tonemap else "p010_input",
             w,
             h,
             ct.c_void_p(src),
             ct.c_void_p(self.src_ptr),
             *(ct.c_int(i) for i in (pitch, w, h, self.half_in, self.full, self.top)),
+            *self.tone_args,
         )
         return self.runtime.gpu_input
 
@@ -108,12 +132,13 @@ class HdrFrameProcessor:
     def postprocess(self) -> cvcuda.Tensor:
         w, h = self.runtime.output_w, self.runtime.output_h
         self.kernels.launch(
-            "p010_output",
+            "bt709_output" if self.tonemap else "p010_output",
             w,
             h,
             ct.c_void_p(self.dst_ptr),
             ct.c_void_p(self.out_ptr),
-            *(ct.c_int(i) for i in (self.out_pitch, w, h, self.half_out, self.full, self.top)),
+            *(ct.c_int(i) for i in (self.out_pitch, w, h, self.half_out)),
+            *(() if self.tonemap else (ct.c_int(self.full), ct.c_int(self.top))),
         )
         return self.surface
 
@@ -142,7 +167,7 @@ class HdrFrameProcessor:
             count = 0
             for raw in self._finished_frames(path):
                 surface = self.wrap_surface(raw)
-                addr, pitch = p010_layout(surface, w, h)
+                addr, pitch = surface_layout(surface, w, h, 2)
                 k.launch(
                     "light_blocks",
                     w,

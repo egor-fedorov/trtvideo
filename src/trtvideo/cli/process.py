@@ -24,7 +24,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--engine-manifest", type=Path, help="Custom model domain sidecar (default: ENGINE.json)"
     )
     parser.add_argument(
-        "--hdr-mode", choices=["preserve"], help="Preserve PQ/HLG using an HDR-declared model"
+        "--hdr-mode",
+        choices=["preserve", "tonemap"],
+        help="Preserve PQ/HLG for an HDR model, or map to 100-nit BT.709 before an SDR model",
     )
     parser.add_argument("--input", required=True, help="Input video")
     parser.add_argument("--output", default=None, help="Output video")

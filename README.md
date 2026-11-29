@@ -1002,9 +1002,10 @@ The default path handles 8-bit SDR `yuv420p`/`nv12`. NV12/RGB
 conversion uses an explicit CV-CUDA color specification, and the output receives
 explicit color tags instead of `unknown`.
 
-For HDR, pass `--hdr-mode preserve` explicitly. Input must be progressive HEVC
+For HDR, choose `--hdr-mode preserve` or `--hdr-mode tonemap` explicitly.
+Input must be progressive HEVC
 Main10, 4:2:0, with explicit BT.2020 non-constant-luminance matrix, PQ or HLG,
-full or limited range, and left or top-left chroma. Output is HEVC Main10 in MP4
+full or limited range, and left or top-left chroma. Preserve output is HEVC Main10 in MP4
 or MKV. For example, for a model trained to operate on PQ-encoded BT.2020 RGB:
 
 ```bash
@@ -1019,7 +1020,16 @@ dynamic HDR10+, Dolby Vision, interlaced or changing sequences are rejected.
 When present, mastering-display metadata is preserved and content-light levels
 are recomputed from the actual encoded output; absent metadata is not invented.
 
-Supported matrix tags are `bt709`, `bt470bg` and `smpte170m` (BT.601), and
+To use a regular SDR model on HDR footage, choose `tonemap`. It maps HDR to
+100-nit BT.709 **before inference**; output is 8-bit limited-range SDR without
+HDR metadata (H.264 by default, or `--codec hevc`). No automatic HDR fallback
+or display-specific tuning is applied.
+
+```bash
+trtvideo --input hdr10.mp4 --engine sdr.engine --hdr-mode tonemap --output sdr.mp4
+```
+
+For the SDR input path, supported matrix tags are `bt709`, `bt470bg` and `smpte170m` (BT.601), and
 `bt2020nc` (non-constant luminance). Only missing or unspecified metadata
 uses the SD/HD defaults. Explicitly unsupported matrices such as `bt2020c`
 or `smpte240m` are rejected before engine initialization; convert the source

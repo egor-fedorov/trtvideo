@@ -56,10 +56,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Added
 
-- Added explicit HDR preservation for progressive HEVC Main10 PQ/HLG inputs.
-  `--hdr-mode preserve` requires a hash-bound `--model-color-domain`
-  declaration and produces HEVC Main10 with verified color and static HDR
-  signalling. Existing engines default to SDR.
+- Added two explicit policies for progressive HEVC Main10 PQ/HLG inputs:
+  `--hdr-mode preserve` requires a hash-bound HDR model declaration and produces
+  Main10 with verified color and static HDR signalling; `--hdr-mode tonemap`
+  converts to 100-nit SDR BT.709 before inference with an SDR model.
 - Added native Linux x86_64 processing and demo installs with the `gpu` and
   `demo` Python extras. The environment doctor works without Docker and checks
   FFmpeg and ffprobe. Docker remains the benchmark and compatibility reference.

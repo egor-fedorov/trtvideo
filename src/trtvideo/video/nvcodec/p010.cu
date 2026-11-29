@@ -45,29 +45,41 @@ extern "C" __global__ void p010_input(const u16 *src,void *dst,int pitch,int w,i
     int i=y*w+x,n=w*h;
     write_model(dst,i,half,c.x);write_model(dst,i+n,half,c.y);write_model(dst,i+2*n,half,c.z);
 }
-__device__ float3 ycbcr(const void *p,int w,int h,int x,int y,int half) {
+template<bool sdr> __device__ float3 ycbcr(const void *p,int w,int h,int x,int y,int half) {
     int i=min(h-1,max(0,y))*w+min(w-1,max(0,x)), n=w*h;
     float r=unit(read_model(p,i,half)),g=unit(read_model(p,i+n,half)),b=unit(read_model(p,i+2*n,half));
-    float l=.2627f*r+.678f*g+.0593f*b;
-    return make_float3(l,(b-l)/1.8814f,(r-l)/1.4746f);
+    constexpr float kr=sdr?.2126f:.2627f, kb=sdr?.0722f:.0593f;
+    float l=kr*r+(1.f-kr-kb)*g+kb*b;
+    return make_float3(l,(b-l)/(2.f*(1.f-kb)),(r-l)/(2.f*(1.f-kr)));
 }
-__device__ u16 pack10(float v) { return (u16)(min(1023,max(0,__float2int_rn(v)))<<6); }
-extern "C" __global__ void p010_output(const void *src,u16 *dst,int pitch,int w,int h,
-                                       int half,int full,int top) {
+template<bool sdr> __device__ int pack(float v) {
+    return min(sdr?255:1023,max(0,__float2int_rn(v))) << (sdr?0:6);
+}
+template<bool sdr, typename T> __device__ void output(const void *src,T *dst,int pitch,int w,int h,
+                                                       int half,int full,int top) {
     int x=blockIdx.x*blockDim.x+threadIdx.x, y=blockIdx.y*blockDim.y+threadIdx.y;
     if(x>=w || y>=h) return;
-    long long off=(long long)y*(pitch/2)+x;
-    dst[off]=pack10(ycbcr(src,w,h,x,y,half).x*(full?1023.f:876.f)+(full?0.f:64.f));
+    long long stride=pitch/sizeof(T), off=y*stride+x;
+    dst[off]=pack<sdr>(ycbcr<sdr>(src,w,h,x,y,half).x*(sdr?219.f:(full?1023.f:876.f))+
+                       (sdr?16.f:(full?0.f:64.f)));
     if((x|y)&1) return;
     float cb=0,cr=0;
     // Low-pass at the signalled chroma sample centre, with replicated borders.
     for(int j=(top?-1:0);j<=1;++j) for(int i=-1;i<=1;++i) {
         float weight=(i==0?.5f:.25f)*(top?(j==0?.5f:.25f):.5f);
-        float3 q=ycbcr(src,w,h,x+i,y+j,half); cb+=q.y*weight; cr+=q.z*weight;
+        float3 q=ycbcr<sdr>(src,w,h,x+i,y+j,half); cb+=q.y*weight; cr+=q.z*weight;
     }
-    off=(long long)(h+y/2)*(pitch/2)+x;
-    dst[off]=pack10(cb*(full?1023.f:896.f)+512.f);
-    dst[off+1]=pack10(cr*(full?1023.f:896.f)+512.f);
+    off=(h+y/2)*stride+x;
+    float span=sdr?224.f:(full?1023.f:896.f), center=sdr?128.f:512.f;
+    dst[off]=pack<sdr>(cb*span+center); dst[off+1]=pack<sdr>(cr*span+center);
+}
+extern "C" __global__ void p010_output(const void *src,u16 *dst,int pitch,int w,int h,
+                                       int half,int full,int top) {
+    output<false>(src,dst,pitch,w,h,half,full,top);
+}
+extern "C" __global__ void bt709_output(const void *src,unsigned char *dst,int pitch,int w,int h,
+                                        int half) {
+    output<true>(src,dst,pitch,w,h,half,0,0);
 }
 
 __device__ float pq_light(float v) {
@@ -82,6 +94,39 @@ __device__ float3 display_light(float3 c,int hlg) {
     float r=hlg_scene(c.x),g=hlg_scene(c.y),b=hlg_scene(c.z);
     float f=1000.f*powf(.2627f*r+.678f*g+.0593f*b,.2f);
     return make_float3(r*f,g*f,b*f);
+}
+__device__ float pq_signal(float nits) {
+    float u=powf(unit(nits/10000.f),2610.f/16384.f);
+    return powf((3424.f/4096.f+(2413.f/128.f)*u)/(1.f+(2392.f/128.f)*u),2523.f/32.f);
+}
+// BT.2390 EETF on maxRGB in normalized PQ. Both display black points are zero.
+__device__ float mapped_light(float nits, float source_pq, float target) {
+    constexpr float black=7.309559e-7f;  // ST 2084 inverse EOTF at zero nits
+    float x=unit((pq_signal(nits)-black)/(source_pq-black));
+    float knee=1.5f*target-.5f;
+    if(x>knee && target<1.f) {
+        float t=(x-knee)/(1.f-knee), t2=t*t, t3=t2*t;
+        x=(2*t3-3*t2+1)*knee+(t3-2*t2+t)*(1.f-knee)+(3*t2-2*t3)*target;
+    }
+    return pq_light(black+x*(source_pq-black));
+}
+__device__ float bt709(float nits) {
+    float v=unit(nits/100.f);
+    return v<.018f?4.5f*v:1.099f*powf(v,.45f)-.099f;
+}
+extern "C" __global__ void tonemap_input(const u16 *src,void *dst,int pitch,int w,int h,
+                                         int half,int full,int top,int hlg,float source_pq,float target) {
+    int x=blockIdx.x*blockDim.x+threadIdx.x, y=blockIdx.y*blockDim.y+threadIdx.y;
+    if(x>=w || y>=h) return;
+    float3 c=display_light(rgb_at(src,pitch,w,h,x,y,full,top),hlg);
+    float peak=fmaxf(c.x,fmaxf(c.y,c.z));
+    float gain=peak>0.f?mapped_light(peak,source_pq,target)/peak:0.f;
+    // BT.2020 -> BT.709 linear primaries (D65), gamut clip, then BT.709 OETF.
+    float r=bt709(gain*(1.660491f*c.x-.587641f*c.y-.072850f*c.z));
+    float g=bt709(gain*(-.124550f*c.x+1.132900f*c.y-.008350f*c.z));
+    float b=bt709(gain*(-.018151f*c.x-.100579f*c.y+1.118730f*c.z));
+    int i=y*w+x,n=w*h;
+    write_model(dst,i,half,r);write_model(dst,i+n,half,g);write_model(dst,i+2*n,half,b);
 }
 // CTA content light uses maxRGB, not matrix luma. Fixed-point sums are order independent.
 extern "C" __global__ void light_blocks(const u16 *src,u64 *stats,int pitch,int w,int h,

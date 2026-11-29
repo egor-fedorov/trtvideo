@@ -260,6 +260,17 @@ calculates MaxCLL and MaxFALL on the GPU and reads back two scalars. A bitstream
 remux inserts static mastering and regenerated light metadata at random-access
 points. The staged output's signalling is verified before atomic publication.
 
+The explicit `tonemap` policy exposes SDR RGB to the model, never HDR pixels
+with SDR labels. Its fixed profile converts ST 2084 to absolute display light,
+or applies the BT.2100 HLG inverse OETF and 1.2 system gamma on a 1000-nit
+display. It applies the [BT.2390 EETF](https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2390-12-2025-PDF-E.pdf)
+to maxRGB in PQ space (black 0, target white 100 cd/m², default knee),
+scales the linear channels together, transforms BT.2020 to BT.709 primaries,
+clips to the target gamut, and applies the BT.709 OETF. PQ source peak comes
+from nonzero MaxCLL, then mastering maximum, then 1000 cd/m²; signals above
+the chosen peak are clipped. HLG always uses the nominal 1000-nit display.
+The encoder receives 8-bit limited-range BT.709 NV12 and no HDR SEI.
+
 When source metadata is absent, the pipeline uses safe SDR defaults: BT.709 for
 HD/UHD and BT.601-compatible metadata for SD. CV-CUDA `AdvCvtColor` applies the
 selected YUV matrix to full-range code values, so the pipeline explicitly
