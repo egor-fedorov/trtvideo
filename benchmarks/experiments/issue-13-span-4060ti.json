@@ -1,0 +1,193 @@
+{
+  "scope": "Noncanonical local SPAN pilot for issue 13",
+  "source_revision": "c75b971f877cc70b96de1c4e8321e117adfc3884",
+  "image_id": "sha256:13eefb16e26160c6bc3e9ca487f8930b29f74bbba7d2d3e449fcc1082cf315d1",
+  "source_sha256": "1e2d964eadf448d5a2b53f3f7a6619dcad5fdde050ae0658c7402173d7efe500",
+  "cpu": "Intel Core i5-12400F",
+  "gpu": "NVIDIA GeForce RTX 4060 Ti",
+  "driver": "620.73.04",
+  "power_limit_w": 165,
+  "tensorrt": "11.5.0.61",
+  "inputs": {
+    "videos/benchmarks/madrid_2021_05_06_1080p24_h264.mp4": "ec327509c91cdf3b0782a9642624d7852012cae8279174d89f94a387b0649bf5",
+    "videos/benchmarks/madrid_2021_05_06_720p24_h264.mp4": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b"
+  },
+  "checkpoint_sha256": "8b166c75831ea7f694d9058ee9c8df8148af8cc1d2b57e69e6581b15cab572f7",
+  "onnx_sha256": "baeff596b3688eb33119075c2ade0a1ee88d17ac7d1124d63dfd53cd103e6aba",
+  "plans": {
+    "A-1080p": {
+      "sha256": "a228484f6c1f1d2ef4df7733453a2146e88c79ddd5aef069afba40dc06e5f910",
+      "build_seconds": 117.531261,
+      "bytes": 1410900
+    },
+    "A-720p": {
+      "sha256": "72b9f41692bbce4baffe1498528eece9bcec86f100e6951654e943d04f842390",
+      "build_seconds": 71.299865,
+      "bytes": 1387116
+    },
+    "B": {
+      "sha256": "1585265e1e75101288b44bee439afe7628eb7bcd8d8b6b2d9029fee833cabd5d",
+      "build_seconds": 155.142582,
+      "bytes": 1564996
+    },
+    "C": {
+      "sha256": "e81e0cc6063002c3fb074f76c0005922ebdcd7bf68de693e2c0e3523287eb96f",
+      "build_seconds": 58.546107,
+      "bytes": 1404988
+    }
+  },
+  "quality": {
+    "1080p/B": {
+      "passed": true,
+      "frames": 1000,
+      "identical_input_frames": [
+        0,
+        499,
+        999
+      ],
+      "max_sample_rmse": 0.000186399964319462,
+      "max_sample_p99_abs": 0.000732421875,
+      "min_sample_psnr_db": 74.5910835022869,
+      "product_psnr_db": 52.331429,
+      "product_ssim": 0.9966
+    },
+    "1080p/C": {
+      "passed": true,
+      "frames": 1000,
+      "identical_input_frames": [
+        0,
+        499,
+        999
+      ],
+      "max_sample_rmse": 0.00028666957488797,
+      "max_sample_p99_abs": 0.001220703125,
+      "min_sample_psnr_db": 70.852367951983,
+      "product_psnr_db": 52.322841,
+      "product_ssim": 0.996596
+    },
+    "720p/B": {
+      "passed": true,
+      "frames": 1000,
+      "identical_input_frames": [
+        0,
+        499,
+        999
+      ],
+      "max_sample_rmse": 0.00018646494810625454,
+      "max_sample_p99_abs": 0.000732421875,
+      "min_sample_psnr_db": 74.58805590710567,
+      "product_psnr_db": 51.362243,
+      "product_ssim": 0.996135
+    },
+    "720p/C": {
+      "passed": true,
+      "frames": 1000,
+      "identical_input_frames": [
+        0,
+        499,
+        999
+      ],
+      "max_sample_rmse": 0.00018646494810625454,
+      "max_sample_p99_abs": 0.000732421875,
+      "min_sample_psnr_db": 74.58805590710567,
+      "product_psnr_db": 51.362243,
+      "product_ssim": 0.996135
+    }
+  },
+  "rounds": 3,
+  "comparison": {
+    "B": {
+      "1080p": {
+        "status": "inconclusive"
+      },
+      "720p": {
+        "status": "inconclusive"
+      }
+    },
+    "C": {
+      "1080p": {
+        "status": "inconclusive"
+      },
+      "720p": {
+        "status": "inconclusive"
+      }
+    }
+  },
+  "canonical_nvml_error_sets": [
+    [
+      "Another compute process was active before the measured process",
+      "A graphics process was active on the benchmark GPU",
+      "Compute process count exceeded declared limit: expected at most 1, got 4",
+      "Graphics process count exceeded declared limit: expected at most 0, got 7"
+    ]
+  ],
+  "columns": [
+    "round",
+    "size",
+    "layout",
+    "process_fps",
+    "startup_sec",
+    "cpu_cores",
+    "peak_worker_mib",
+    "local_telemetry_valid",
+    "canonical_nvml_error_set_index"
+  ],
+  "medians": {
+    "1080p/A": {
+      "cpu_cores": 1.0983009873688085,
+      "fps": 14.284104766665166,
+      "peak_pid_mib": 2467.01171875,
+      "startup_sec": 0.884844512
+    },
+    "1080p/B": {
+      "cpu_cores": 1.1027112098546556,
+      "fps": 14.388823870730782,
+      "peak_pid_mib": 2455.01171875,
+      "startup_sec": 0.950573506
+    },
+    "1080p/C": {
+      "cpu_cores": 1.0940443382475422,
+      "fps": 14.251163532958191,
+      "peak_pid_mib": 2453.01171875,
+      "startup_sec": 0.949179398
+    },
+    "720p/A": {
+      "cpu_cores": 1.088556515885149,
+      "fps": 31.68034703801762,
+      "peak_pid_mib": 1226.44921875,
+      "startup_sec": 0.880451497
+    },
+    "720p/B": {
+      "cpu_cores": 1.0902246286620592,
+      "fps": 31.756654501209006,
+      "peak_pid_mib": 1204.44921875,
+      "startup_sec": 0.879481427
+    },
+    "720p/C": {
+      "cpu_cores": 1.0884972066840393,
+      "fps": 31.54027830495316,
+      "peak_pid_mib": 2162.44921875,
+      "startup_sec": 0.870939338
+    }
+  },
+  "rows": [
+    [1,"720p","A",31.706675,0.87109,1.089353,1226.449219,false,0],
+    [1,"720p","B",31.756655,0.879481,1.090999,1204.449219,false,0],
+    [1,"720p","C",31.608546,0.867664,1.088497,2162.449219,false,0],
+    [1,"1080p","A",14.275522,0.978886,1.090165,2467.011719,false,0],
+    [1,"1080p","B",14.388824,0.956809,1.099523,2455.011719,false,0],
+    [1,"1080p","C",14.262443,0.940842,1.093425,2453.011719,false,0],
+    [2,"720p","B",31.795779,0.86505,1.090225,1204.449219,false,0],
+    [2,"720p","C",31.316331,0.933376,1.074052,2162.449219,false,0],
+    [2,"720p","A",31.680347,0.896117,1.087893,1226.449219,false,0],
+    [2,"1080p","B",14.397633,0.890771,1.102711,2455.011719,false,0],
+    [2,"1080p","C",14.251164,0.972445,1.094044,2453.011719,false,0],
+    [2,"1080p","A",14.289628,0.884845,1.099785,2467.011719,false,0],
+    [3,"720p","C",31.540278,0.870939,1.088967,2162.449219,false,0],
+    [3,"720p","A",31.678535,0.880451,1.088557,1226.449219,false,0],
+    [3,"720p","B",31.672228,0.922182,1.082465,1204.449219,false,0],
+    [3,"1080p","C",14.248028,0.949179,1.102868,2453.011719,false,0],
+    [3,"1080p","A",14.284105,0.873857,1.098301,2467.011719,false,0],
+    [3,"1080p","B",14.383207,0.950574,1.102712,2455.011719,false,0]
+  ]
+}

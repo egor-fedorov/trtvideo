@@ -76,3 +76,57 @@ decisions. `quality/` contains tensor dumps, FFmpeg statistics and rejected-job
 logs; `performance/` retains per-run media checks, NVML samples, worker memory
 samples and lifecycle timing. An incomplete report is not a result. The
 public runtime, compatibility matrix and static sidecar contract are unchanged.
+
+## Local SPAN Pilot
+
+Measured on 2026-11-29 at revision `c75b971`, on a display-attached RTX 4060 Ti
+(16 GB, 165 W) with an i5-12400F, driver 620.73.04 and TensorRT 11.5.0.61.
+All plans used mixed ONNX SHA-256
+`baeff596b3688eb33119075c2ade0a1ee88d17ac7d1124d63dfd53cd103e6aba`.
+This is a feasibility experiment, not a replacement for the published Madrid
+results on dedicated GPUs.
+
+| Layout | Files to deploy | Build seconds | Serialized bytes |
+| --- | ---: | ---: | ---: |
+| A: static pair | 2 | 188.8 (71.3 + 117.5) | 2,798,016 |
+| B: two exact profiles | 1 | 155.1 | 1,564,996 |
+| C: one ranged profile | 1 | 58.5 | 1,404,988 |
+
+One cold-cache build per plan, excluding the common ONNX export. Both
+multi-resolution plans handled both jobs without rebinding per frame. All
+negative controls passed. The exact input tensors matched A on all sampled
+frames. The table shows the worst raw tensor RMSE across those frames and the
+decoded PSNR/SSIM across the full clip:
+
+| Input | Layout | Max RMSE | MP4 PSNR (dB) | MP4 SSIM |
+| --- | --- | ---: | ---: | ---: |
+| 720p | B | 0.0001865 | 51.362 | 0.996135 |
+| 720p | C | 0.0001865 | 51.362 | 0.996135 |
+| 1080p | B | 0.0001864 | 52.331 | 0.996600 |
+| 1080p | C | 0.0002867 | 52.323 | 0.996596 |
+
+**Timing is diagnostic, not a pass.** The table shows medians of three rotated
+1000-frame process runs per cell, including process startup and final mux.
+All 18 outputs passed media validation. Each run had attributable worker VRAM
+and no thermal slowdown, but other desktop processes already held compute
+contexts at baseline. All 18 fail the dedicated-GPU policy; all four formal
+candidate/size comparisons are **inconclusive**. Extra rounds cannot resolve
+known background contention. See the
+[per-round measurements, environment errors and hashes](experiments/issue-13-span-4060ti.json).
+
+| Input | Layout | FPS | Startup (s) | CPU cores | Peak worker MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 720p | A | 31.680 | 0.880 | 1.089 | 1226 |
+| 720p | B | 31.757 | 0.879 | 1.090 | 1204 |
+| 720p | C | 31.540 | 0.871 | 1.088 | 2162 |
+| 1080p | A | 14.284 | 0.885 | 1.098 | 2467 |
+| 1080p | B | 14.389 | 0.951 | 1.103 | 2455 |
+| 1080p | C | 14.251 | 0.949 | 1.094 | 2453 |
+
+**Decision:** keep production static. B demonstrated the operational benefit:
+one distributable plan for two known sizes, with both quality gates intact.
+It is the candidate worth repeating against A on a dedicated GPU, for both
+SPAN and RealESRGAN, before proposing public runtime or sidecar changes.
+C used 936 MiB (+76.3%) more worker VRAM than A at 720p in this experiment,
+well outside the 10% budget. This is total process memory, not a measurement
+of one TensorRT allocation. Neither layout establishes a throughput advantage.
