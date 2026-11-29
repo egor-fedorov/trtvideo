@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import subprocess
 import unittest
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import cvcuda
 import numpy as np
 import PyNvVideoCodec as nvc
 from check_binding_strides import _copy_planes
@@ -16,9 +18,10 @@ from cuda.bindings import runtime as cudart
 from hdr_fixtures import HEIGHT, WIDTH, make_clip, make_model, planes
 
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
+from trtvideo.video.color import ColorContractError
 from trtvideo.video.hdr import HLG, PQ, hdr_contract
 from trtvideo.video.hevc_hdr import inspect_hdr
-from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor
+from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor, surface_layout
 from trtvideo.video.probe import probe_video
 
 
@@ -31,8 +34,10 @@ def command(*args: str | Path) -> bytes:
     return proc.stdout
 
 
-def rgb_reference(y: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
-    # Left-sited chroma is co-sited horizontally and centred between luma rows.
+def rgb_reference(
+    y: np.ndarray, u: np.ndarray, v: np.ndarray, *, full=False, top=False
+) -> np.ndarray:
+    # Chroma is co-sited horizontally; its vertical position depends on the SPS.
     def upsample(plane: np.ndarray) -> np.ndarray:
         rows, cols = plane.shape
         horizontal = np.stack(
@@ -40,14 +45,14 @@ def rgb_reference(y: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
         )
         return np.stack(
             [
-                np.interp((np.arange(rows * 2) - 0.5) / 2, np.arange(rows), col)
+                np.interp((np.arange(rows * 2) - (0 if top else 0.5)) / 2, np.arange(rows), col)
                 for col in horizontal.T
             ],
             axis=1,
         )
 
-    luma = (y.astype(float) - 64) / 876
-    cb, cr = [(upsample(plane) - 512) / 896 for plane in (u, v)]
+    luma = (y.astype(float) - (0 if full else 64)) / (1023 if full else 876)
+    cb, cr = [(upsample(plane) - 512) / (1023 if full else 896) for plane in (u, v)]
     r, b = luma + 1.4746 * cr, luma + 1.8814 * cb
     return np.clip([r, (luma - 0.2627 * r - 0.0593 * b) / 0.678, b], 0, 1)
 
@@ -108,6 +113,42 @@ def timeline(path: Path) -> list[Fraction]:
     )
     base = Fraction(probe["streams"][0]["time_base"])
     return [int(p["pts"]) * base for p in probe["packets"]]
+
+
+def sdr_reference(rgb: np.ndarray, hlg: bool, peak: int) -> np.ndarray:
+    """Double-precision BT.2100 display light -> BT.2390 maxRGB -> R'G'B'709."""
+
+    def pq(light):
+        p = (light / 10000) ** (2610 / 16384)
+        return ((3424 + 2413 * 32 * p) / (4096 + 2392 * 32 * p)) ** (2523 / 32)
+
+    if hlg:
+        scene = np.where(
+            rgb <= 0.5, rgb**2 / 3, (np.exp((rgb - 0.55991073) / 0.17883277) + 0.28466892) / 12
+        )
+        luminance = np.einsum("c,chw->hw", [0.2627, 0.678, 0.0593], scene)
+        linear = 1000 * scene * luminance**0.2
+    else:
+        linear = pq_light(rgb)
+    signal = linear.max(axis=0)
+    span = pq(peak) - pq(0)
+    x = np.clip((pq(signal) - pq(0)) / span, 0, 1)
+    white = (pq(100) - pq(0)) / span
+    k = 1.5 * white - 0.5
+    t = np.clip((x - k) / (1 - k), 0, 1)
+    # Cubic with slope 1 at the knee and slope 0 at target white.
+    a, b = white - k, 1 - k
+    mapped = np.where(x <= k, x, k + b * t + (3 * a - 2 * b) * t**2 + (b - 2 * a) * t**3)
+    gain = np.divide(
+        pq_light(pq(0) + mapped * span), signal, out=np.zeros_like(signal), where=signal > 0
+    )
+    mat = [
+        [1.660491, -0.587641, -0.072850],
+        [-0.124550, 1.132900, -0.008350],
+        [-0.018151, -0.100579, 1.118730],
+    ]
+    sdr = np.clip(np.einsum("ij,jhw->ihw", mat, linear) * gain / 100, 0, 1)
+    return np.where(sdr < 0.018, 4.5 * sdr, 1.099 * sdr**0.45 - 0.099)
 
 
 class HdrColorTest(unittest.TestCase):
@@ -180,6 +221,45 @@ class HdrColorTest(unittest.TestCase):
                 finally:
                     processor.close()
 
+    def test_full_range_top_left_and_padded_pitch(self) -> None:
+        info = replace(
+            probe_video(str(self.root / "pq.mp4")), color_range="pc", chroma_location="topleft"
+        )
+        contract = hdr_contract(info, "preserve", "hevc", self.root / "out.mp4")
+        assert contract
+        model = CvcudaTensorRTRuntime(str(self.root / "pq.engine"), quiet=True)
+        proc = HdrFrameProcessor(model, contract, 0)
+        try:
+            y, u, v = planes(0)
+            y = np.arange(WIDTH * HEIGHT, dtype=np.uint16).reshape(HEIGHT, WIDTH) % 1024
+            host = np.vstack((y, np.stack((u, v), axis=2).reshape(HEIGHT // 2, WIDTH))) << 6
+            source = cvcuda.Tensor(
+                (HEIGHT * 3 // 2, WIDTH, 1), cvcuda.Type.U16, layout="HWC", rowalign=1024
+            )
+            ptr, pitch = surface_layout(source, WIDTH, HEIGHT, 2)
+            self.assertGreater(pitch, WIDTH * 2)
+            (status,) = cudart.cudaMemcpy2D(
+                ptr,
+                pitch,
+                host.ctypes.data,
+                WIDTH * 2,
+                WIDTH * 2,
+                len(host),
+                cudart.cudaMemcpyKind.cudaMemcpyHostToDevice,
+            )
+            self.assertEqual(status, cudart.cudaError_t.cudaSuccess)
+            proc.preprocess(source)
+            model.synchronize()
+            actual = np.empty((1, 3, HEIGHT, WIDTH), np.float32)
+            _copy_planes(model.gpu_input, actual, upload=False)
+            np.testing.assert_allclose(
+                actual[0], rgb_reference(y, u, v, full=True, top=True), rtol=0, atol=1e-6
+            )
+            with self.assertRaises(ColorContractError):
+                surface_layout(source, WIDTH, HEIGHT, 1)
+        finally:
+            proc.close()
+
     def test_preserve_files(self) -> None:
         for name, container, frames in (("pq", "mp4", 9), ("hlg", "mkv", 12)):
             with self.subTest(name=name):
@@ -247,3 +327,93 @@ class HdrColorTest(unittest.TestCase):
                     self.assertNotEqual(static.light, (1000, 300))
                 else:
                     self.assertIsNone(static.light)
+
+    def test_tonemap_before_model(self) -> None:
+        rgb = rgb_reference(*planes(0))
+        for name, dtype, peak in (("pq", np.float32, 4000), ("hlg", np.float16, 1000)):
+            with self.subTest(name=name):
+                clip = self.root / f"{name}.mp4"
+                model = CvcudaTensorRTRuntime(str(self.root / f"{name}.engine"), quiet=True)
+                contract = hdr_contract(probe_video(str(clip)), "tonemap", "h264", clip)
+                assert contract
+                processor = HdrFrameProcessor(model, contract, 0, source_peak=peak)
+                try:
+                    dec = nvc.ThreadedDecoder(
+                        str(clip),
+                        2,
+                        use_device_memory=True,
+                        output_color_type=nvc.OutputColorType.NATIVE,
+                    )
+                    raw = dec.get_batch_frames(1)[0]
+                    processor.preprocess(processor.wrap_surface(raw))
+                    model.synchronize()
+                    host = np.empty((1, 3, HEIGHT, WIDTH), dtype)
+                    _copy_planes(model.gpu_input, host, upload=False)
+                    expected = sdr_reference(rgb, name == "hlg", peak)
+                    np.testing.assert_allclose(host[0], expected, rtol=0, atol=0.0008)
+                    self.assertGreater(np.abs(host[0] - rgb).max(), 0.1)
+                finally:
+                    processor.close()
+
+    def test_tonemap_files(self) -> None:
+        for name, codec in (("pq", "h264"), ("hlg", "hevc")):
+            with self.subTest(name=name):
+                clip = self.root / f"{name}.mp4"
+                out = self.root / f"tone-{name}.mp4"
+                command(
+                    "trtvideo",
+                    "--engine",
+                    self.root / f"{name}.engine",
+                    "--input",
+                    clip,
+                    "--output",
+                    out,
+                    "--hdr-mode",
+                    "tonemap",
+                    "--codec",
+                    codec,
+                    "--bitrate-mbps",
+                    "10",
+                    "--max-frames",
+                    "9",
+                    "--quiet",
+                )
+                info = probe_video(str(out))
+                self.assertEqual(
+                    (
+                        info.codec_name,
+                        info.pix_fmt,
+                        info.color_range,
+                        info.color_primaries,
+                        info.color_space,
+                        info.color_transfer,
+                    ),
+                    (codec, "yuv420p", "tv", "bt709", "bt709", "bt709"),
+                )
+                self.assertEqual(timeline(out), timeline(clip)[:9])
+                probe = command(
+                    "ffprobe", "-v", "error", "-show_frames", "-show_streams", "-of", "json", out
+                )
+                self.assertNotIn(b"Mastering display metadata", probe)
+                self.assertNotIn(b"Content light level metadata", probe)
+
+    def test_wrong_domain_does_not_replace_output(self) -> None:
+        out = self.root / "previous.mp4"
+        out.write_bytes(b"previous output")
+        result = subprocess.run(
+            [
+                "trtvideo",
+                "--input",
+                self.root / "hlg.mp4",
+                "--engine",
+                self.root / "pq.engine",
+                "--hdr-mode",
+                "preserve",
+                "--output",
+                out,
+            ],
+            capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"bt2020-hlg", result.stderr)
+        self.assertEqual(out.read_bytes(), b"previous output")

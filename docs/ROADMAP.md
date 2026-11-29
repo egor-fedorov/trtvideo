@@ -8,6 +8,5 @@ work belongs in `docs/CHANGES.md`, measured changes in
 
 ## Later
 
-- add P010/HDR metadata handling, tonemapping, and color management;
 - add runtime dynamic-shape inference if it provides a concrete workflow
   benefit over static resolution-specific engines.

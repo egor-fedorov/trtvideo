@@ -95,3 +95,11 @@ def test_sei_roundtrip_and_access_unit_order():
     with pytest.raises(ValueError, match="changing"):
         _record(records, 144, b"\0" * 4)
     assert meta.source_peak(hlg=False) == 1000
+
+
+def test_source_peak_precedence():
+    mastering = struct.pack(">8H2I", *([0] * 8), 40000000, 1)
+    assert StaticHdr(mastering, (650, 20)).source_peak(hlg=False) == 650
+    assert StaticHdr(mastering, (0, 0)).source_peak(hlg=False) == 4000
+    assert StaticHdr().source_peak(hlg=False) == 1000
+    assert StaticHdr(mastering, (650, 20)).source_peak(hlg=True) == 1000
