@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from trtvideo.video.hdr import HdrMode
+
 
 class PipelineError(RuntimeError):
     """Raised when the requested production pipeline cannot run."""
@@ -31,6 +33,8 @@ class ProcessConfig:
     codec: Literal["h264", "hevc"] = "h264"
     verbose: bool = False
     quiet: bool = False
+    hdr_mode: HdrMode | None = None
+    engine_manifest_path: Path | None = None
 
     def __post_init__(self) -> None:
         if self.gpu_id < 0:
@@ -61,6 +65,13 @@ class ProcessConfig:
             _destination_key(self.input_path),
             _destination_key(self.output_path),
         }
+        manifest = self.engine_manifest_path or Path(f"{self.engine_path}.json")
+        protected_paths.add(_destination_key(manifest))
+        if _destination_key(self.output_path) in {
+            _destination_key(manifest),
+            _destination_key(self.engine_path),
+        }:
+            raise PipelineError("Video output must not overwrite the engine or its manifest")
         for name, destination in report_destinations.items():
             if destination is not None and _destination_key(destination) in protected_paths:
                 raise PipelineError(f"{name} must not overwrite an engine, input, or video output")

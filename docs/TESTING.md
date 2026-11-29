@@ -221,6 +221,12 @@ make -C benchmarks run-project \
   ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0"
 ```
 
+The release GPU smoke test generates tiny PQ/HLG Main10 clips rather than
+downloading HDR media. Identity FP32 and nearest-neighbour x2 FP16 engines
+check native P010 against a CPU RGB reference before encoding, including
+adjacent 10-bit values. End-to-end assertions cover Main10 signalling, static
+SEI, content-light levels from the decoded output, audio and VFR truncation.
+
 Competitor Docker images, dry runs, and GPU acceptance commands are documented
 in `benchmarks/GPU_RUNBOOK.md`. The normal GPU entrypoint is
 `benchmarks/bin/run-benchmark.sh <goal>`; unit tests validate complete matrix

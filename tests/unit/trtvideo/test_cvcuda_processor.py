@@ -117,7 +117,7 @@ def test_frame_processor_wraps_padded_surface_without_copying(runtime, shape) ->
         }
     )
 
-    wrapped = processor.wrap_nv12(frame)
+    wrapped = processor.wrap_surface(frame)
 
     assert wrapped.pointer == 16384
     assert wrapped.shape == (1, 3, 4, 1)

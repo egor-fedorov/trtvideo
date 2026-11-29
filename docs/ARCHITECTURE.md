@@ -247,9 +247,18 @@ file size is required.
 
 ## Media And Color Contract
 
-The current video path targets SDR 8-bit input. Shared validation rejects HDR
-transfer functions and accepts only `yuv420p`/`nv12`. HDR, P010, YUV 4:2:2,
-and YUV 4:4:4 require a separate color policy and tonemap.
+SDR accepts 8-bit `yuv420p`/`nv12`. For explicitly tagged PQ or HLG HEVC
+Main10, the user must select an HDR policy. In preserve mode, pitch-aware
+CUDA kernels unpack and pack MSB-aligned P010 directly on the TensorRT stream.
+They resample chroma at its declared position and expose nonlinear BT.2020
+RGB to a matching model, without an 8-bit intermediate. The NVDEC producer
+event orders the read; NVENC consumes the output on the same stream.
+
+Compressed HEVC headers are checked before processing. If the source carries
+content-light metadata, a separate pass decodes the staged NVENC output,
+calculates MaxCLL and MaxFALL on the GPU and reads back two scalars. A bitstream
+remux inserts static mastering and regenerated light metadata at random-access
+points. The staged output's signalling is verified before atomic publication.
 
 When source metadata is absent, the pipeline uses safe SDR defaults: BT.709 for
 HD/UHD and BT.601-compatible metadata for SD. CV-CUDA `AdvCvtColor` applies the
@@ -398,7 +407,7 @@ these links outside inference and all performance timing.
 
 - Only full-frame video upscaling with batch size 1 is implemented.
 - Runtime dynamic-shape inference is not supported.
-- The media contract is limited to SDR 8-bit video.
+- Dynamic HDR, interlaced HDR and 4:2:2/4:4:4 inputs are unsupported.
 - Automatic bitrate does not guarantee a target file size or visual quality.
 - The stage profiler deliberately synchronizes every frame. It provides
   isolated stage costs, not an additive decode-to-mux breakdown or a throughput

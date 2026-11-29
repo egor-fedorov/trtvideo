@@ -50,6 +50,7 @@ gpu = [
     "cvcuda-cu13>=0.19,<1",
     "onnx>=1.16,<2",
     "nvidia-cuda-runtime>=13.5,<13.6; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-nvrtc>=13.5,<13.6; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "tensorrt-cu13==11.5.0.63; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 demo = ["trtvideo[gpu,export]"]
@@ -104,6 +105,9 @@ build-engine = "trtvideo.cli.build_engine:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["trtvideo*"]
+
+[tool.setuptools.package-data]
+"trtvideo.video.nvcodec" = ["p010.cu"]
 
 
 [tool.pytest.ini_options]

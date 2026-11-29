@@ -48,7 +48,7 @@ def _headers(stream: IO[bytes]) -> Iterator[bytes]:
 def _sei(nal: bytes) -> Iterator[tuple[int, bytes]]:
     rbsp = re.sub(b"\x00\x00\x03(?=[\x00-\x03])", b"\0\0", nal[2:])
     i = 0
-    while i < len(rbsp) and rbsp[i:] != b"\x80":
+    while i < len(rbsp) and not (i == len(rbsp) - 1 and rbsp[i] == 0x80):
         fields = []
         for _ in range(2):
             value = 0
@@ -105,6 +105,43 @@ def _container_metadata(records: dict[int, bytes], side: tuple[dict[str, Any], .
 def inspect_hdr(path: Path, side: tuple[dict[str, Any], ...] = ()) -> StaticHdr:
     records: dict[int, bytes] = {}
     _container_metadata(records, side)
+    # NVENC can omit container field_order. Check the actual SPS instead of guessing.
+    trace = subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "info",
+            "-i",
+            str(path),
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+            "-bsf:v",
+            "hevc_mp4toannexb,filter_units=pass_types=33,trace_headers",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    if (
+        trace.returncode
+        or b"pic_width_in_luma_samples" not in trace.stderr
+        or re.search(
+            rb"(?:field_seq_flag|general_interlaced_source_flag)\s+[01]+\s+=\s+1\b", trace.stderr
+        )
+    ):
+        raise ColorContractError("Cannot establish a progressive HEVC picture sequence")
+    transfer_codes = {
+        int(value)
+        for value in re.findall(rb"\btransfer_characteristics\s+[01]+\s+=\s+(\d+)", trace.stderr)
+    }
     sps = None
     command = [
         "ffmpeg",
@@ -147,9 +184,11 @@ def inspect_hdr(path: Path, side: tuple[dict[str, Any], ...] = ()) -> StaticHdr:
                             _record(records, payload_type, data)
                         elif payload_type == 4 and data.startswith(b"\xb5\x00\x3c\x00\x01\x04"):
                             raise ColorContractError("Dynamic HDR10+ metadata is unsupported")
-                        elif payload_type == 147:
+                        elif payload_type == 147 and (
+                            len(data) != 1 or transfer_codes != {data[0]}
+                        ):
                             raise ColorContractError(
-                                "Alternative transfer characteristics are unsupported"
+                                "Alternative transfer characteristics conflict with the HEVC SPS"
                             )
         finally:
             p.stdout.close()

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from trtvideo.benchmarking.lifecycle import LifecycleRecorder
 from trtvideo.diagnostics.nvtx import NvtxAnnotator
 from trtvideo.diagnostics.profiling import ProfileCollector, write_profile_report
+from trtvideo.models.color_domain import require_model_domain
 from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.pipelines.reporting import (
     JsonLinesWriter,
@@ -25,7 +26,9 @@ from trtvideo.pipelines.reporting import (
 )
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.runtime.errors import EngineError
-from trtvideo.video.color import ColorContractError, SdrColorContract
+from trtvideo.video.color import ColorContractError, ColorTags, SdrColorContract
+from trtvideo.video.hdr import HdrContract, hdr_contract
+from trtvideo.video.hevc_hdr import StaticHdr, inspect_hdr
 from trtvideo.video.metadata import VideoMetadata
 from trtvideo.video.nvcodec.bitrate import auto_bitrate_from_source
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
@@ -35,10 +38,12 @@ from trtvideo.video.nvcodec.encoder import (
     gop_size_for_one_second,
 )
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
+from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor
 from trtvideo.video.output import (
     AtomicOutputTransaction,
     MediaPreservationError,
 )
+from trtvideo.video.output.hdr_track import signal_static_hdr
 from trtvideo.video.output.preservation import rotation_args
 from trtvideo.video.output.timed_track import TimedVideoTrack, remux_track
 from trtvideo.video.output.timeline import PacketTimeline
@@ -53,30 +58,29 @@ class NvcodecPipeline:
     """Orchestrate NVDEC -> CV-CUDA -> TensorRT -> CV-CUDA -> NVENC."""
 
     _DECODE_BATCH_SIZE = 8
-    _GPU_STAGES = [
-        "NV12→RGB (cvcuda)",
-        "TRT inference",
-        "RGB→NV12 (cvcuda)",
-        "NVENC encode",
-    ]
-    _PROFILE_STAGE_KEYS = {
-        "NV12→RGB (cvcuda)": "nv12_to_rgb",
-        "TRT inference": "trt",
-        "RGB→NV12 (cvcuda)": "rgb_to_nv12",
-        "NVENC encode": "encode",
-    }
 
     def __init__(self, config: ProcessConfig) -> None:
         self.config = config
+        hdr = config.hdr_mode == "preserve"
+        self._input_stage = "p010_to_rgb" if hdr else "nv12_to_rgb"
+        self._output_stage = "rgb_to_p010" if hdr else "rgb_to_nv12"
+        self._stage_keys = {
+            ("P010 to RGB" if hdr else "NV12→RGB (cvcuda)"): self._input_stage,
+            "TRT inference": "trt",
+            ("RGB to P010" if hdr else "RGB→NV12 (cvcuda)"): self._output_stage,
+            "NVENC encode": "encode",
+        }
         self._info: VideoMetadata | None = None
-        self._color: SdrColorContract | None = None
+        self._color: ColorTags | None = None
+        self._hdr: HdrContract | None = None
+        self._static_hdr = StaticHdr()
         self._runtime_engine: CvcudaTensorRTRuntime | None = None
         self._decoder: ThreadedDecoder | None = None
         self._encoder: PyNvEncoder | None = None
         self._track: TimedVideoTrack | None = None
         self._timeline: PacketTimeline | None = None
         self._slot = 0
-        self._frame_processor: NvcodecFrameProcessor | None = None
+        self._frame_processor: NvcodecFrameProcessor | HdrFrameProcessor | None = None
         self._profiler: ProfileCollector | None = None
         self._working_output_path: Path | None = None
         self._total_frames: int | None = None
@@ -110,8 +114,28 @@ class NvcodecPipeline:
         self._info = info
         self._lifecycle.mark_phase("video_probed")
         self._log_input(info)
-        self._color = SdrColorContract.from_video_info(info)
+        self._hdr = hdr_contract(
+            info, self.config.hdr_mode, self.config.codec, self.config.output_path
+        )
+        if self._hdr and self._hdr.mode != "preserve":
+            raise PipelineError("HDR tonemapping is not implemented")
+        self._color = self._hdr.output if self._hdr else SdrColorContract.from_video_info(info)
         self._validate_video_input(info)
+        try:
+            require_model_domain(
+                self.config.engine_path,
+                self._hdr.domain if self._hdr else "sdr",
+                self.config.engine_manifest_path,
+            )
+        except (OSError, ValueError) as exc:
+            raise PipelineError(str(exc)) from exc
+        if self._hdr:
+            from trtvideo.video.nvcodec.hdr_processor import check_hdr_hardware
+
+            check_hdr_hardware(
+                self.config.gpu_id, self._hdr.mode, self.config.codec, info.width, info.height
+            )
+            self._static_hdr = inspect_hdr(self.config.input_path, info.stream_side_data)
         self._total_frames = self.config.max_frames if self.config.max_frames > 0 else None
         if self._total_frames is not None and info.nb_frames > 0:
             self._total_frames = min(self._total_frames, info.nb_frames)
@@ -124,6 +148,8 @@ class NvcodecPipeline:
             str(self.config.output_path),
             preserve_chapters=self.config.max_frames <= 0,
             track_properties=info.track_properties,
+            codec=self.config.codec,
+            main10=self._hdr is not None and self._hdr.mode == "preserve",
         )
         try:
             with (
@@ -185,8 +211,8 @@ class NvcodecPipeline:
 
             if self.config.profile or self.config.profile_json_path:
                 self._profiler = ProfileCollector(
-                    self._GPU_STAGES,
-                    gpu_stages=self._GPU_STAGES,
+                    list(self._stage_keys),
+                    gpu_stages=list(self._stage_keys),
                     synchronize=runtime.synchronize,
                     skip_warmup=self.config.warmup_frames,
                 )
@@ -221,7 +247,7 @@ class NvcodecPipeline:
             raise PipelineError(f"Video not found: {self.config.input_path}")
 
     def _validate_video_input(self, info: VideoMetadata) -> None:
-        if info.pix_fmt not in {"nv12", "yuv420p"}:
+        if not self._hdr and info.pix_fmt not in {"nv12", "yuv420p"}:
             raise PipelineError(
                 "trtvideo currently supports only 8-bit SDR NV12/yuv420p input, "
                 f"got pix_fmt={info.pix_fmt or 'unknown'}. "
@@ -247,8 +273,12 @@ class NvcodecPipeline:
         self._log("Initializing NVDEC...")
         import PyNvVideoCodec as nvc
 
-        color_spec_name = self._color_contract().cvcuda_spec_name
-        self._log_verbose(f"CV-CUDA color spec: {color_spec_name}")
+        if self._hdr:
+            self._log_verbose(
+                f"Native P010 input: {self._hdr.source.color_transfer}, {self._hdr.chroma} chroma"
+            )
+        else:
+            self._log_verbose(f"CV-CUDA color spec: {self._color_contract().cvcuda_spec_name}")
         self._decoder = nvc.ThreadedDecoder(
             enc_file_path=str(self.config.input_path),
             buffer_size=self._DECODE_BATCH_SIZE,
@@ -265,11 +295,14 @@ class NvcodecPipeline:
         runtime = self._runtime()
         info = self._video_info()
         color = self._color_contract()
-        self._frame_processor = NvcodecFrameProcessor(
-            runtime,
-            color_spec_name=color.cvcuda_spec_name,
-            limited_range=color.limited_range,
-        )
+        if self._hdr:
+            self._frame_processor = HdrFrameProcessor(runtime, self._hdr, self.config.gpu_id)
+        else:
+            self._frame_processor = NvcodecFrameProcessor(
+                runtime,
+                color_spec_name=color.cvcuda_spec_name,
+                limited_range=color.limited_range,
+            )
         bitrate = self._resolve_bitrate(runtime)
         try:
             encoder_fps = format_nvenc_fps(info.fps_str)
@@ -289,11 +322,12 @@ class NvcodecPipeline:
         self._encoder = nvc.CreateEncoder(
             runtime.output_w,
             runtime.output_h,
-            "NV12",
+            "P010" if self._hdr and self._hdr.mode == "preserve" else "NV12",
             False,
             gpu_id=self.config.gpu_id,
             cudastream=runtime.stream_handle,
             fps=encoder_fps,
+            **({"profile": "main10"} if self._hdr and self._hdr.mode == "preserve" else {}),
             **encoder_contract.pynvcodec_options(),
         )
         assert info.time_base is not None
@@ -340,7 +374,7 @@ class NvcodecPipeline:
         )
 
     def _decode_frames(self) -> Iterator[DecodedFrame]:
-        """Yield NV12 surfaces while respecting ThreadedDecoder ownership."""
+        """Yield native surfaces while respecting ThreadedDecoder ownership."""
         runtime = self._runtime()
         decoder = self._decoder_instance()
         fetch_batch = decoder.get_batch_frames
@@ -447,7 +481,7 @@ class NvcodecPipeline:
             return
 
         processor = self._processor()
-        nv12_input = processor.wrap_nv12(raw_frame)
+        nv12_input = processor.wrap_surface(raw_frame)
         processor.preprocess(nv12_input)
         processor.infer()
         nv12_output = processor.postprocess()
@@ -455,12 +489,12 @@ class NvcodecPipeline:
 
     def _process_frame_nvtx(self, raw_frame: DecodedFrame) -> None:
         processor = self._processor()
-        nv12_input = processor.wrap_nv12(raw_frame)
-        with self._nvtx.range("trtvideo.nvcodec.nv12_to_rgb"):
+        nv12_input = processor.wrap_surface(raw_frame)
+        with self._nvtx.range(f"trtvideo.nvcodec.{self._input_stage}"):
             processor.preprocess(nv12_input)
         with self._nvtx.range("trtvideo.nvcodec.tensorrt"):
             processor.infer()
-        with self._nvtx.range("trtvideo.nvcodec.rgb_to_nv12"):
+        with self._nvtx.range(f"trtvideo.nvcodec.{self._output_stage}"):
             nv12_output = processor.postprocess()
         with self._nvtx.range("trtvideo.nvcodec.nvenc_encode"):
             self._encode_frame(nv12_output)
@@ -471,7 +505,7 @@ class NvcodecPipeline:
         profiler = self._profile_collector()
         events = tuple(runtime.create_timing_event() for _ in range(5))
         e0, e1, e2, e3, e4 = events
-        nv12_input = processor.wrap_nv12(raw_frame)
+        nv12_input = processor.wrap_surface(raw_frame)
 
         e0.record(runtime.stream)
         processor.preprocess(nv12_input)
@@ -500,23 +534,63 @@ class NvcodecPipeline:
         with self._nvtx.range("trtvideo.nvcodec.mux_finalize"):
             base = self._video_info().time_base
             assert base is not None and timeline.first is not None and timeline.end is not None
+            track = self._track.path
+            color_args = (
+                self._color_contract().ffmpeg_args()
+                + self._color_contract().bitstream_args(
+                    self.config.codec, sar=self._video_info().geometry.sar
+                )
+            )
+            expected: StaticHdr | None = None
+            if self._hdr and self._hdr.mode == "preserve":
+                processor = self._processor()
+                assert isinstance(processor, HdrFrameProcessor)
+                light = (
+                    processor.measure_light(track, timeline.written)
+                    if self._static_hdr.light is not None
+                    else None
+                )
+                expected = StaticHdr(self._static_hdr.mastering, light)
+                track = signal_static_hdr(
+                    track,
+                    track.with_name("signalled.mp4"),
+                    expected,
+                    self._runtime().output_w,
+                    self._runtime().output_h,
+                    Fraction(self._video_info().fps_str),
+                    timeline.written,
+                )
+                color_args[-1] += (
+                    f":chroma_sample_loc_type={2 if self._hdr.chroma == 'topleft' else 0}"
+                )
             remux_track(
-                self._track.path,
+                track,
                 self.config.input_path,
                 self._working_output(),
                 start=timeline.first * base,
                 end=timeline.end * base if self.config.max_frames else None,
-                color_args=self._color_contract().ffmpeg_args()
-                + self._color_contract().bitstream_args(
-                    self.config.codec, sar=self._video_info().geometry.sar
-                ),
+                color_args=color_args,
                 geometry=self._video_info().geometry,
                 track_properties=self._video_info().track_properties,
                 output_size=(self._runtime().output_w, self._runtime().output_h),
             )
+            if expected is not None:
+                observed = probe_video(self._working_output())
+                contract = hdr_contract(
+                    observed, "preserve", self.config.codec, self._working_output()
+                )
+                if (
+                    contract != self._hdr
+                    or inspect_hdr(self._working_output(), observed.stream_side_data) != expected
+                ):
+                    raise PipelineError(
+                        "Final mux did not preserve Main10 color or static HDR metadata"
+                    )
         self._lifecycle.mark_phase("mux_completed")
 
     def _cleanup(self) -> None:
+        if isinstance(self._frame_processor, HdrFrameProcessor):
+            self._frame_processor.close()
         self._frame_processor = None
         self._timeline = None
         self._track = None
@@ -548,7 +622,7 @@ class NvcodecPipeline:
                 media_output_path=self.config.output_path,
                 frame_times=frame_times,
                 wall_total_sec=wall_total,
-                stage_key_map=self._PROFILE_STAGE_KEYS,
+                stage_key_map=self._stage_keys,
             )
 
     def _encode_frame(self, nv12_output: cvcuda.Tensor) -> None:
@@ -564,7 +638,7 @@ class NvcodecPipeline:
             raise RuntimeError("Video metadata is not initialized")
         return self._info
 
-    def _color_contract(self) -> SdrColorContract:
+    def _color_contract(self) -> ColorTags:
         if self._color is None:
             raise RuntimeError("Color contract is not initialized")
         return self._color
@@ -574,7 +648,7 @@ class NvcodecPipeline:
             raise RuntimeError("TensorRT runtime is not initialized")
         return self._runtime_engine
 
-    def _processor(self) -> NvcodecFrameProcessor:
+    def _processor(self) -> NvcodecFrameProcessor | HdrFrameProcessor:
         if self._frame_processor is None:
             raise RuntimeError("NVCodec frame processor is not initialized")
         return self._frame_processor

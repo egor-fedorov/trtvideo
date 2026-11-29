@@ -21,7 +21,7 @@ for variant in production model-tools; do
     stage=$variant
     if [[ $variant == production ]]; then
         image=$production
-        suites=(check_binding_strides check_sdr_color check_video_timestamps)
+        suites=(check_binding_strides check_sdr_color check_video_timestamps check_hdr_color)
     else
         image=$tools
         suites=(check_onnx_provenance)

@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from enum import Enum
 
 from trtvideo.runtime.buffers import CudaArray, CudaBufferProvider
@@ -5,6 +6,21 @@ from trtvideo.video.nvcodec.encoder import NvencPacket
 
 class MEDIA_FORMAT(Enum):
     MP4 = ...
+
+class PacketData:
+    bsl: int
+    bsl_data: int
+    pts: int
+    dts: int
+    duration: int
+    key: int
+
+class PyNvDemuxer:
+    def __iter__(self) -> Iterator[PacketData]: ...
+    def GetTimebaseNum(self) -> int: ...
+    def GetTimebaseDen(self) -> int: ...
+
+def CreateDemuxer(*, filename: str) -> PyNvDemuxer: ...
 
 class FFmpegMuxer:
     def __init__(
@@ -38,7 +54,18 @@ class OutputColorType(Enum):
     RGB = 1
     RGBP = 2
 
+class Pixel_Format(Enum):
+    P016 = ...
+
+class cudaVideoCodec(Enum):
+    HEVC = ...
+
+def GetEncoderCaps(gpuid: int = 0, codec: str = "h264") -> dict[str, int]: ...
+def GetDecoderCaps(*, gpuid: int, codec: cudaVideoCodec, bitdepth: int) -> dict[str, int]: ...
+
 class DecodedFrame:
+    format: Pixel_Format
+    decoder_stream_event: int
     def getPTS(self) -> int: ...
     def __dlpack__(self, stream: int | None = None) -> object: ...
 
