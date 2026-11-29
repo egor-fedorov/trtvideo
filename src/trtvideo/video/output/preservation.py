@@ -125,6 +125,8 @@ def build_container_preflight_command(
     output_path: str,
     preserve_chapters: bool,
     track_properties: VideoTrackProperties = EMPTY_TRACK_PROPERTIES,
+    codec: str = "h264",
+    main10: bool = False,
 ) -> list[str]:
     """Build a short remux that validates copied streams against the output muxer."""
     return [
@@ -136,17 +138,21 @@ def build_container_preflight_command(
         "-f",
         "lavfi",
         "-i",
-        "color=c=black:s=16x16:r=25:d=0.04",
+        "color=c=black:s=64x64:r=25:d=0.04"
+        if codec == "hevc"
+        else "color=c=black:s=16x16:r=25:d=0.04",
         "-i",
         input_path,
         *build_ffmpeg_stream_copy_args(preserve_chapters=preserve_chapters),
         *video_track_args(track_properties),
         "-c:v",
-        "libx264",
+        "libx265" if codec == "hevc" else "libx264",
+        *(["-x265-params", "pools=1:log-level=error"] if codec == "hevc" else []),
+        *(["-profile:v", "main10"] if main10 else []),
         "-preset",
         "ultrafast",
         "-pix_fmt",
-        "yuv420p",
+        "yuv420p10le" if main10 else "yuv420p",
         "-frames:v",
         "1",
         "-t",
@@ -161,6 +167,8 @@ def preflight_output_container(
     *,
     preserve_chapters: bool,
     track_properties: VideoTrackProperties = EMPTY_TRACK_PROPERTIES,
+    codec: str = "h264",
+    main10: bool = False,
 ) -> None:
     """Fail before inference when copied streams are incompatible with the output."""
     input_resolved = Path(input_path).resolve()
@@ -183,6 +191,8 @@ def preflight_output_container(
             output_path=preflight_path,
             preserve_chapters=preserve_chapters,
             track_properties=expected,
+            codec=codec,
+            main10=main10,
         )
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode == 0:

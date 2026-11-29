@@ -39,7 +39,7 @@ VALID = """\
     assert_type(tensor.cuda().__cuda_array_interface__["data"][0], int)
     assert_type(runtime.execute(), cvcuda.Tensor)
     assert_type(runtime.infer({runtime.input_name: tensor}), dict[str, cvcuda.Tensor])
-    assert_type(processor.wrap_nv12(frame), cvcuda.Tensor)
+    assert_type(processor.wrap_surface(frame), cvcuda.Tensor)
     assert_type(processor.preprocess(tensor), cvcuda.Tensor)
     assert_type(processor.postprocess(), cvcuda.Tensor)
     # A stored ModuleType must not silently turn native callables into Any.

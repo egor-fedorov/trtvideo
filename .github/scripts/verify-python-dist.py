@@ -18,6 +18,8 @@ def verify(directory: Path) -> None:
     sources = {
         path.relative_to(root / "src").as_posix() for path in (root / "src/trtvideo").rglob("*.py")
     }
+    # NVRTC compiles this owned source at runtime; require it in both distributions.
+    sources.add("trtvideo/video/nvcodec/p010.cu")
     with zipfile.ZipFile(wheel) as archive:
         names = {info.filename for info in archive.infolist() if not info.is_dir()}
         metadata = f"{package}.dist-info/"

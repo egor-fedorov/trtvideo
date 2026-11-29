@@ -998,10 +998,26 @@ explicit `--bitrate-mbps` and exits with an error.
 
 ## Media Contract
 
-The current media contract targets SDR 8-bit video. The pipeline fails fast for
-inputs other than `yuv420p`/`nv12` and for HDR transfer functions. NV12/RGB
+The default path handles 8-bit SDR `yuv420p`/`nv12`. NV12/RGB
 conversion uses an explicit CV-CUDA color specification, and the output receives
 explicit color tags instead of `unknown`.
+
+For HDR, pass `--hdr-mode preserve` explicitly. Input must be progressive HEVC
+Main10, 4:2:0, with explicit BT.2020 non-constant-luminance matrix, PQ or HLG,
+full or limited range, and left or top-left chroma. Output is HEVC Main10 in MP4
+or MKV. For example, for a model trained to operate on PQ-encoded BT.2020 RGB:
+
+```bash
+build-engine model.onnx --model-color-domain bt2020-pq
+trtvideo --input hdr10.mp4 --engine model.engine --hdr-mode preserve --output enhanced.mp4
+```
+
+An SDR super-resolution model is **not** an HDR model just because it accepts
+FP16/FP32. Declare a domain only when the model supports it; see the
+[model contract](docs/MODEL_CONTRACT.md). Missing or mismatched HDR declarations,
+dynamic HDR10+, Dolby Vision, interlaced or changing sequences are rejected.
+When present, mastering-display metadata is preserved and content-light levels
+are recomputed from the actual encoded output; absent metadata is not invented.
 
 Supported matrix tags are `bt709`, `bt470bg` and `smpte170m` (BT.601), and
 `bt2020nc` (non-constant luminance). Only missing or unspecified metadata

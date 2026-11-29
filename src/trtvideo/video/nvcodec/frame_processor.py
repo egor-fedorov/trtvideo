@@ -132,7 +132,7 @@ class NvcodecFrameProcessor:
         )
         self.buffers = CvcudaFrameBuffers.create(runtime)
 
-    def wrap_nv12(self, raw_frame: DecodedFrame) -> cvcuda.Tensor:
+    def wrap_surface(self, raw_frame: DecodedFrame) -> cvcuda.Tensor:
         """Wrap a pitch-padded decoder surface as visible NV12 without a copy."""
         source = self._as_tensor(raw_frame)
         view = nv12_nhwc_view(

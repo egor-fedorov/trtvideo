@@ -15,10 +15,17 @@ def test_parser_uses_single_gpu_resident_contract() -> None:
     )
 
     assert parser.prog == "trtvideo"
-    assert args.codec == "h264"
+    assert process_config_from_args(args).codec == "h264"
     assert args.bitrate_mbps is None
     assert args.result_json is None
     assert args.progress_jsonl is None
+
+
+def test_hdr_preserve_defaults_to_hevc() -> None:
+    args = build_parser().parse_args(
+        ["--engine", "model.engine", "--input", "in.mp4", "--hdr-mode", "preserve"]
+    )
+    assert process_config_from_args(args).codec == "hevc"
 
 
 def test_cli_arguments_map_to_typed_process_config() -> None:

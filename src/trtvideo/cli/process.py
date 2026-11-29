@@ -20,6 +20,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--engine", required=True, help="Path to .engine file")
+    parser.add_argument(
+        "--engine-manifest", type=Path, help="Custom model domain sidecar (default: ENGINE.json)"
+    )
+    parser.add_argument(
+        "--hdr-mode", choices=["preserve"], help="Preserve PQ/HLG using an HDR-declared model"
+    )
     parser.add_argument("--input", required=True, help="Input video")
     parser.add_argument("--output", default=None, help="Output video")
     parser.add_argument("--gpu-id", type=int, default=0, help="CUDA GPU index")
@@ -75,7 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Explicit NVENC target bitrate in Mbps; the default estimates it from source bitrate"
         ),
     )
-    parser.add_argument("--codec", default="h264", choices=["h264", "hevc"], help="NVENC codec")
+    parser.add_argument(
+        "--codec",
+        choices=["h264", "hevc"],
+        help="NVENC codec (default: HEVC for HDR preservation, H.264 otherwise)",
+    )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument(
@@ -110,7 +120,12 @@ def process_config_from_args(args: argparse.Namespace) -> ProcessConfig:
             else None
         ),
         bitrate_mbps=args.bitrate_mbps,
-        codec=cast(Literal["h264", "hevc"], args.codec),
+        codec=cast(
+            Literal["h264", "hevc"],
+            args.codec or ("hevc" if args.hdr_mode == "preserve" else "h264"),
+        ),
+        hdr_mode=args.hdr_mode,
+        engine_manifest_path=args.engine_manifest,
         verbose=args.verbose,
         quiet=args.quiet,
     )

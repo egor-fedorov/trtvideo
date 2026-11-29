@@ -49,12 +49,14 @@ def hdr_contract(
         or info.profile != "Main 10"
         or info.pix_fmt not in ("p010le", "yuv420p10le")
         or info.bit_depth not in (None, 10)
-        or info.field_order != "progressive"
+        or info.field_order not in (None, "unknown", "progressive")
         or info.width % 2
         or info.height % 2
     ):
         raise ColorContractError(
-            "HDR requires progressive HEVC Main10 10-bit 4:2:0 with even dimensions"
+            "HDR requires progressive HEVC Main10 10-bit 4:2:0 with even dimensions; "
+            f"got {info.codec_name}/{info.profile}/{info.pix_fmt}, bit_depth={info.bit_depth}, "
+            f"field_order={info.field_order}, {info.width}x{info.height}"
         )
     if (
         info.color_space != "bt2020nc"

@@ -203,7 +203,7 @@ def capture(args: argparse.Namespace) -> Path:
     ):
         if frame_index not in selected:
             continue
-        nv12_tensor = frame_processor.wrap_nv12(raw_frame)
+        nv12_tensor = frame_processor.wrap_surface(raw_frame)
         frame_processor.preprocess(nv12_tensor)
         runtime.synchronize()
         artifacts.append(
