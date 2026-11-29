@@ -35,8 +35,9 @@ from trtvideo.compatibility.input import (
 from trtvideo.diagnostics.doctor import DoctorReport, run_doctor
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
 from trtvideo.models.onnx_preparation import preparation_path
+from trtvideo.runtime.build_device import inspect_build_device
 
-WORKFLOW_SCHEMA_VERSION = 2
+WORKFLOW_SCHEMA_VERSION = 3
 HEARTBEAT_INTERVAL_SEC = 30.0
 MODEL_TOOLS_IMAGE = "ghcr.io/egor-fedorov/trtvideo-model-tools"
 SourceFormat = Literal["checkpoint", "onnx"]
@@ -570,19 +571,16 @@ def _doctor_fingerprint(report: DoctorReport) -> dict[str, str]:
         for check in report.checks
         if check.component in wanted and check.passed
     }
-    vram = next(
-        (check.detail for check in report.checks if check.component == "VRAM" and check.passed),
-        None,
-    )
-    if vram is not None:
-        _free, separator, total = vram.partition(" free of ")
-        fingerprint["VRAM"] = total if separator else vram
     return fingerprint
 
 
 def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str, Any]:
     """Bind resume evidence to source, options, image, and stable GPU facts."""
     options = plan.options
+    try:
+        device = inspect_build_device(options.gpu_id)
+    except (RuntimeError, ImportError) as exc:
+        raise CompatibilityWorkflowError(f"Cannot identify selected GPU for resume: {exc}") from exc
     input_context: dict[str, Any]
     if options.input_video is None:
         input_context = {
@@ -629,7 +627,8 @@ def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str,
             "gpu_id": options.gpu_id,
             "verbose": options.verbose,
         },
-        "gpu": _doctor_fingerprint(doctor),
+        "gpu": device.metadata(),
+        "runtime_checks": _doctor_fingerprint(doctor),
         "commands": [list(step.command) for step in plan.steps],
     }
 

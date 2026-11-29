@@ -99,7 +99,10 @@ gh issue create \
 `--dry-run` prints the complete plan without creating the output directory,
 downloading media, running `doctor`, or using the GPU. `--resume` always reruns
 `doctor`, then accepts the journal only when the model/input identities,
-parameters, image revision, and GPU/driver/TensorRT fingerprint match. Generated
+parameters, image revision, and GPU/driver/TensorRT fingerprint match. The
+local journal binds the physical GPU UUID, not just its name or ordinal; the
+public report does not expose it. Journals predating this check require a new
+output directory. Generated
 files are hash-checked; changing one invalidates that step and all downstream
 steps. A failed final validation retains its diagnostic JSON and Markdown;
 `--resume` replaces them while retrying that unfinished tail. User-supplied

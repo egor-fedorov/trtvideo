@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from benchmarks.scripts.runtime import video_suite
 from benchmarks.scripts.runtime.cpu import ChildCpuSnapshot, ChildCpuUsage
 from benchmarks.scripts.runtime.video_suite import (
@@ -188,3 +190,49 @@ def test_invalid_warmup_does_not_execute_measured_process(tmp_path: Path) -> Non
         "Warmup output was not created",
     ]
     assert measured_called is False
+
+
+@pytest.mark.parametrize("stage", ["warmup", "measured"])
+def test_timeout_preserves_partial_evidence_without_claiming_frames(tmp_path, monkeypatch, stage):
+    paths = VideoRunPaths.create(tmp_path / "results", 1)
+    _patch_accounting(monkeypatch)
+
+    def execute(name, output):
+        def run(_stdout, _stderr):
+            if name == stage:
+                output.write_bytes(b"partial")
+                return ProcessResult(124, 0, 1_000_000_000, timeout_seconds=1)
+            assert stage == "measured" and name == "warmup"
+            output.write_bytes(b"warmup")
+            return ProcessResult(0, 0, 100)
+
+        return ProcessInvocation(command=[name], execute=run)
+
+    manifest = run_video_measurement(
+        VideoRunSpec(
+            run_index=1,
+            frames=2,
+            warmup_frames=1,
+            keep_outputs=False,
+            max_compute_processes=1,
+            max_graphics_processes=0,
+            require_reproducible_environment=True,
+            manifest_fields=_manifest_fields(),
+            warmup=execute("warmup", paths.warmup_output),
+            measured=execute("measured", paths.measured_output),
+            warmup_contract=_contract(1),
+            measured_contract=_contract(2),
+            lifecycle_reader=lambda _: pytest.fail("no lifecycle on timeout"),
+        ),
+        paths=paths,
+        sampler=FakeSampler(),
+        root=tmp_path,
+        validate=lambda path, _: {"valid": path.read_bytes() == b"warmup"},
+    )
+    assert manifest == json.loads(paths.manifest.read_text())
+    assert manifest["status"] == "invalid"
+    assert manifest[stage]["metrics"] == {"wall_time_sec": 1.0}
+    assert manifest["errors"] == [f"{stage.capitalize()} process timed out after 1s"]
+    assert (
+        paths.warmup_output if stage == "warmup" else paths.measured_output
+    ).read_bytes() == b"partial"

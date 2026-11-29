@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
-import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from benchmarks.scripts.contracts.benchmark import CompetitorError
 from benchmarks.scripts.runtime.command import CommandSpec
@@ -18,6 +16,7 @@ from benchmarks.scripts.runtime.environment import (
     collect_environment,
     sanitize_command,
 )
+from benchmarks.scripts.runtime.process import run_logged
 from benchmarks.scripts.runtime.suite import SuitePolicy
 from benchmarks.scripts.runtime.video_suite import (
     ProcessInvocation,
@@ -101,7 +100,6 @@ class CommandRunResult(ProcessResult):
     """Exit status and monotonic boundaries of an argv-only command pipeline."""
 
     first_frame_completed_ns: int | None = None
-    producer_finished_ns: int | None = None
 
 
 class _VspipeProgressObserver:
@@ -120,16 +118,6 @@ class _VspipeProgressObserver:
         self._tail = payload[-128:]
 
 
-def _copy_progress_stream(
-    stream: Any,
-    sink: BinaryIO,
-    observer: _VspipeProgressObserver,
-) -> None:
-    while chunk := stream.read1(4096):
-        sink.write(chunk)
-        observer.feed(chunk)
-
-
 def _sanitize_spec(spec: CommandSpec, root: Path) -> list[list[str]]:
     return [sanitize_command(command, root) for command in spec]
 
@@ -142,84 +130,16 @@ def run_command_spec(
     observe_vspipe_progress: bool = False,
 ) -> CommandRunResult:
     """Run an argv-only command pipeline without invoking a shell."""
-    stdout_path.parent.mkdir(parents=True, exist_ok=True)
-    processes: list[subprocess.Popen[bytes]] = []
-    previous_stdout = None
-    started_ns = time.perf_counter_ns()
     observer = _VspipeProgressObserver()
-    progress_stream = None
-    try:
-        with (
-            stdout_path.open("wb") as stdout,
-            stderr_path.open("wb", buffering=0) as stderr,
-        ):
-            for index, command in enumerate(spec):
-                is_last = index == len(spec) - 1
-                capture_progress = observe_vspipe_progress and index == 0
-                process = subprocess.Popen(
-                    command,
-                    stdin=previous_stdout,
-                    stdout=stdout if is_last else subprocess.PIPE,
-                    stderr=subprocess.PIPE if capture_progress else stderr,
-                )
-                if previous_stdout is not None:
-                    previous_stdout.close()
-                previous_stdout = process.stdout
-                processes.append(process)
-                if capture_progress:
-                    progress_stream = process.stderr
-
-            progress_thread = None
-            if progress_stream is not None:
-                progress_thread = threading.Thread(
-                    target=_copy_progress_stream,
-                    args=(progress_stream, stderr, observer),
-                    daemon=True,
-                )
-                progress_thread.start()
-
-            returncodes: list[int | None] = [None] * len(processes)
-            finished_ns: list[int | None] = [None] * len(processes)
-
-            def wait_for_process(index: int, process: subprocess.Popen[bytes]) -> None:
-                returncodes[index] = process.wait()
-                finished_ns[index] = time.perf_counter_ns()
-
-            waiters = [
-                threading.Thread(
-                    target=wait_for_process,
-                    args=(index, process),
-                    daemon=True,
-                )
-                for index, process in enumerate(processes)
-            ]
-            for waiter in waiters:
-                waiter.start()
-            for waiter in waiters:
-                waiter.join()
-            if progress_thread is not None:
-                progress_thread.join()
-    except OSError as exc:
-        for process in processes:
-            if process.poll() is None:
-                process.terminate()
-        for process in processes:
-            process.wait()
-        stderr_path.write_text(f"Failed to start pipeline: {exc}\n", encoding="utf-8")
-        return CommandRunResult(
-            returncode=127,
-            process_started_ns=started_ns,
-            process_finished_ns=time.perf_counter_ns(),
-        )
-
-    completed_codes = [code for code in returncodes if code is not None]
-    completed_times = [value for value in finished_ns if value is not None]
+    result = run_logged(
+        spec,
+        stdout_path,
+        stderr_path,
+        label="pipeline",
+        observe_stderr=observer.feed if observe_vspipe_progress else None,
+    )
     return CommandRunResult(
-        returncode=next((code for code in completed_codes if code != 0), 0),
-        process_started_ns=started_ns,
-        process_finished_ns=max(completed_times, default=time.perf_counter_ns()),
-        first_frame_completed_ns=observer.first_frame_completed_ns,
-        producer_finished_ns=finished_ns[0] if finished_ns else None,
+        **vars(result), first_frame_completed_ns=observer.first_frame_completed_ns
     )
 
 

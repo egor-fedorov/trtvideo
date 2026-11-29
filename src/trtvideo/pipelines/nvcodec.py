@@ -14,15 +14,13 @@ from trtvideo.diagnostics.nvtx import NvtxAnnotator
 from trtvideo.diagnostics.profiling import ProfileCollector, write_profile_report
 from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.pipelines.reporting import (
-    PROCESS_RESULT_DOCUMENT_TYPE,
-    PROCESS_RESULT_SCHEMA_VERSION,
     JsonLinesWriter,
     ProcessReportingError,
-    ProcessTimingSummary,
     build_progress_event,
+    print_process_summary,
     render_progress,
     summarize_process_timing,
-    write_json_document,
+    write_process_result,
 )
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.runtime.errors import EngineError
@@ -151,8 +149,17 @@ class NvcodecPipeline:
             active_pipeline_sec=active_pipeline_sec,
             pipeline_wall_sec=pipeline_wall_sec,
         )
-        self._print_stats(summary)
-        self._write_result(summary)
+        print_process_summary(self.config, summary)
+        if self.config.result_json_path is not None:
+            runtime = self._runtime()
+            write_process_result(
+                self.config,
+                summary,
+                info=info,
+                gpu_name=runtime.gpu_name,
+                output_width=runtime.output_w,
+                output_height=runtime.output_h,
+            )
 
     def _execute_pipeline(self, frame_times: list[float]) -> tuple[float, float]:
         info = self._video_info()
@@ -529,7 +536,8 @@ class NvcodecPipeline:
             write_profile_report(
                 self.config.profile_json_path,
                 collector=profiler,
-                runtime=runtime,
+                gpu_name=runtime.gpu_name,
+                output_size=(runtime.output_w, runtime.output_h),
                 video_info=info,
                 engine_path=self.config.engine_path,
                 input_path=self.config.input_path,
@@ -538,81 +546,6 @@ class NvcodecPipeline:
                 wall_total_sec=wall_total,
                 stage_key_map=self._PROFILE_STAGE_KEYS,
             )
-
-    def _print_stats(self, summary: ProcessTimingSummary) -> None:
-        if self.config.quiet or summary.processed_frames == 0:
-            return
-
-        print(f"\n{'=' * 50}", file=sys.stderr)
-        print(f"Frames processed: {summary.processed_frames}", file=sys.stderr)
-        print(
-            f"Frame loop:       {summary.frame_loop_sec:.1f}s ({summary.frame_loop_fps:.1f} FPS)",
-            file=sys.stderr,
-        )
-        print(
-            f"Active pipeline:  {summary.active_pipeline_sec:.1f}s "
-            f"({summary.active_pipeline_fps:.1f} FPS)",
-            file=sys.stderr,
-        )
-        print(
-            f"Pipeline wall:    {summary.pipeline_wall_sec:.1f}s "
-            f"({summary.pipeline_wall_fps:.1f} FPS)",
-            file=sys.stderr,
-        )
-        if self.config.verbose:
-            print(
-                "Frame body:       "
-                f"avg {summary.average_frame_processing_sec:.3f}s, "
-                f"post-warmup {summary.post_warmup_average_frame_processing_sec:.3f}s, "
-                f"min/max {summary.min_frame_processing_sec:.3f}s / "
-                f"{summary.max_frame_processing_sec:.3f}s "
-                f"({summary.warmup_frames_excluded} excluded)",
-                file=sys.stderr,
-            )
-        print(f"Output file:      {self.config.output_path}", file=sys.stderr)
-        print(f"{'=' * 50}", file=sys.stderr)
-
-    def _write_result(self, summary: ProcessTimingSummary) -> None:
-        destination = self.config.result_json_path
-        if destination is None:
-            return
-        runtime = self._runtime()
-        info = self._video_info()
-        report: dict[str, object] = {
-            "document_type": PROCESS_RESULT_DOCUMENT_TYPE,
-            "schema_version": PROCESS_RESULT_SCHEMA_VERSION,
-            "status": "completed",
-            "engine": {"path": str(self.config.engine_path)},
-            "gpu": {
-                "id": self.config.gpu_id,
-                "name": runtime.gpu_name,
-            },
-            "input": {
-                "path": str(self.config.input_path),
-                "width": info.width,
-                "height": info.height,
-                "fps": info.fps,
-                "frame_rate": info.fps_str,
-                "frame_count": info.nb_frames,
-            },
-            "output": {
-                "path": str(self.config.output_path),
-                "width": runtime.output_w,
-                "height": runtime.output_h,
-                "fps": info.fps,
-                "frame_rate": info.fps_str,
-                "frame_count": summary.processed_frames,
-                "codec": self.config.codec,
-            },
-            "request": {
-                "max_frames": self.config.max_frames or None,
-                "warmup_frames": self.config.warmup_frames,
-                "log_interval": self.config.log_interval,
-            },
-            "processed_frames": summary.processed_frames,
-            "timing": summary.as_json(),
-        }
-        write_json_document(destination, report)
 
     def _encode_frame(self, nv12_output: Any) -> None:
         params = self._nvc_module().NV_ENC_PIC_PARAMS()

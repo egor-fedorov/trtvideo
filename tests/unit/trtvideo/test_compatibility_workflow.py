@@ -26,6 +26,14 @@ from trtvideo.compatibility.workflow import (
 )
 from trtvideo.diagnostics.doctor import CheckResult, DoctorReport
 from trtvideo.models.onnx_preparation import preparation_path
+from trtvideo.runtime.build_device import BuildDevice
+
+
+@pytest.fixture(autouse=True)
+def device(monkeypatch):
+    selected = BuildDevice("GPU-one", "Test GPU", "8.9", 13000, "11.0")
+    monkeypatch.setattr("trtvideo.compatibility.workflow.inspect_build_device", lambda _: selected)
+    return selected
 
 
 def _source(tmp_path: Path, suffix: str) -> Path:
@@ -131,7 +139,23 @@ def test_resume_fingerprint_excludes_volatile_free_vram(tmp_path: Path) -> None:
     second = workflow_context(plan, changed_free)
 
     assert first == second
-    assert first["gpu"]["VRAM"] == "24.00 GiB"
+    assert first["gpu"]["gpu_uuid"] == "GPU-one"
+
+
+def test_resume_rejects_second_gpu_of_same_model_before_execution(tmp_path, device, monkeypatch):
+    options = _options(tmp_path)
+    plan = build_plan(options)
+    WorkflowState.open(plan.paths.state, context=workflow_context(plan, _doctor()), resume=False)
+    monkeypatch.setattr(
+        "trtvideo.compatibility.workflow.inspect_build_device",
+        lambda _: replace(device, gpu_uuid="GPU-two"),
+    )
+    with pytest.raises(CompatibilityWorkflowError, match="does not match"):
+        run_workflow(
+            build_plan(replace(options, resume=True)),
+            doctor_runner=lambda **_: _doctor(),
+            executor=lambda _: pytest.fail("must not execute on another GPU"),
+        )
 
 
 def test_checkpoint_rejects_manual_scale_before_execution(tmp_path: Path) -> None:

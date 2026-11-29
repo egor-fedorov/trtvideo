@@ -327,16 +327,7 @@ def _validate_suite(
             raise TuningEvidenceError("Performance suite has no parameters")
         if execution_profile(parameters) != assessment.candidate.execution_profile():
             assessment.reject("Performance suite execution profile changed")
-        expected_parameters = {
-            "frames": policy.measured_frames,
-            "warmup_frames": policy.warmup_frames,
-            "initial_runs": policy.initial_runs,
-            "extra_runs_on_spread": policy.extra_runs_on_spread,
-            "spread_threshold": policy.spread_threshold,
-            "max_relative_spread": policy.max_relative_spread,
-            "idle_seconds": policy.idle_seconds,
-            "bitrate_validation": policy.bitrate_validation,
-        }
+        expected_parameters = policy.suite_parameters()
         changed = [
             key for key, expected in expected_parameters.items() if parameters.get(key) != expected
         ]

@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from trtvideo.artifacts import validate_destinations
 from trtvideo.cli import build_engine
-from trtvideo.models.build_outputs import validate_destinations
 from trtvideo.runtime.build_device import BuildDevice
 
 DEVICE = BuildDevice("GPU-A", "test GPU", "8.9", 13050, "test")
@@ -72,7 +72,7 @@ def test_failed_build_preserves_complete_set(build, previous, failure, monkeypat
             path.write_bytes(path.name.encode())
 
     def replace(src, dest):
-        if Path(src).name == "new" and Path(dest).name == failure:
+        if Path(src).parent.name == "new" and Path(dest).name == failure:
             raise OSError("injected rename failure")
         original(src, dest)
 
@@ -87,7 +87,7 @@ def test_failed_build_preserves_complete_set(build, previous, failure, monkeypat
         config.get_timing_cache.return_value.serialize.return_value = None
     with pytest.raises((OSError, ValueError), match="timing cache|rename failure"):
         run()
-    assert not list(tmp_path.rglob(".build-*"))
+    assert not list(tmp_path.rglob(".trtvideo-stage-*"))
     for path in paths:
         assert path.exists() == previous
         if previous:

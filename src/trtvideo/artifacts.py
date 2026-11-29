@@ -1,4 +1,4 @@
-"""Publish a completed engine build without losing a previous build on ordinary I/O errors."""
+"""Validate and publish related files without losing prior outputs on I/O errors."""
 
 import os
 import shutil
@@ -15,13 +15,15 @@ def validate_destinations(outputs: Sequence[Path], inputs: Sequence[Path]) -> No
         overlaps = any(
             resolved.is_relative_to(other) or other.is_relative_to(resolved) for other in seen
         )
+        if path.exists():
+            overlaps |= any(other.exists() and path.samefile(other) for other in seen)
         if overlaps or path.is_symlink() or (path.exists() and not path.is_file()):
-            raise ValueError(f"Invalid or overlapping engine build destination: {path}")
+            raise ValueError(f"Invalid or overlapping output destination: {path}")
         seen.add(resolved)
 
 
 @contextmanager
-def staged_build(outputs: Sequence[Path]) -> Generator[dict[Path, Path], None, None]:
+def staged_outputs(outputs: Sequence[Path]) -> Generator[dict[Path, Path], None, None]:
     """Stage beside each destination. Publish in order, rolling back completed renames."""
     with ExitStack() as stack:
         staged: dict[Path, Path] = {}
@@ -29,16 +31,17 @@ def staged_build(outputs: Sequence[Path]) -> Generator[dict[Path, Path], None, N
         for dest in outputs:
             dest.parent.mkdir(parents=True, exist_ok=True)
             directory = Path(
-                stack.enter_context(TemporaryDirectory(prefix=".build-", dir=dest.parent))
+                stack.enter_context(TemporaryDirectory(prefix=".trtvideo-stage-", dir=dest.parent))
             )
-            staged[dest] = directory / "new"
+            (directory / "new").mkdir()
+            staged[dest] = directory / "new" / dest.name
         yield staged
 
         for dest, new in staged.items():
             if new.stat().st_size == 0:
-                raise ValueError(f"Empty build artifact for {dest}")
+                raise ValueError(f"Empty output artifact for {dest}")
             if dest.exists():
-                backup = new.with_name("previous")
+                backup = new.parent.parent / "previous"
                 try:
                     os.link(dest, backup)
                 except OSError:

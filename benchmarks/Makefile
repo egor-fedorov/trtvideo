@@ -187,6 +187,7 @@ run-trtvideo:
 	@test -n "$(ENGINE)" || (echo "ERROR: ENGINE is required" >&2; exit 2)
 	mkdir -p "$(ROOT)/models" "$(ROOT)/videos" "$(ROOT)/$(TRTVIDEO_OUTPUT_DIR)"
 	docker run --rm --gpus all --user "$$(id -u):$$(id -g)" \
+		-e TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS \
 		-e TRTVIDEO_IMAGE_REF="$(BENCHMARK_IMAGE)" \
 		-e TRTVIDEO_IMAGE_ID="$$(docker image inspect --format '{{.Id}}' $(BENCHMARK_IMAGE))" \
 		-v "$(ROOT)/models:/app/models" \
@@ -269,6 +270,7 @@ run-trtexec:
 	@test -n "$(ENGINE)" || (echo "ERROR: ENGINE is required" >&2; exit 2)
 	mkdir -p "$(ROOT)/models" "$(ROOT)/$(TRTEXEC_OUTPUT_DIR)"
 	docker run --rm --gpus all --user "$$(id -u):$$(id -g)" \
+		-e TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS \
 		-e TRTVIDEO_IMAGE_REF="$(BENCHMARK_IMAGE)" \
 		-e TRTVIDEO_IMAGE_ID="$$(docker image inspect --format '{{.Id}}' $(BENCHMARK_IMAGE))" \
 		-v "$(ROOT)/models:/app/models:ro" \
@@ -286,6 +288,7 @@ run-vstrt:
 	@test -n "$(ENGINE)" || (echo "ERROR: ENGINE is required" >&2; exit 2)
 	mkdir -p "$(ROOT)/models" "$(ROOT)/videos" "$(ROOT)/$(VSTRT_OUTPUT_DIR)"
 	docker run --rm --gpus all --user "$$(id -u):$$(id -g)" \
+		-e TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS \
 		-e TRTVIDEO_IMAGE_REF="$(VSTRT_IMAGE)" \
 		-e TRTVIDEO_IMAGE_ID="$$(docker image inspect --format '{{.Id}}' $(VSTRT_IMAGE))" \
 		-v "$(ROOT)/models:/app/models:ro" \
@@ -305,6 +308,7 @@ run-tas:
 	@test -n "$(TAS_ENGINE)" || (echo "ERROR: TAS_ENGINE is required" >&2; exit 2)
 	mkdir -p "$(ROOT)/models" "$(ROOT)/videos" "$(ROOT)/$(TAS_OUTPUT_DIR)"
 	docker run --rm --network none --gpus all --user "$$(id -u):$$(id -g)" \
+		-e TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS \
 		-e TRTVIDEO_IMAGE_REF="$(TAS_IMAGE)" \
 		-e TRTVIDEO_IMAGE_ID="$$(docker image inspect --format '{{.Id}}' $(TAS_IMAGE))" \
 		-v "$(ROOT)/models:/app/models:ro" \
