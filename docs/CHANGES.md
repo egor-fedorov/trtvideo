@@ -56,6 +56,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Added
 
+- Added a hash-bound model working-space declaration to `build-engine`
+  (`--model-color-domain`). Existing engines default to SDR.
 - Added native Linux x86_64 processing and demo installs with the `gpu` and
   `demo` Python extras. The environment doctor works without Docker and checks
   FFmpeg and ffprobe. Docker remains the benchmark and compatibility reference.

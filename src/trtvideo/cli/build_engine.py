@@ -255,6 +255,7 @@ def write_engine_manifest(
     io_precision: str,
     timing_cache_path: str | None,
     device: BuildDevice,
+    color_domains: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """Write a sidecar manifest with engine compatibility metadata."""
     manifest: dict[str, object] = {
@@ -287,6 +288,10 @@ def write_engine_manifest(
     }
     if preparation is not None:
         manifest["onnx_preparation"] = preparation
+    if color_domains:
+        manifest["model_color_domains"] = sorted(set(color_domains))
+        manifest["preprocess_version"] = "declared_rgb_0_1"
+        manifest["postprocess_version"] = "declared_rgb_0_1"
 
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, sort_keys=True)
@@ -305,6 +310,7 @@ def build_engine(
     *,
     gpu_id: int = 0,
     fresh_timing_cache: bool = False,
+    color_domains: tuple[str, ...] = (),
 ) -> bool:
     """Compile an ONNX file to a TensorRT engine.
 
@@ -320,6 +326,10 @@ def build_engine(
     Returns:
         True on success, False on error.
     """
+    from trtvideo.models.color_domain import COLOR_DOMAINS
+
+    if color_domains and (not manifest_path or any(d not in COLOR_DOMAINS for d in color_domains)):
+        raise ValueError("Valid model color domains require an engine manifest")
     source = Path(onnx_path).absolute()
     bundle = inspect_onnx_bundle(source)
     source_identity = bundle.identity()
@@ -466,6 +476,7 @@ def build_engine(
                 io_precision=io_precision,
                 timing_cache_path=timing_cache_path,
                 device=device,
+                color_domains=color_domains,
             )
     print(f"  Engine saved: {engine_path} ({size_mb:.1f} MB)")
     if cache_dest is not None:
@@ -476,6 +487,8 @@ def build_engine(
 
 
 def main() -> None:
+    from trtvideo.models.color_domain import COLOR_DOMAINS
+
     parser = argparse.ArgumentParser(description="Build TensorRT engine from ONNX")
     parser.add_argument("onnx", help="Path to ONNX file")
     parser.add_argument("--gpu-id", type=int, default=0, help="Visible CUDA GPU index (default: 0)")
@@ -513,9 +526,17 @@ def main() -> None:
         help="Do not write engine manifest JSON",
     )
     verbosity = parser.add_mutually_exclusive_group()
+    parser.add_argument(
+        "--model-color-domain",
+        action="append",
+        choices=COLOR_DOMAINS,
+        help="Declare a supported input AND output RGB domain (repeatable; default: SDR only)",
+    )
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
     args = parser.parse_args()
+    if args.no_manifest and args.model_color_domain:
+        parser.error("--model-color-domain requires an engine manifest")
     if args.gpu_id < 0 or (args.fresh_timing_cache and not args.timing_cache):
         parser.error(
             "--gpu-id must be non-negative and --fresh-timing-cache requires --timing-cache"
@@ -557,6 +578,7 @@ def main() -> None:
             manifest_path=manifest_path,
             gpu_id=args.gpu_id,
             fresh_timing_cache=args.fresh_timing_cache,
+            color_domains=tuple(args.model_color_domain or ()),
         )
     except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(f"ERROR: {exc}")

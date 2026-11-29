@@ -66,3 +66,9 @@ class VideoMetadata:
     duration_ts: int | None = None
     geometry: DisplayGeometry = DisplayGeometry()
     track_properties: VideoTrackProperties = EMPTY_TRACK_PROPERTIES
+    codec_name: str | None = None
+    profile: str | None = None
+    bit_depth: int | None = None
+    field_order: str | None = None
+    chroma_location: str | None = None
+    stream_side_data: tuple[dict[str, Any], ...] = ()
