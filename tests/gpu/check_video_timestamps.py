@@ -8,9 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from check_binding_strides import _build_identity, trt
+from matroska_fixture import make_matroska_pair
 
 
-def probe(path, stream):
+def probe(path, stream, *, count_frames=False):
     data = json.loads(
         subprocess.check_output(
             [
@@ -21,6 +22,7 @@ def probe(path, stream):
                 stream,
                 "-show_packets",
                 "-show_streams",
+                *(["-count_frames"] if count_frames else []),
                 "-show_data_hash",
                 "sha256",
                 "-of",
@@ -31,11 +33,58 @@ def probe(path, stream):
     )
     info = data["streams"][0]
     base = Fraction(info["time_base"])
-    packets = sorted(data["packets"], key=lambda p: int(p["pts"]))
-    return info, [(int(p["pts"]) * base, p["data_hash"]) for p in packets]
+    packets = data["packets"]
+    last = max(packets, key=lambda p: int(p["pts"]))
+    end = (int(last["pts"]) + int(last["duration"])) * base if "duration" in last else None
+    return info, [(int(p["pts"]) * base, p["data_hash"]) for p in packets], end
 
 
 class VideoTimestampsTest(unittest.TestCase):
+    def test_incomplete_matroska_timing(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = root / "identity.engine"
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            for source in make_matroska_pair(root):
+                _, video, end = probe(source, "v:0")
+                _, audio, _ = probe(source, "a:0")
+                pts = [t for t, _ in video]
+                self.assertEqual(len(pts), 23)
+                self.assertEqual(pts[7] - pts[6], Fraction(2, 25))
+                self.assertEqual(end, pts[-1] + Fraction(1, 25))
+                self.assertGreater(audio[-1][0], end)
+                for limit in (7, None):
+                    with self.subTest(source=source.name, limit=limit):
+                        output = root / f"{source.stem}-{limit}.mp4"
+                        subprocess.run(
+                            [
+                                "trtvideo",
+                                "--engine",
+                                str(engine),
+                                "--input",
+                                str(source),
+                                "--output",
+                                str(output),
+                                "--bitrate-mbps",
+                                "2",
+                                *(["--max-frames", str(limit)] if limit else []),
+                                "--quiet",
+                            ],
+                            check=True,
+                            timeout=60,
+                        )
+                        info, actual, actual_end = probe(output, "v:0", count_frames=True)
+                        self.assertEqual(int(info["nb_read_frames"]), len(pts[:limit]))
+                        self.assertEqual([t for t, _ in actual], pts[:limit])
+                        cutoff = pts[limit] if limit else end
+                        self.assertEqual(actual_end, cutoff)
+                        self.assertEqual(
+                            int(info["duration_ts"]) * Fraction(info["time_base"]), cutoff - pts[0]
+                        )
+                        _, copied, _ = probe(output, "a:0")
+                        expected_audio = [p for p in audio if limit is None or p[0] < cutoff]
+                        self.assertEqual(copied, expected_audio)
+
     def test_lossy_mux_rejected_before_engine_initialization(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -159,30 +208,13 @@ class VideoTimestampsTest(unittest.TestCase):
                         check=True,
                     )
                     source = rotated
-                source_v, packets = probe(source, "v:0")
-                _, audio = probe(source, "a:0")
-                pts = [p[0] for p in packets]
+                source_v, packets, packet_end = probe(source, "v:0")
+                _, audio, _ = probe(source, "a:0")
+                pts = sorted(p[0] for p in packets)  # Input B-frames may arrive in decode order.
                 end = pts[0] + int(source_v["duration_ts"]) * Fraction(source_v["time_base"])
                 if end <= pts[-1]:
-                    rows = json.loads(
-                        subprocess.check_output(
-                            [
-                                "ffprobe",
-                                "-v",
-                                "error",
-                                "-select_streams",
-                                "v:0",
-                                "-show_packets",
-                                "-show_entries",
-                                "packet=pts,duration",
-                                "-of",
-                                "json",
-                                str(source),
-                            ]
-                        )
-                    )["packets"]
-                    last = max(rows, key=lambda row: int(row["pts"]))
-                    end = pts[-1] + int(last["duration"]) * Fraction(source_v["time_base"])
+                    self.assertIsNotNone(packet_end)
+                    end = packet_end
                 if name == "vfr":
                     self.assertEqual((len(pts), end), (72, Fraction(95, 24)))
                 cases = [
@@ -213,7 +245,7 @@ class VideoTimestampsTest(unittest.TestCase):
                             ],
                             check=True,
                         )
-                        info, actual = probe(output, "v:0")
+                        info, actual, _ = probe(output, "v:0")
                         tags = {k.lower(): v for k, v in info["tags"].items()}
                         self.assertEqual(
                             (tags["language"], tags["handler_name"]), ("ita", "Camera A")
@@ -253,7 +285,7 @@ class VideoTimestampsTest(unittest.TestCase):
                             ),
                             (codec, "yuv420p", "tv", "bt709", "bt709", "bt709"),
                         )
-                        _, copied = probe(output, "a:0")
+                        _, copied, _ = probe(output, "a:0")
                         expected_audio = [a for a in audio if not limit or a[0] < cutoff]
                         self.assertEqual([a[1] for a in copied], [a[1] for a in expected_audio])
                         for (time, _), (expected, _) in zip(copied, expected_audio, strict=True):

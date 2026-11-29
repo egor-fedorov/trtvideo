@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.gpu.matroska_fixture import make_matroska_pair
 from trtvideo.compatibility.input import (
     InputPreparation,
     input_manifest_evidence,
@@ -36,7 +37,7 @@ from trtvideo.video.output import (
 )
 from trtvideo.video.output.preservation import has_display_rotation_option
 from trtvideo.video.output.timed_track import remux_track
-from trtvideo.video.probe import probe_video
+from trtvideo.video.probe import last_frame_end, probe_video
 
 pytestmark = pytest.mark.docker
 
@@ -207,6 +208,17 @@ def _probe(path: Path) -> dict:
         ]
     )
     return json.loads(result.stdout)
+
+
+def test_finite_matroska_without_stream_count_or_duration(tmp_path: Path) -> None:
+    for source in make_matroska_pair(tmp_path):
+        info = probe_video(source)
+        assert (info.nb_frames, info.duration_ts) == (0, None)
+        assert info.time_base == Fraction(1, 1000)
+        assert info.start_pts is not None
+        # Frame 24 starts at 960 ms; the final packet lasts 40 ms, not the
+        # 80 ms between frames 22 and 24 or the remaining audio duration.
+        assert last_frame_end(source, info, info.start_pts + 960) == info.start_pts + 1000
 
 
 def test_mkv_preserves_source_media_contract(tmp_path: Path) -> None:

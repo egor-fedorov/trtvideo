@@ -195,6 +195,8 @@ Per-frame processing order:
    flush. The low-level PyNvVideoCodec muxer writes these packets to a private
    video-only MP4 with their original spacing. Durations come from the next PTS
    or, at EOF, from the end of the video stream or the final packet duration.
+   The header frame count is only a progress hint. Neither the container duration
+   nor the length of a copied audio track determines the final video frame's end.
 9. FFmpeg restores the original video start offset and stream-copies the video
    and source non-video tracks into the final container, with MP4 faststart.
 
