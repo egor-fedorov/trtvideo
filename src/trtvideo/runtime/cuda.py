@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from ctypes import string_at
-from typing import Any
+from typing import Protocol, overload, runtime_checkable
 from uuid import UUID
 
 import cuda.bindings.runtime as cudart
@@ -12,12 +12,24 @@ import cuda.bindings.runtime as cudart
 from trtvideo.runtime.build_device import BuildDevice
 
 
-def _checked(result: Any, operation: str) -> tuple[Any, ...]:
+@overload
+def _checked[*Values](
+    result: tuple[cudart.cudaError_t, *Values], operation: str
+) -> tuple[*Values]: ...
+
+
+@overload
+def _checked(result: cudart.cudaError_t, operation: str) -> tuple[()]: ...
+
+
+def _checked[*Values](
+    result: tuple[cudart.cudaError_t, *Values] | cudart.cudaError_t, operation: str
+) -> tuple[*Values] | tuple[()]:
     values = result if isinstance(result, tuple) else (result,)
     error = values[0]
     if error != cudart.cudaError_t.cudaSuccess:
         raise RuntimeError(f"{operation} failed: {error}")
-    return tuple(values[1:])
+    return values[1:]
 
 
 def set_device(device_id: int) -> None:
@@ -34,7 +46,7 @@ def device_name(device_id: int) -> str:
     return _device_name(properties.name)
 
 
-def _device_name(name: Any) -> str:
+def _device_name(name: bytes | str) -> str:
     if isinstance(name, bytes):
         return name.split(b"\0", 1)[0].decode("utf-8", errors="replace")
     return str(name)
@@ -54,12 +66,24 @@ def build_device_identity(device_id: int, trt_version: str) -> BuildDevice:
     )
 
 
-def _stream_handle(stream: Any) -> int:
+@runtime_checkable
+class StreamHandle(Protocol):
+    @property
+    def handle(self) -> int: ...
+
+
+@runtime_checkable
+class TorchStreamHandle(Protocol):
+    @property
+    def cuda_stream(self) -> int: ...
+
+
+def _stream_handle(stream: int | StreamHandle | TorchStreamHandle) -> int:
     if isinstance(stream, int):
         return stream
-    if hasattr(stream, "handle"):
+    if isinstance(stream, StreamHandle):
         return int(stream.handle)
-    if hasattr(stream, "cuda_stream"):
+    if isinstance(stream, TorchStreamHandle):
         return int(stream.cuda_stream)
     raise TypeError(f"Unsupported CUDA stream object: {type(stream)!r}")
 
@@ -71,7 +95,7 @@ class CudaEvent:
         (self._event,) = _checked(cudart.cudaEventCreate(), "cudaEventCreate")
         self._closed = False
 
-    def record(self, stream: Any) -> None:
+    def record(self, stream: int | StreamHandle | TorchStreamHandle) -> None:
         """Record this event on the supplied CUDA stream."""
         _checked(
             cudart.cudaEventRecord(self._event, _stream_handle(stream)),

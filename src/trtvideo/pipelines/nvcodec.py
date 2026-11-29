@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import sys
 import time
+from collections.abc import Iterator
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING
 
 from trtvideo.benchmarking.lifecycle import LifecycleRecorder
 from trtvideo.diagnostics.nvtx import NvtxAnnotator
@@ -43,6 +44,10 @@ from trtvideo.video.output.timed_track import TimedVideoTrack, remux_track
 from trtvideo.video.output.timeline import PacketTimeline
 from trtvideo.video.probe import VideoProbeError, last_frame_end, probe_video, validate_video_clock
 
+if TYPE_CHECKING:
+    import cvcuda
+    from PyNvVideoCodec import DecodedFrame, PyNvEncoder, ThreadedDecoder
+
 
 class NvcodecPipeline:
     """Orchestrate NVDEC -> CV-CUDA -> TensorRT -> CV-CUDA -> NVENC."""
@@ -61,14 +66,13 @@ class NvcodecPipeline:
         "NVENC encode": "encode",
     }
 
-    def __init__(self, config: ProcessConfig):
+    def __init__(self, config: ProcessConfig) -> None:
         self.config = config
         self._info: VideoMetadata | None = None
         self._color: SdrColorContract | None = None
         self._runtime_engine: CvcudaTensorRTRuntime | None = None
-        self._decoder: Any | None = None
-        self._encoder: Any | None = None
-        self._nvc: Any | None = None
+        self._decoder: ThreadedDecoder | None = None
+        self._encoder: PyNvEncoder | None = None
         self._track: TimedVideoTrack | None = None
         self._timeline: PacketTimeline | None = None
         self._slot = 0
@@ -243,7 +247,6 @@ class NvcodecPipeline:
         self._log("Initializing NVDEC...")
         import PyNvVideoCodec as nvc
 
-        self._nvc = nvc
         color_spec_name = self._color_contract().cvcuda_spec_name
         self._log_verbose(f"CV-CUDA color spec: {color_spec_name}")
         self._decoder = nvc.ThreadedDecoder(
@@ -257,10 +260,11 @@ class NvcodecPipeline:
         )
 
     def _setup_encoder(self) -> None:
+        import PyNvVideoCodec as nvc
+
         runtime = self._runtime()
         info = self._video_info()
         color = self._color_contract()
-        nvc = self._nvc_module()
         self._frame_processor = NvcodecFrameProcessor(
             runtime,
             color_spec_name=color.cvcuda_spec_name,
@@ -335,14 +339,14 @@ class NvcodecPipeline:
             "Pass --bitrate-mbps explicitly."
         )
 
-    def _decode_frames(self):
+    def _decode_frames(self) -> Iterator[DecodedFrame]:
         """Yield NV12 surfaces while respecting ThreadedDecoder ownership."""
         runtime = self._runtime()
         decoder = self._decoder_instance()
         fetch_batch = decoder.get_batch_frames
         if self._nvtx.enabled:
 
-            def annotated_fetch_batch(batch_size: int):
+            def annotated_fetch_batch(batch_size: int) -> list[DecodedFrame]:
                 with self._nvtx.range("trtvideo.nvcodec.decode_batch"):
                     return decoder.get_batch_frames(batch_size)
 
@@ -434,7 +438,7 @@ class NvcodecPipeline:
         if not self.config.quiet:
             self._log(render_progress(event))
 
-    def _process_frame(self, raw_frame: Any) -> None:
+    def _process_frame(self, raw_frame: DecodedFrame) -> None:
         if self._profiler is not None:
             self._process_frame_profiled(raw_frame)
             return
@@ -449,7 +453,7 @@ class NvcodecPipeline:
         nv12_output = processor.postprocess()
         self._encode_frame(nv12_output)
 
-    def _process_frame_nvtx(self, raw_frame: Any) -> None:
+    def _process_frame_nvtx(self, raw_frame: DecodedFrame) -> None:
         processor = self._processor()
         nv12_input = processor.wrap_nv12(raw_frame)
         with self._nvtx.range("trtvideo.nvcodec.nv12_to_rgb"):
@@ -461,7 +465,7 @@ class NvcodecPipeline:
         with self._nvtx.range("trtvideo.nvcodec.nvenc_encode"):
             self._encode_frame(nv12_output)
 
-    def _process_frame_profiled(self, raw_frame: Any) -> None:
+    def _process_frame_profiled(self, raw_frame: DecodedFrame) -> None:
         runtime = self._runtime()
         processor = self._processor()
         profiler = self._profile_collector()
@@ -547,8 +551,10 @@ class NvcodecPipeline:
                 stage_key_map=self._PROFILE_STAGE_KEYS,
             )
 
-    def _encode_frame(self, nv12_output: Any) -> None:
-        params = self._nvc_module().NV_ENC_PIC_PARAMS()
+    def _encode_frame(self, nv12_output: cvcuda.Tensor) -> None:
+        from PyNvVideoCodec import NV_ENC_PIC_PARAMS
+
+        params = NV_ENC_PIC_PARAMS()
         params.inputTimeStamp = self._slot
         packets = self._encoder_instance().Encode(nv12_output, params)
         self._packet_timeline().receive(packets)
@@ -573,20 +579,15 @@ class NvcodecPipeline:
             raise RuntimeError("NVCodec frame processor is not initialized")
         return self._frame_processor
 
-    def _decoder_instance(self) -> Any:
+    def _decoder_instance(self) -> ThreadedDecoder:
         if self._decoder is None:
             raise RuntimeError("NVDEC decoder is not initialized")
         return self._decoder
 
-    def _encoder_instance(self) -> Any:
+    def _encoder_instance(self) -> PyNvEncoder:
         if self._encoder is None:
             raise RuntimeError("NVENC encoder is not initialized")
         return self._encoder
-
-    def _nvc_module(self) -> Any:
-        if self._nvc is None:
-            raise RuntimeError("PyNvVideoCodec is not initialized")
-        return self._nvc
 
     def _packet_timeline(self) -> PacketTimeline:
         if self._timeline is None:

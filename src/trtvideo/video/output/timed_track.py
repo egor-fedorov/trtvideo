@@ -6,7 +6,6 @@ import subprocess
 from fractions import Fraction
 from math import lcm
 from pathlib import Path
-from typing import Any
 
 from trtvideo.video.geometry import DEFAULT_GEOMETRY, DisplayGeometry
 from trtvideo.video.metadata import EMPTY_TRACK_PROPERTIES, VideoTrackProperties
@@ -35,7 +34,7 @@ class TimedVideoTrack:
         while scale < 16384:
             scale *= 2
         self._ticks = base.numerator * (scale // base.denominator)
-        self._mux: Any = nvc.FFmpegMuxer(
+        self._mux: nvc.FFmpegMuxer | None = nvc.FFmpegMuxer(
             str(path),
             nvc.MEDIA_FORMAT.MP4,
             codec,
@@ -49,7 +48,7 @@ class TimedVideoTrack:
 
     def write(self, packet: NvencPacket, pts: int, duration: int) -> None:
         ticks = pts * self._ticks
-        if not self._mux.Mux(
+        if self._mux is None or not self._mux.Mux(
             packet["data"],
             ticks,
             ticks,
@@ -61,6 +60,8 @@ class TimedVideoTrack:
             raise MediaPreservationError("Cannot write timestamped NVENC packet")
 
     def close(self) -> None:
+        if self._mux is None:
+            return
         self._mux.Finalize()
         self._mux = None  # Close the AVFormatContext and write the MP4 trailer.
 

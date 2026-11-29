@@ -11,14 +11,16 @@ Usage:
         --max-shape input:1x3x1080x1920
 """
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from trtvideo.artifacts import staged_outputs, validate_destinations
 from trtvideo.models.onnx_bundle import (
@@ -30,22 +32,23 @@ from trtvideo.models.onnx_bundle import (
 from trtvideo.models.onnx_preparation import Preparation, preparation_path, read_preparation
 from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
 
-trt: Any = None
-TRT_LOGGER: Any = None
+if TYPE_CHECKING:
+    import onnx
+    import tensorrt as trt
+
+TRT_LOGGER: trt.Logger | None = None
 ShapeArg = tuple[str, tuple[int, ...]]
 ProfileShapes = tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]
 
 
-def _load_tensorrt() -> None:
+def _load_tensorrt() -> trt.Logger:
     """Load TensorRT only after argparse handled lightweight flags such as --help."""
-    global TRT_LOGGER, trt
-    if trt is not None:
-        return
+    global TRT_LOGGER
+    if TRT_LOGGER is None:
+        import tensorrt as trt
 
-    import tensorrt as trt_module
-
-    trt = trt_module
-    TRT_LOGGER = trt.Logger(trt.Logger.INFO)
+        TRT_LOGGER = trt.Logger(trt.Logger.INFO)
+    return TRT_LOGGER
 
 
 def parse_shape_arg(value: str) -> ShapeArg:
@@ -72,13 +75,13 @@ def parse_shape_arg(value: str) -> ShapeArg:
     return name, dims
 
 
-def shape_has_dynamic_dims(shape: Sequence[int]) -> bool:
+def shape_has_dynamic_dims(shape: Iterable[int]) -> bool:
     """Return True when a TensorRT tensor shape contains dynamic axes."""
     return any(dim < 0 for dim in shape)
 
 
 def validate_profile_shapes(
-    input_tensor: Any,
+    input_tensor: trt.ITensor,
     min_shape: ShapeArg | None,
     opt_shape: ShapeArg | None,
     max_shape: ShapeArg | None,
@@ -126,15 +129,13 @@ def validate_profile_shapes(
     return min_dims, opt_dims, max_dims
 
 
-def _onnx_tensor_elem_type(tensor: Any) -> int | None:
-    tensor_type = getattr(getattr(tensor, "type", None), "tensor_type", None)
-    if tensor_type is None:
+def _onnx_tensor_elem_type(tensor: onnx.ValueInfoProto) -> int | None:
+    if not tensor.type.HasField("tensor_type"):
         return None
-    elem_type = getattr(tensor_type, "elem_type", 0)
-    return elem_type or None
+    return int(tensor.type.tensor_type.elem_type) or None
 
 
-def _onnx_model_precision(model: Any) -> str:
+def _onnx_model_precision(model: onnx.ModelProto) -> str:
     """Infer model compute precision from ONNX tensor and initializer dtypes."""
     import onnx
 
@@ -169,7 +170,9 @@ def infer_onnx_precision(onnx_path: str) -> str:
     return _onnx_model_precision(onnx.load(onnx_path, load_external_data=False))
 
 
-def _trt_dtype_precision(dtype: Any) -> str:
+def _trt_dtype_precision(dtype: trt.DataType) -> str:
+    import tensorrt as trt
+
     if dtype == trt.DataType.HALF:
         return "fp16"
     if dtype == trt.DataType.FLOAT:
@@ -177,7 +180,7 @@ def _trt_dtype_precision(dtype: Any) -> str:
     return str(dtype)
 
 
-def _engine_io_precision(input_dtype: Any, output_dtype: Any) -> str:
+def _engine_io_precision(input_dtype: trt.DataType, output_dtype: trt.DataType) -> str:
     input_precision = _trt_dtype_precision(input_dtype)
     output_precision = _trt_dtype_precision(output_dtype)
     if input_precision == output_precision:
@@ -186,7 +189,7 @@ def _engine_io_precision(input_dtype: Any, output_dtype: Any) -> str:
 
 
 def load_timing_cache(
-    config: Any, timing_cache_path: str | None, device: BuildDevice, fresh: bool
+    config: trt.IBuilderConfig, timing_cache_path: str | None, device: BuildDevice, fresh: bool
 ) -> None:
     """Attach an optional TensorRT timing cache to the builder config."""
     if timing_cache_path is None:
@@ -214,7 +217,7 @@ def load_timing_cache(
         raise ValueError("TensorRT could not create or attach the requested timing cache")
 
 
-def save_timing_cache(config: Any, staged_path: Path) -> None:
+def save_timing_cache(config: trt.IBuilderConfig, staged_path: Path) -> None:
     cache = config.get_timing_cache()
     if cache is None:
         raise ValueError("TensorRT did not return the requested timing cache")
@@ -245,16 +248,16 @@ def write_engine_manifest(
     preparation: Preparation | None,
     engine_path: str,
     staged_engine: Path,
-    input_tensor: Any,
-    output_tensor: Any,
+    input_tensor: trt.ITensor,
+    output_tensor: trt.ITensor,
     profile_shapes: ProfileShapes | None,
     precision: str,
     io_precision: str,
     timing_cache_path: str | None,
     device: BuildDevice,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Write a sidecar manifest with engine compatibility metadata."""
-    manifest: dict[str, Any] = {
+    manifest: dict[str, object] = {
         "schema_version": 1,
         "engine_path": engine_path,
         "engine_sha256": sha256_file(staged_engine),
@@ -336,11 +339,16 @@ def build_engine(
         ],
     )
     preparation = read_preparation(source, source_identity)
-    _load_tensorrt()
+    import tensorrt as trt
+
+    logger = _load_tensorrt()
     device = inspect_build_device(gpu_id, select=True)
-    builder = trt.Builder(TRT_LOGGER)
+    builder = trt.Builder(logger)
     network = builder.create_network()
-    parser = trt.OnnxParser(network, TRT_LOGGER)
+    if network is None:
+        print("  ERROR: Failed to create TensorRT network.")
+        return False
+    parser = trt.OnnxParser(network, logger)
 
     # Parse ONNX
     print(f"  Parsing ONNX: {onnx_path}")
@@ -351,6 +359,9 @@ def build_engine(
 
     # Builder config
     config = builder.create_builder_config()
+    if config is None:
+        print("  ERROR: Failed to create TensorRT builder config.")
+        return False
     load_timing_cache(config, timing_cache_path, device, fresh_timing_cache)
 
     # 8 GB workspace for intermediate buffers during optimization
@@ -362,6 +373,9 @@ def build_engine(
 
     input_tensor = network.get_input(0)
     output_tensor = network.get_output(0)
+    if input_tensor is None or output_tensor is None:
+        print("  ERROR: Parsed ONNX network must have an input and an output tensor.")
+        return False
     precision = infer_onnx_precision(onnx_path)
     io_precision = _engine_io_precision(input_tensor.dtype, output_tensor.dtype)
 
@@ -392,9 +406,18 @@ def build_engine(
             return False
 
         profile = builder.create_optimization_profile()
+        if profile is None:
+            print("  ERROR: Failed to create TensorRT optimization profile.")
+            return False
         profile_min, profile_opt, profile_max = profile_shapes
-        profile.set_shape(input_tensor.name, profile_min, profile_opt, profile_max)
-        config.add_optimization_profile(profile)
+        try:
+            profile.set_shape(input_tensor.name, profile_min, profile_opt, profile_max)
+        except ValueError as exc:
+            print(f"  ERROR: TensorRT rejected the optimization profile shapes: {exc}")
+            return False
+        if config.add_optimization_profile(profile) < 0:
+            print("  ERROR: TensorRT rejected the optimization profile.")
+            return False
         print(f"  Profile min: {profile_min}")
         print(f"  Profile opt: {profile_opt}")
         print(f"  Profile max: {profile_max}")
@@ -505,12 +528,14 @@ def main() -> None:
     if args.output is None:
         args.output = os.path.splitext(args.onnx)[0] + ".engine"
 
-    _load_tensorrt()
+    import tensorrt as trt
+
+    logger = _load_tensorrt()
 
     if args.verbose:
-        TRT_LOGGER.min_severity = trt.Logger.VERBOSE
+        logger.min_severity = trt.Logger.VERBOSE
     elif args.quiet:
-        TRT_LOGGER.min_severity = trt.Logger.ERROR
+        logger.min_severity = trt.Logger.ERROR
 
     if not args.quiet:
         print(f"TensorRT version: {trt.__version__}\n")

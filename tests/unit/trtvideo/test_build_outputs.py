@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -26,7 +27,8 @@ def build(tmp_path, monkeypatch, make_weighted_onnx):
     config = builder.create_builder_config.return_value
     builder.build_serialized_network.return_value = b"new engine"
     config.get_timing_cache.return_value.serialize.return_value = b"new cache"
-    monkeypatch.setattr(build_engine, "trt", trt)
+    monkeypatch.setitem(sys.modules, "tensorrt", trt)
+    monkeypatch.setattr(build_engine, "TRT_LOGGER", None)
 
     def identify(gpu_id, *, select):
         assert select and gpu_id == 1
