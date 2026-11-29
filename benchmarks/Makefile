@@ -36,6 +36,9 @@ REPORT_IMAGE ?= trtvideo:dev
 RESULTS_DIR ?= benchmarks/results/rtx-3090
 PUBLISHED_RESULTS_DIRS := $(patsubst $(ROOT)/%/tuned.json,%,$(sort \
 	$(wildcard $(ROOT)/benchmarks/results/*/tuned.json)))
+DYNAMIC_IMAGE ?= trtvideo:typecheck-runtime
+DYNAMIC_ASSET_ROOT ?= $(ROOT)
+DYNAMIC_OUTPUT_ROOT ?= $(ROOT)/artefacts/benchmarks/experiments/dynamic-shapes
 TUNED_PUBLICATION_SOURCE ?=
 TUNED_PUBLICATION_OUTPUT ?= $(RESULTS_DIR)/tuned.json
 DIAGNOSTICS_PUBLICATION_SOURCE ?=
@@ -76,9 +79,26 @@ endif
 .PHONY: run-tuned-sweep rank-tuned run-tuned-quality run-tuned-campaign
 .PHONY: verify-tuned-matrix
 .PHONY: publish-tuned publish-diagnostics figures figures-check
+.PHONY: investigate-dynamic-shapes
+
+# Diagnostic only. Never read or write canonical engine/benchmark evidence.
+investigate-dynamic-shapes:
+	@mkdir -p "$(DYNAMIC_OUTPUT_ROOT)" "$(ROOT)/models" "$(ROOT)/videos"
+	@set -eu; out=$$(mktemp -d "$(DYNAMIC_OUTPUT_ROOT)/run-XXXXXXXX"); \
+	image=$$(docker image inspect --format '{{.Id}}' "$(DYNAMIC_IMAGE)"); \
+	printf 'Dynamic shape investigation: %s\n' "$$out"; \
+	docker run --rm --pull never --network none --gpus device=0 --pid=host \
+		--cap-drop=ALL --security-opt=no-new-privileges --user "$$(id -u):$$(id -g)" \
+		-e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/app/src:/app \
+		-e TRTVIDEO_VCS_REF="$$(git -C "$(ROOT)" describe --always --dirty)" \
+		-e TRTVIDEO_IMAGE_ID="$$image" -v "$(ROOT):/app:ro" \
+		-v "$(DYNAMIC_ASSET_ROOT)/models:/app/models:ro" \
+		-v "$(DYNAMIC_ASSET_ROOT)/videos:/app/videos:ro" -v "$$out:/out" \
+		-w /app "$$image" python3 -m benchmarks.scripts.dynamic_shapes.run /out
 
 help:
 	@printf '%s\n' \
+		'investigate-dynamic-shapes  Local SPAN static vs two bounded profile experiments' \
 		'build               Build the project benchmark image' \
 		'build-vstrt         Build the TensorRT 11 VapourSynth image' \
 		'build-tas           Build the pinned TheAnimeScripter benchmark image' \

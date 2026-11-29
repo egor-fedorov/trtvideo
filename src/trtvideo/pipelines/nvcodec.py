@@ -194,16 +194,19 @@ class NvcodecPipeline:
                 output_height=runtime.output_h,
             )
 
+    def _create_runtime(self, info: VideoMetadata) -> CvcudaTensorRTRuntime:
+        return CvcudaTensorRTRuntime(
+            str(self.config.engine_path),
+            quiet=self.config.quiet,
+            gpu_id=self.config.gpu_id,
+            log_stream=sys.stderr,
+        )
+
     def _execute_pipeline(self, frame_times: list[float]) -> tuple[float, float]:
         info = self._video_info()
         with self._nvtx.range("trtvideo.initialization"):
             self._log("\nInitializing TensorRT...")
-            self._runtime_engine = CvcudaTensorRTRuntime(
-                str(self.config.engine_path),
-                quiet=self.config.quiet,
-                gpu_id=self.config.gpu_id,
-                log_stream=sys.stderr,
-            )
+            self._runtime_engine = self._create_runtime(info)
             runtime = self._runtime()
             if info.width != runtime.input_w or info.height != runtime.input_h:
                 raise PipelineError(

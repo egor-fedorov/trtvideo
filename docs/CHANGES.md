@@ -56,6 +56,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Added
 
+- Added an opt-in local SPAN benchmark for comparing static engines with two
+  bounded multi-resolution layouts. The production CLI remains static-only.
 - Added two explicit policies for progressive HEVC Main10 PQ/HLG inputs:
   `--hdr-mode preserve` requires a hash-bound HDR model declaration and produces
   Main10 with verified color and static HDR signalling; `--hdr-mode tonemap`

@@ -85,7 +85,7 @@ class CvcudaTensorRTRuntime:
             raise EngineLoadError(load_hint)
         self.engine = engine
         try:
-            context = engine.create_execution_context()
+            context = self._create_context(engine)
         except RuntimeError as exc:
             raise EngineLoadError(
                 f"Cannot create execution context on GPU {gpu_id}: {exc}"
@@ -111,8 +111,9 @@ class CvcudaTensorRTRuntime:
 
         self.input_name = input_names[0]
         self.output_name = output_names[0]
-        self.input_shape = tuple(self.engine.get_tensor_shape(self.input_name))
-        self.output_shape = tuple(self.engine.get_tensor_shape(self.output_name))
+        self.stream = cvcuda.Stream()
+        self.stream_handle = int(self.stream.handle)
+        self.input_shape, self.output_shape = self._binding_shapes()
         self.input_trt_dtype = self.engine.get_tensor_dtype(self.input_name)
         self.output_trt_dtype = self.engine.get_tensor_dtype(self.output_name)
         try:
@@ -141,8 +142,6 @@ class CvcudaTensorRTRuntime:
         _, _, self.input_h, self.input_w = self.input_shape
         _, _, self.output_h, self.output_w = self.output_shape
 
-        self.stream = cvcuda.Stream()
-        self.stream_handle = int(self.stream.handle)
         self.gpu_input = cvcuda.Tensor(
             self.input_shape,
             self.input_dtype,
@@ -175,6 +174,15 @@ class CvcudaTensorRTRuntime:
             )
             print(f"  Scale:  {self.model_spec.scale}x", file=self.log_stream)
             print("  Tensor buffers: CV-CUDA (PyTorch-free)", file=self.log_stream)
+
+    def _create_context(self, engine: trt.ICudaEngine) -> trt.IExecutionContext | None:
+        return engine.create_execution_context()
+
+    def _binding_shapes(self) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        return (
+            tuple(self.engine.get_tensor_shape(self.input_name)),
+            tuple(self.engine.get_tensor_shape(self.output_name)),
+        )
 
     def _binding_pointer(self, spec: TensorSpec, tensor: cvcuda.Tensor) -> int:
         fmt = self.engine.get_tensor_format(spec.name)

@@ -152,6 +152,8 @@ low-level troubleshooting interface, not the normal full-cycle workflow.
   output, using a separately built engine from the canonical ONNX.
 - `run-trtexec` - diagnostic inference ceiling, not a competitor.
 - `profile-nsight` - one non-publishable project timeline for pipeline analysis.
+- `investigate-dynamic-shapes` - [local SPAN multi-resolution experiment](dynamic-shapes.md),
+  isolated from canonical engines, tuning and publication.
 - `tensor-quality` - validate TensorRT outputs from exact shared FP32 RGB inputs
   and record production-preprocessing differences outside the timed path.
 - `product-output-parity` - retain one canonical MP4 per product, run complete
