@@ -1,8 +1,9 @@
 # Testing
 
-Default checks run through the lightweight Docker checks image defined in
+The main development checks run through the lightweight Docker image defined in
 `docker/checks.Dockerfile`. The local host does not need TensorRT,
-PyNvVideoCodec, CV-CUDA, or a compatible Python runtime.
+PyNvVideoCodec, CV-CUDA, or a compatible Python runtime for `make check`.
+Native package acceptance is a separate test on a Linux GPU host.
 
 ## Layers
 
@@ -29,8 +30,8 @@ tests/unit/trtvideo/    # CLI, video helpers, and model/engine tooling
 tests/unit/benchmarks/  # benchmark runners, manifests, validation, and campaigns
 ```
 
-Both groups remain unit tests. Real GPU and performance runs live in
-`benchmarks/`, not in `tests/`.
+Both groups remain unit tests. Hardware acceptance tests live in `tests/gpu/`;
+performance measurements live in `benchmarks/`.
 
 Host benchmark command smoke tests use Python `-S` with the checkout's `src/`
 on `PYTHONPATH`, disabling installed site-packages so the checks image cannot
@@ -49,6 +50,10 @@ metadata, and an attachment. The test applies the shared output mapping,
 validates every preserved stream with `ffprobe`, and fully decodes video plus
 both audio tracks. A separate case confirms that MP4 preflight rejects source
 streams that cannot be copied into MP4.
+MKV, MP4 and MOV fixtures also check language, track names and dispositions
+on the remuxed file. Negative cases cover conflicting names and an `original`
+flag silently dropped by the MP4 muxer. The GPU timeline smoke checks video
+language and handler name on both full and truncated outputs.
 
 ### Export Integration
 
@@ -80,6 +85,7 @@ stdout/stderr, then stops. Run an individual command below to view its full help
 
 ```bash
 docker run --rm trtvideo:dev trtvideo --help
+docker run --rm trtvideo:dev trtvideo demo --help
 docker run --rm trtvideo:dev trtvideo doctor --help
 docker run --rm trtvideo:dev trtvideo compatibility-check --help
 docker run --rm trtvideo:dev trtvideo compatibility-report --help
@@ -98,13 +104,53 @@ command, so changes cannot silently diverge from `make demo`.
 
 ### GPU Smoke
 
+For the native path, build the sdist and wheel with
+`bash .github/scripts/build-python-dist.sh /tmp/trtvideo-dist` (empty destination).
+Run `bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist` on the native
+Linux GPU host. It installs the wheel with the `gpu` extra in a fresh Python
+3.12 venv outside the checkout, checks the installed doctor, builds a small
+static ONNX, processes eight frames and probes the resulting MP4. Set
+`RUNNER_TEMP` to a directory on disk if `/tmp` is a small tmpfs.
+Separately install the wheel's `demo` extra with CPU PyTorch and run the full demo
+twice in the same clean workspace. Both reports must be valid; the second run
+must reuse the engine and work without downloads. Never reuse a Docker engine
+or timing cache for this check.
+
+To test the TensorRT memory layout without video codecs or model downloads,
+use the production image on a GPU host:
+
+```bash
+docker run --rm --gpus all -v "$PWD/tests/gpu:/checks:ro" \
+  trtvideo:latest python3 -B /checks/check_binding_strides.py -v
+```
+
+The test builds temporary identity engines for 854x480 and 1280x480, copies a
+known pattern respecting the actual buffer pitches, and requires an exact match
+before encoding. FP32, true FP16, and mixed input/output types must all pass on
+the production image; a non-linear HWC output must be rejected. This test is
+separate from the GPU-free `make check` gate.
+
+`tests/gpu/check_sdr_color.py` uses the same production-image command as
+`check_binding_strides.py`. It checks the actual RGB model input against
+independent color patches and probes H.264/HEVC container and bitstream tags.
+
 The self-contained manual GPU smoke test is:
 
 ```bash
 make demo
 ```
 
-It builds the local `model-tools` target, then uses pinned RealESRGAN
+This builds the local `model-tools` target and invokes `trtvideo demo`.
+To test the packaged command without mounting the checkout, run this from
+an empty, writable host directory:
+
+```bash
+docker run --rm --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD:/work" --workdir /work trtvideo:model-tools trtvideo demo
+```
+
+Repeat with `--network none` before the image name to check offline cache reuse.
+Both entry points use pinned RealESRGAN
 weights and a verified five-second, 120-frame excerpt of the CC BY-SA 4.0
 `Jacqueville beach in may 2026 (0)` live-action source. The prepared input and
 validated result use browser- and desktop-friendly H.264/AAC MP4 containers.
@@ -117,7 +163,8 @@ first compares a small
 deterministic source-model probe between FP32 PyTorch and ONNX Runtime CPU and
 retains the evidence beside the ONNX. Generated artifacts are cached in
 `.demo/`; the prepared input sidecar binds its source hash and complete FFmpeg
-command. Use `DEMO_FORCE=1` to rebuild every cached artifact.
+command. Use `trtvideo demo --force` or `make demo DEMO_FORCE=1` to rebuild
+generated artifacts.
 
 Validate that:
 
@@ -202,6 +249,25 @@ make check
 
 `make format` applies Ruff import sorting and Black-compatible formatting.
 `make lint` checks both formatting and Ruff lint rules without changing files.
+The opt-in end-to-end timestamp regression builds a small TensorRT engine and
+generates its own inputs. It checks every video PTS and copied audio packet,
+H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode:
+
+```bash
+docker run --rm --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:latest \
+  python3 -B /checks/check_video_timestamps.py -v
+```
+
+To check ONNX provenance on a GPU, use a clean model-tools build. The test
+generates a 120-frame clip and models locally, checks direct and prepared
+external-weight builds, and verifies that changing just the weights blocks
+resume. No network or downloaded weights are needed:
+
+```bash
+docker run --rm --network none --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:model-tools \
+  python3 -B /checks/check_onnx_provenance.py -v
+```
+
 `make typecheck` runs both mypy and [ty](https://docs.astral.sh/ty/) over
 `src/trtvideo` and `benchmarks`. Use `make typecheck-mypy` or
 `make typecheck-ty` to run either checker separately in the development image.
@@ -238,10 +304,7 @@ GitHub Actions builds the same checks image for pull requests and pushes to
 `main`, then reports Ruff, mypy, ty, compileall, unit tests, media integration tests,
 CLI smoke, and benchmark-figure drift as separate steps. A separate workflow
 runs BuildKit static validation for the production Dockerfile without
-downloading the 26 GB runtime image. Full production and benchmark builds remain
-a GPU-host or self-hosted-runner acceptance check. Versioned releases build only
-the production target, smoke-test `trtvideo` and `build-engine` by immutable
-digest, and verify that model-conversion and benchmark commands are absent.
+downloading the 26 GB runtime image. PR checks do not require a GPU.
 
 ### Full-Dependency Type Audit
 
@@ -269,7 +332,7 @@ opt-in diagnostic, not part of `make check` or the lightweight CI gate.
 The native libraries do not supply the needed static declarations. The local
 stubs describe only the API used by the production pipeline, not the complete
 vendor SDKs. Core tensors, streams, CUDA event results, decoder frames, and
-encoded bitstreams retain their types through the frame path. TensorRT network,
+timestamped NVENC packets retain their types through the frame path. TensorRT network,
 parser, builder config, optimization profiles, timing cache, and serialized
 buffers are covered as well. Native callables are bound directly where needed,
 instead of passing modules through attributes that mypy treats as untyped
@@ -288,3 +351,55 @@ The ONNXScript translator uses narrowly scoped `INT64` casts for automatically
 promoted index literals and integer constants whose dtype is absent from the
 generic operator signature. Casts do not change execution or graph operations;
 `make test-export-integration` checks the real eager and export paths on CPU.
+
+### Release Acceptance
+
+On a trusted NVIDIA host with working NVDEC and NVENC, use a clean checkout
+to rehearse the release gate. The test target consumes existing images and
+never builds them or publishes tags:
+
+```bash
+make build build-model-tools IMAGE=trtvideo:release-qa MODEL_TOOLS_IMAGE=trtvideo:release-qa-tools
+make test-release-gpu IMAGE=trtvideo:release-qa MODEL_TOOLS_IMAGE=trtvideo:release-qa-tools
+```
+
+Only the test scripts are mounted, read-only. Production must pass the binding,
+color and video timeline tests; model-tools must pass the static and dynamic
+external-weight compatibility workflows. The containers run offline on device 0,
+without registry credentials, the Docker socket, or a source-code override.
+
+A published GitHub release uses one trusted `trtvideo-release` GPU runner. Each
+package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
+pass the packaging checks, anonymous pulls and GPU gate before either package
+gets version or commit tags. Only the current stable GitHub release updates
+`latest`, after both sets of immutable tags have been verified in the registry.
+See the Actions summary for the digests, GPU, driver and test outcome.
+
+The two registry packages cannot be updated atomically. If publication is
+interrupted, rerun the **same** Actions run on a trusted GPU runner. It rechecks
+signed candidates, reruns the gate and finishes missing tags without rebuilding
+the verified images. A conflicting version/commit tag is an error, not an
+instruction to overwrite it. To exercise failure and retry without a GitHub
+release or GHCR access, run `python3 tests/release/check_promotion.py -v` on a
+Linux Docker host with Buildx and Make. This uses a disposable loopback registry
+and tiny image indexes; it does not replace the GPU check.
+
+### PyPI Publication
+
+Starting with the next stable public GitHub release, the same workflow builds
+the wheel and sdist once on a GitHub-hosted runner. The release tag must match
+`vMAJOR.MINOR.PATCH` and the project version. The existing GPU job installs
+the candidate wheel from that immutable Actions artifact before promoting the
+Docker images. The host needs the [native prerequisites](../README.md#native-linux-with-uv)
+and a disk-backed runner temp directory; uv provisions Python 3.12 if needed.
+A separate GitHub-hosted job downloads the same artifact by ID, verifies its
+digest and publishes both files without rebuilding. PRs, branch pushes and
+prereleases never publish to PyPI. To retry a transient failure, rerun the
+failed jobs in the same release run while its artifact is retained (14 days).
+
+The one-time [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+for `trtvideo` uses GitHub owner `egor-fedorov`, repository `trtvideo`, workflow
+filename `release.yml` and environment `pypi`. Use that exact GitHub Environment
+name; no secrets or variables are needed. Only the publishing job uses this
+environment and requests a short-lived PyPI credential via OIDC. For additional
+protection, restrict the environment's deployment tags to `v*`.

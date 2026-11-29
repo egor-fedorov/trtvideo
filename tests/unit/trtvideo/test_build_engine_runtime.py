@@ -8,10 +8,11 @@ from unittest.mock import Mock
 import pytest
 
 from trtvideo.cli import build_engine
+from trtvideo.runtime.build_device import BuildDevice
 
 
 @pytest.fixture
-def native(monkeypatch, tmp_path):
+def native(monkeypatch, tmp_path, make_weighted_onnx):
     input_tensor = SimpleNamespace(name="input", shape=(1, 3, 8, 8), dtype="float32")
     output_tensor = SimpleNamespace(name="output", shape=(1, 3, 16, 16), dtype="float32")
     network = SimpleNamespace(
@@ -35,7 +36,7 @@ def native(monkeypatch, tmp_path):
         build_serialized_network=Mock(return_value=b"serialized engine"),
     )
     parser = SimpleNamespace(
-        parse=Mock(return_value=True),
+        parse_from_file=Mock(return_value=True),
         num_errors=1,
         get_error=Mock(return_value="invalid ONNX"),
     )
@@ -54,8 +55,12 @@ def native(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "tensorrt", trt)
     monkeypatch.setattr(build_engine, "TRT_LOGGER", None)
     monkeypatch.setattr(build_engine, "infer_onnx_precision", lambda path: "fp16")
-    source = tmp_path / "model.onnx"
-    source.write_bytes(b"source model")
+    monkeypatch.setattr(
+        build_engine,
+        "inspect_build_device",
+        lambda *a, **kw: BuildDevice("GPU-A", "test", "8.9", 13050, "test"),
+    )
+    source = make_weighted_onnx(tmp_path / "model.onnx")
     cache_path = tmp_path / "timing.cache"
     cache_path.write_bytes(b"previous cache")
     return SimpleNamespace(
@@ -97,8 +102,8 @@ def test_builder_writes_engine_cache_and_unchanged_manifest_contract(native, dyn
     assert run_build(native, dynamic=dynamic)
     assert native.engine_path.read_bytes() == b"serialized engine"
     assert native.cache_path.read_bytes() == b"saved cache"
-    native.parser.parse.assert_called_once_with(b"source model")
-    native.config.create_timing_cache.assert_called_once_with(b"previous cache")
+    native.parser.parse_from_file.assert_called_once_with(str(native.source))
+    native.config.create_timing_cache.assert_called_once_with(b"")
     native.config.set_timing_cache.assert_called_once_with(native.cache, False)
     native.config.set_memory_pool_limit.assert_called_once_with(0, 8 << 30)
     assert native.config.builder_optimization_level == 5
@@ -108,8 +113,8 @@ def test_builder_writes_engine_cache_and_unchanged_manifest_contract(native, dyn
     assert manifest["io_precision"] == "fp32"
     assert manifest["builder_flags"] == []
     assert manifest["builder_optimization_level"] == 5
-    assert manifest["engine_sha256"] == build_engine.sha256_file(str(native.engine_path))
-    assert manifest["model_sha256"] == build_engine.sha256_file(str(native.source))
+    assert manifest["engine_sha256"] == build_engine.sha256_file(native.engine_path)
+    assert manifest["model_sha256"] == build_engine.sha256_file(native.source)
     if dynamic:
         native.profile.set_shape.assert_called_once_with(
             "input",
@@ -128,17 +133,13 @@ def test_builder_writes_engine_cache_and_unchanged_manifest_contract(native, dyn
     ("owner", "method", "failure", "message", "compiled"),
     [
         ("builder", "create_network", None, "create TensorRT network", False),
-        ("parser", "parse", False, "ONNX Parse Error", False),
+        ("parser", "parse_from_file", False, "ONNX Parse Error", False),
         ("builder", "create_builder_config", None, "builder config", False),
         ("network", "get_input", None, "input and an output", False),
         ("network", "get_output", None, "input and an output", False),
-        ("config", "create_timing_cache", None, "create TensorRT timing cache", False),
-        ("config", "set_timing_cache", False, "rejected the timing cache", False),
         ("builder", "create_optimization_profile", None, "create TensorRT optimization", False),
         ("config", "add_optimization_profile", -1, "rejected the optimization profile", False),
         ("builder", "build_serialized_network", None, "Compilation failed", True),
-        ("config", "get_timing_cache", None, "requested timing cache", True),
-        ("cache", "serialize", None, "serialize TensorRT timing cache", True),
     ],
 )
 def test_builder_reports_native_failures_without_publishing_a_manifest(
@@ -185,7 +186,7 @@ def test_logger_is_cached_and_cli_propagates_build_failure(native, monkeypatch) 
     logger = build_engine._load_tensorrt()
     assert build_engine._load_tensorrt() is logger
     native.trt.Logger.assert_called_once_with(native.trt.Logger.INFO)
-    native.parser.parse.return_value = False
+    native.parser.parse_from_file.return_value = False
     monkeypatch.setattr(
         sys,
         "argv",

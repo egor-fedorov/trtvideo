@@ -13,7 +13,7 @@ ifeq ($(strip $(PROJECT_VERSION)),)
 $(error Could not read the project version from pyproject.toml)
 endif
 
-.PHONY: build build-model-tools build-dev build-typecheck-runtime demo demo-clean figures figures-check format format-check lint typecheck typecheck-mypy typecheck-ty typecheck-contracts typecheck-runtime compile test-unit test-media-integration test-export-integration check cli-smoke shell
+.PHONY: build build-model-tools build-dev build-typecheck-runtime demo demo-clean figures figures-check format format-check lint typecheck typecheck-mypy typecheck-ty typecheck-contracts typecheck-runtime compile test-unit test-media-integration test-export-integration test-release-gpu check cli-smoke shell
 
 build:
 	DOCKER_BUILDKIT=1 docker build \
@@ -55,7 +55,7 @@ demo: build-model-tools
 		--user "$$(id -u):$$(id -g)" \
 		-e HOME=/tmp \
 		-v "$(DEMO_DIR):/app/.demo" \
-		$(MODEL_TOOLS_IMAGE) python3 -m trtvideo.cli.demo \
+		$(MODEL_TOOLS_IMAGE) trtvideo demo \
 			--root /app/.demo \
 			--gpu-id "$(DEMO_GPU_ID)" $(DEMO_FORCE_ARG)
 	@printf 'Validated output: %s/output/demo_1440p.mp4\n' "$(DEMO_DIR)"
@@ -95,7 +95,7 @@ typecheck-contracts:
 typecheck-runtime:
 	$(DOCKER_RUN) $(TYPECHECK_RUNTIME_IMAGE) python3 -c \
 		'from importlib.metadata import version; import sys; print("\n".join(f"{name}=={version(name)}" for name in sys.argv[1:]))' \
-		tensorrt cuda-bindings cvcuda-cu12 pynvvideocodec torch torchvision onnx \
+		tensorrt cuda-bindings cvcuda-cu13 pynvvideocodec torch torchvision onnx \
 		onnxscript onnxruntime onnxconverter-common spandrel nvtx nvidia-ml-py mypy ty
 	$(MAKE) -k typecheck DEV_IMAGE="$(TYPECHECK_RUNTIME_IMAGE)"
 
@@ -113,6 +113,9 @@ test-media-integration:
 test-export-integration:
 	$(DOCKER_RUN) $(TYPECHECK_RUNTIME_IMAGE) python3 -m pytest -q tests/model_tools
 
+test-release-gpu:
+	bash tests/gpu/release-smoke.sh "$(IMAGE)" "$(MODEL_TOOLS_IMAGE)"
+
 define cli_help_check
 	@if output="$$( $(DOCKER_RUN) $(DEV_IMAGE) $(1) --help 2>&1 )"; then \
 		printf 'PASS %s\n' '$(1) --help'; \
@@ -126,11 +129,11 @@ endef
 
 cli-smoke:
 	$(call cli_help_check,trtvideo)
+	$(call cli_help_check,trtvideo demo)
 	$(call cli_help_check,trtvideo doctor)
 	$(call cli_help_check,trtvideo compatibility-check)
 	$(call cli_help_check,trtvideo compatibility-report)
 	$(call cli_help_check,benchmark-trtvideo)
-	$(call cli_help_check,python3 -m trtvideo.cli.demo)
 	$(call cli_help_check,export-onnx)
 	$(call cli_help_check,prepare-onnx)
 	$(call cli_help_check,prepare-compatibility-input)

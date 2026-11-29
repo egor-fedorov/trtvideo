@@ -5,7 +5,9 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Iterator
+from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from trtvideo.benchmarking.lifecycle import LifecycleRecorder
@@ -13,19 +15,17 @@ from trtvideo.diagnostics.nvtx import NvtxAnnotator
 from trtvideo.diagnostics.profiling import ProfileCollector, write_profile_report
 from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.pipelines.reporting import (
-    PROCESS_RESULT_DOCUMENT_TYPE,
-    PROCESS_RESULT_SCHEMA_VERSION,
     JsonLinesWriter,
     ProcessReportingError,
-    ProcessTimingSummary,
     build_progress_event,
+    print_process_summary,
     render_progress,
     summarize_process_timing,
-    write_json_document,
+    write_process_result,
 )
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
+from trtvideo.runtime.errors import EngineError
 from trtvideo.video.color import ColorContractError, SdrColorContract
-from trtvideo.video.frames import iter_limited_frames
 from trtvideo.video.metadata import VideoMetadata
 from trtvideo.video.nvcodec.bitrate import auto_bitrate_from_source
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
@@ -38,12 +38,14 @@ from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
 from trtvideo.video.output import (
     AtomicOutputTransaction,
     MediaPreservationError,
-    StreamingFfmpegMuxer,
-    build_ffmpeg_streaming_mux_command,
 )
-from trtvideo.video.probe import VideoProbeError, probe_video
+from trtvideo.video.output.preservation import rotation_args
+from trtvideo.video.output.timed_track import TimedVideoTrack, remux_track
+from trtvideo.video.output.timeline import PacketTimeline
+from trtvideo.video.probe import VideoProbeError, last_frame_end, probe_video, validate_video_clock
 
 if TYPE_CHECKING:
+    import cvcuda
     from PyNvVideoCodec import DecodedFrame, PyNvEncoder, ThreadedDecoder
 
 
@@ -71,7 +73,9 @@ class NvcodecPipeline:
         self._runtime_engine: CvcudaTensorRTRuntime | None = None
         self._decoder: ThreadedDecoder | None = None
         self._encoder: PyNvEncoder | None = None
-        self._muxer: StreamingFfmpegMuxer | None = None
+        self._track: TimedVideoTrack | None = None
+        self._timeline: PacketTimeline | None = None
+        self._slot = 0
         self._frame_processor: NvcodecFrameProcessor | None = None
         self._profiler: ProfileCollector | None = None
         self._working_output_path: Path | None = None
@@ -94,6 +98,7 @@ class NvcodecPipeline:
             ColorContractError,
             MediaPreservationError,
             ProcessReportingError,
+            EngineError,
             VideoProbeError,
         ) as exc:
             raise PipelineError(str(exc)) from exc
@@ -118,10 +123,15 @@ class NvcodecPipeline:
             str(self.config.input_path),
             str(self.config.output_path),
             preserve_chapters=self.config.max_frames <= 0,
+            track_properties=info.track_properties,
         )
         try:
-            with transaction as working_output_path:
+            with (
+                transaction as working_output_path,
+                TemporaryDirectory(dir=working_output_path.parent, prefix=".trtvideo-") as tmp,
+            ):
                 self._working_output_path = working_output_path
+                self._track_path = Path(tmp) / "video.mp4"
                 self._lifecycle.mark_phase("preservation_preflight_completed")
                 try:
                     frame_loop_sec, active_pipeline_sec = self._execute_pipeline(frame_times)
@@ -143,8 +153,17 @@ class NvcodecPipeline:
             active_pipeline_sec=active_pipeline_sec,
             pipeline_wall_sec=pipeline_wall_sec,
         )
-        self._print_stats(summary)
-        self._write_result(summary)
+        print_process_summary(self.config, summary)
+        if self.config.result_json_path is not None:
+            runtime = self._runtime()
+            write_process_result(
+                self.config,
+                summary,
+                info=info,
+                gpu_name=runtime.gpu_name,
+                output_width=runtime.output_w,
+                output_height=runtime.output_h,
+            )
 
     def _execute_pipeline(self, frame_times: list[float]) -> tuple[float, float]:
         info = self._video_info()
@@ -208,6 +227,8 @@ class NvcodecPipeline:
                 f"got pix_fmt={info.pix_fmt or 'unknown'}. "
                 "Transcode or tonemap the input to SDR yuv420p first."
             )
+        validate_video_clock(self.config.input_path, info)
+        rotation_args(info.geometry, self.config.output_path)
 
     def _log_input(self, info: VideoMetadata) -> None:
         self._log(
@@ -275,18 +296,16 @@ class NvcodecPipeline:
             fps=encoder_fps,
             **encoder_contract.pynvcodec_options(),
         )
-        mux_command = build_ffmpeg_streaming_mux_command(
-            video_codec=self.config.codec,
-            fps=info.fps_str,
-            source_input_path=str(self.config.input_path),
-            output_path=str(self._working_output()),
-            preserve_chapters=self.config.max_frames <= 0,
-            color_metadata_args=color.ffmpeg_args(),
-            duration_args=self._limited_duration_args(),
-            faststart=self.config.output_path.suffix.lower() in {".mp4", ".m4v", ".mov"},
+        assert info.time_base is not None
+        self._track = TimedVideoTrack(
+            self._track_path,
+            self.config.codec,
+            runtime.output_w,
+            runtime.output_h,
+            Fraction(info.fps_str),
+            info.time_base,
         )
-        self._log_verbose(f"Mux cmd: {' '.join(mux_command)}")
-        self._muxer = StreamingFfmpegMuxer.start(mux_command)
+        self._timeline = PacketTimeline(self._track.write)
 
     def _resolve_bitrate(self, runtime: CvcudaTensorRTRuntime) -> int:
         info = self._video_info()
@@ -351,10 +370,13 @@ class NvcodecPipeline:
         progress_enabled = not self.config.quiet or (
             self._progress_writer is not None and self._progress_writer.enabled
         )
-        for raw_frame in iter_limited_frames(
-            self._decode_frames(),
-            limit=self.config.max_frames,
-        ):
+        timeline = self._packet_timeline()
+        for raw_frame in self._decode_frames():
+            pts = raw_frame.getPTS()
+            if 0 < self.config.max_frames <= frame_index:
+                timeline.set_end(pts)
+                break
+            self._slot = timeline.submit(pts)
             started = time.perf_counter()
             self._process_frame(raw_frame)
             completed = time.perf_counter()
@@ -378,6 +400,12 @@ class NvcodecPipeline:
                 )
                 last_reported_frame = frame_index
                 last_reported_at = reported_at
+        else:
+            if timeline.last is None:
+                raise MediaPreservationError("No timestamped video frames decoded")
+            timeline.set_end(
+                last_frame_end(self.config.input_path, self._video_info(), timeline.last)
+            )
         if progress_enabled and frame_index > 0 and last_reported_frame != frame_index:
             reported_at = time.perf_counter()
             self._report_progress(
@@ -419,16 +447,14 @@ class NvcodecPipeline:
             return
 
         processor = self._processor()
-        encoder = self._encoder_instance()
         nv12_input = processor.wrap_nv12(raw_frame)
         processor.preprocess(nv12_input)
         processor.infer()
         nv12_output = processor.postprocess()
-        self._write_bitstream(encoder.Encode(nv12_output))
+        self._encode_frame(nv12_output)
 
     def _process_frame_nvtx(self, raw_frame: DecodedFrame) -> None:
         processor = self._processor()
-        encoder = self._encoder_instance()
         nv12_input = processor.wrap_nv12(raw_frame)
         with self._nvtx.range("trtvideo.nvcodec.nv12_to_rgb"):
             processor.preprocess(nv12_input)
@@ -437,12 +463,11 @@ class NvcodecPipeline:
         with self._nvtx.range("trtvideo.nvcodec.rgb_to_nv12"):
             nv12_output = processor.postprocess()
         with self._nvtx.range("trtvideo.nvcodec.nvenc_encode"):
-            self._write_bitstream(encoder.Encode(nv12_output))
+            self._encode_frame(nv12_output)
 
     def _process_frame_profiled(self, raw_frame: DecodedFrame) -> None:
         runtime = self._runtime()
         processor = self._processor()
-        encoder = self._encoder_instance()
         profiler = self._profile_collector()
         events = tuple(runtime.create_timing_event() for _ in range(5))
         e0, e1, e2, e3, e4 = events
@@ -455,30 +480,46 @@ class NvcodecPipeline:
         e2.record(runtime.stream)
         nv12_output = processor.postprocess()
         e3.record(runtime.stream)
-        self._write_bitstream(encoder.Encode(nv12_output))
+        self._encode_frame(nv12_output)
         e4.record(runtime.stream)
 
         runtime.synchronize()
         profiler.commit(events)
 
     def _finalize(self) -> None:
-        muxer = self._output_muxer()
+        timeline = self._packet_timeline()
         with self._nvtx.range("trtvideo.nvcodec.nvenc_flush"):
-            self._write_bitstream(self._encoder_instance().EndEncode())
+            timeline.receive(self._encoder_instance().EndEncode())
+            timeline.check_complete()
         self._lifecycle.mark_phase("encoder_drained")
-        muxer.close_input()
+        assert self._track is not None
+        self._track.close()
         self._lifecycle.mark_phase("mux_input_closed")
 
         self._log("\nFinalizing output container...")
         with self._nvtx.range("trtvideo.nvcodec.mux_finalize"):
-            muxer.finish()
+            base = self._video_info().time_base
+            assert base is not None and timeline.first is not None and timeline.end is not None
+            remux_track(
+                self._track.path,
+                self.config.input_path,
+                self._working_output(),
+                start=timeline.first * base,
+                end=timeline.end * base if self.config.max_frames else None,
+                color_args=self._color_contract().ffmpeg_args()
+                + self._color_contract().bitstream_args(
+                    self.config.codec, sar=self._video_info().geometry.sar
+                ),
+                geometry=self._video_info().geometry,
+                track_properties=self._video_info().track_properties,
+                output_size=(self._runtime().output_w, self._runtime().output_h),
+            )
         self._lifecycle.mark_phase("mux_completed")
 
     def _cleanup(self) -> None:
         self._frame_processor = None
-        if self._muxer is not None:
-            self._muxer.abort()
-            self._muxer = None
+        self._timeline = None
+        self._track = None
 
     def _report_profile(self, frame_times: list[float], wall_total: float) -> None:
         profiler = self._profiler
@@ -499,7 +540,8 @@ class NvcodecPipeline:
             write_profile_report(
                 self.config.profile_json_path,
                 collector=profiler,
-                runtime=runtime,
+                gpu_name=runtime.gpu_name,
+                output_size=(runtime.output_w, runtime.output_h),
                 video_info=info,
                 engine_path=self.config.engine_path,
                 input_path=self.config.input_path,
@@ -509,91 +551,13 @@ class NvcodecPipeline:
                 stage_key_map=self._PROFILE_STAGE_KEYS,
             )
 
-    def _limited_duration_args(self) -> list[str]:
-        info = self._video_info()
-        if self.config.max_frames <= 0 or info.fps <= 0:
-            return []
-        duration_sec = self.config.max_frames / info.fps
-        return ["-t", f"{duration_sec:.6f}"]
+    def _encode_frame(self, nv12_output: cvcuda.Tensor) -> None:
+        from PyNvVideoCodec import NV_ENC_PIC_PARAMS
 
-    def _print_stats(self, summary: ProcessTimingSummary) -> None:
-        if self.config.quiet or summary.processed_frames == 0:
-            return
-
-        print(f"\n{'=' * 50}", file=sys.stderr)
-        print(f"Frames processed: {summary.processed_frames}", file=sys.stderr)
-        print(
-            f"Frame loop:       {summary.frame_loop_sec:.1f}s ({summary.frame_loop_fps:.1f} FPS)",
-            file=sys.stderr,
-        )
-        print(
-            f"Active pipeline:  {summary.active_pipeline_sec:.1f}s "
-            f"({summary.active_pipeline_fps:.1f} FPS)",
-            file=sys.stderr,
-        )
-        print(
-            f"Pipeline wall:    {summary.pipeline_wall_sec:.1f}s "
-            f"({summary.pipeline_wall_fps:.1f} FPS)",
-            file=sys.stderr,
-        )
-        if self.config.verbose:
-            print(
-                "Frame body:       "
-                f"avg {summary.average_frame_processing_sec:.3f}s, "
-                f"post-warmup {summary.post_warmup_average_frame_processing_sec:.3f}s, "
-                f"min/max {summary.min_frame_processing_sec:.3f}s / "
-                f"{summary.max_frame_processing_sec:.3f}s "
-                f"({summary.warmup_frames_excluded} excluded)",
-                file=sys.stderr,
-            )
-        print(f"Output file:      {self.config.output_path}", file=sys.stderr)
-        print(f"{'=' * 50}", file=sys.stderr)
-
-    def _write_result(self, summary: ProcessTimingSummary) -> None:
-        destination = self.config.result_json_path
-        if destination is None:
-            return
-        runtime = self._runtime()
-        info = self._video_info()
-        report: dict[str, object] = {
-            "document_type": PROCESS_RESULT_DOCUMENT_TYPE,
-            "schema_version": PROCESS_RESULT_SCHEMA_VERSION,
-            "status": "completed",
-            "engine": {"path": str(self.config.engine_path)},
-            "gpu": {
-                "id": self.config.gpu_id,
-                "name": runtime.gpu_name,
-            },
-            "input": {
-                "path": str(self.config.input_path),
-                "width": info.width,
-                "height": info.height,
-                "fps": info.fps,
-                "frame_rate": info.fps_str,
-                "frame_count": info.nb_frames,
-            },
-            "output": {
-                "path": str(self.config.output_path),
-                "width": runtime.output_w,
-                "height": runtime.output_h,
-                "fps": info.fps,
-                "frame_rate": info.fps_str,
-                "frame_count": summary.processed_frames,
-                "codec": self.config.codec,
-            },
-            "request": {
-                "max_frames": self.config.max_frames or None,
-                "warmup_frames": self.config.warmup_frames,
-                "log_interval": self.config.log_interval,
-            },
-            "processed_frames": summary.processed_frames,
-            "timing": summary.as_json(),
-        }
-        write_json_document(destination, report)
-
-    def _write_bitstream(self, bitstream: bytes) -> None:
-        if bitstream:
-            self._output_muxer().write(bytearray(bitstream))
+        params = NV_ENC_PIC_PARAMS()
+        params.inputTimeStamp = self._slot
+        packets = self._encoder_instance().Encode(nv12_output, params)
+        self._packet_timeline().receive(packets)
 
     def _video_info(self) -> VideoMetadata:
         if self._info is None:
@@ -625,10 +589,10 @@ class NvcodecPipeline:
             raise RuntimeError("NVENC encoder is not initialized")
         return self._encoder
 
-    def _output_muxer(self) -> StreamingFfmpegMuxer:
-        if self._muxer is None:
-            raise RuntimeError("FFmpeg output muxer is not initialized")
-        return self._muxer
+    def _packet_timeline(self) -> PacketTimeline:
+        if self._timeline is None:
+            raise RuntimeError("Video timeline is not initialized")
+        return self._timeline
 
     def _working_output(self) -> Path:
         if self._working_output_path is None:

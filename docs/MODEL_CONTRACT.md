@@ -13,12 +13,12 @@ The production runtime accepts a TensorRT engine with this contract:
 |---|---|
 | Task | Per-frame spatial super-resolution; no temporal state |
 | I/O count | Exactly one input and one output |
-| Layout | RGB NCHW |
+| Layout | RGB NCHW with linear TensorRT I/O |
 | Shape | `[1, 3, H, W] -> [1, 3, scale*H, scale*W]` |
 | Batch | Static batch 1 |
 | Spatial dimensions | Static, positive, and matched to the decoded input |
 | Scale | Uniform positive integer in both spatial dimensions |
-| Binding dtype | FP32 or FP16 |
+| Binding dtype | FP32 or FP16, independently for input and output |
 | Value range | Normalized RGB in `[0, 1]` |
 | Execution | Full-frame only; no tiling |
 
@@ -31,9 +31,10 @@ compile a dynamic ONNX graph with an optimization profile, but the production
 runtime does not select dynamic shapes or resize its buffers. A dynamic engine
 is not currently usable for video processing.
 
-TensorRT binding dtype and internal graph precision are separate. The runtime
-accepts FP32 or FP16 bindings. The tested preparation path uses FP32 input and
-output bindings with mixed FP16 tensors inside the ONNX graph:
+TensorRT binding dtype and internal graph precision are separate. CV-CUDA
+0.19 supports true FP16 buffers at the engine boundary. You do not have to
+change your model's input or output to run FP16 operations: the standard
+checkpoint preparation path retains FP32 bindings around a mixed-FP16 graph:
 
 ```text
 FP32 RGB input -> mixed-FP16 ONNX graph -> FP32 RGB output
@@ -98,11 +99,21 @@ gh issue create \
 `--dry-run` prints the complete plan without creating the output directory,
 downloading media, running `doctor`, or using the GPU. `--resume` always reruns
 `doctor`, then accepts the journal only when the model/input identities,
-parameters, image revision, and GPU/driver/TensorRT fingerprint match. Generated
+parameters, image revision, and GPU/driver/TensorRT fingerprint match. The
+local journal binds the physical GPU UUID, not just its name or ordinal; the
+public report does not expose it. Journals predating this check require a new
+output directory. Generated
 files are hash-checked; changing one invalidates that step and all downstream
 steps. A failed final validation retains its diagnostic JSON and Markdown;
 `--resume` replaces them while retrying that unfinished tail. User-supplied
-checkpoints, ONNX files, and input videos are never deleted.
+checkpoints, ONNX files, external weights, and input videos are never deleted.
+
+For ONNX with external data, mount the model directory, not just the
+`.onnx` file. Keep referenced weights at their original relative paths inside
+that directory. Changing a source weight, even without changing the graph,
+requires a fresh `--output-dir`. Changing a generated weight instead reruns
+its producing step. Journals from before external-data tracking also require
+a fresh directory.
 
 For an existing ONNX graph, replace `--checkpoint` with `--onnx`. A fully static
 graph supplies its own input resolution and is passed directly to
@@ -228,6 +239,29 @@ For a static graph, `prepare-onnx --precision fp16` only rewrites precision. If
 the graph is already static with the intended precision and bindings, pass it
 directly to `build-engine`.
 
+When preparation produces an ONNX file, keep the accompanying
+`<output>.onnx.prepare.json` beside it until the engine is built. It records
+the input and output bundle identities, resolution, scale and precision.
+When rebuilding, the engine, requested timing cache and optional manifest
+are staged before replacing the previous files. A cache serialization or
+publication error does not invalidate a previously successful build.
+
+Use the same visible `--gpu-id` for building and processing. The engine
+sidecar records the builder's GPU UUID, name, compute capability and CUDA
+runtime version in addition to TensorRT. These identify the local build;
+the UUID is not included in community report summaries. Running a manually
+selected engine still does not require a sidecar. A requested timing cache
+has its own `<cache>.json` receipt binding its bytes to this GPU and stack,
+not to a single model. Missing or mismatched receipts start a fresh cache;
+`--fresh-timing-cache` explicitly ignores an existing cache on rebuild.
+Older compatibility journals that recorded a different build command cannot
+be resumed with this version: start in a new output directory.
+
+`build-engine` checks the prepared bundle and copies the evidence into
+`.engine.json`; a stale preparation manifest is an error. To link a dynamic
+original to a mixed-precision build, pass `--size` and `--precision` in the
+same preparation command, as above.
+
 This route cannot prove equivalence to a source checkpoint because there is no
 PyTorch reference. `prepare-onnx` changes shape metadata and precision; it does
 not certify the model's RGB semantics. A successful build and video smoke test
@@ -351,6 +385,14 @@ image digest. Do not use `latest` for compatibility evidence.
 For an existing ONNX model, use `--source-format onnx` and omit
 `--export-conformance`. The report records that source-checkpoint equivalence is
 unavailable without treating it as a failed community report.
+
+The report must link the claimed ONNX (or a specific conformance-checked
+checkpoint export) to the ONNX used by the builder. A matching filename or
+tensor shape is not enough. For older engine manifests, a matching graph
+SHA256 is sufficient only for a demonstrably single-file, direct build. If
+the source used external weights or was converted without preparation
+evidence, rerun the missing preparation/build steps. Alternatively, report
+the actual build input as an ONNX source, not as the original model.
 
 `--input-manifest` is optional for manually prepared media. When supplied, the
 report verifies that it hashes the actual input and carries the pinned fixture's

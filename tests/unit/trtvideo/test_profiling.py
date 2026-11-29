@@ -55,20 +55,6 @@ def test_profile_collector_uses_runtime_synchronizer_and_caches_summary() -> Non
     assert all(event.closed for event in events)
 
 
-class FakeRuntime:
-    gpu_name = "Fake GPU"
-    input_w = 1280
-    input_h = 720
-    output_w = 2560
-    output_h = 1440
-
-    def synchronize(self) -> None:
-        pass
-
-    def peak_memory_allocated_mb(self) -> float:
-        return 123.5
-
-
 def test_profile_report_normalizes_stage_names(tmp_path: Path) -> None:
     collector = ProfileCollector(
         ["TRT inference"],
@@ -82,7 +68,8 @@ def test_profile_report_normalizes_stage_names(tmp_path: Path) -> None:
     write_profile_report(
         output_path,
         collector=collector,
-        runtime=FakeRuntime(),
+        gpu_name="Fake GPU",
+        output_size=(2560, 1440),
         video_info=VideoMetadata(1280, 720, 24.0, "24/1", 1),
         engine_path=Path("model.engine"),
         input_path=Path("input.mp4"),
@@ -95,7 +82,7 @@ def test_profile_report_normalizes_stage_names(tmp_path: Path) -> None:
     report = json.loads(output_path.read_text(encoding="utf-8"))
     assert report["stage_ms"] == {"trt": 2.0}
     assert report["throughput_fps"] == 50.0
-    assert report["gpu_peak_mem_mb"] == 123.5
+    assert report["gpu_peak_mem_mb"] is None
 
 
 def test_profile_table_uses_the_requested_human_output_stream() -> None:

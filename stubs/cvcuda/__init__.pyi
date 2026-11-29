@@ -3,6 +3,8 @@ from types import TracebackType
 
 from trtvideo.runtime.buffers import CudaArray, DLPackProvider
 
+__version__: str
+
 class Type(Enum):
     U8 = ...
     F16 = ...

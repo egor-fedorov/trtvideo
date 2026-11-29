@@ -113,17 +113,10 @@ def test_tensorrt_creation_failures_stop_before_tensor_allocation(
     engine = None if missing == "engine" else SimpleNamespace(create_execution_context=lambda: None)
     fake_trt = SimpleNamespace(
         __version__="test",
-        Logger=SimpleNamespace(WARNING=2),
+        ILogger=object,
         Runtime=lambda logger: SimpleNamespace(deserialize_cuda_engine=lambda data: engine),
     )
 
-    class Logger:
-        WARNING = 2
-
-        def __init__(self, severity):
-            pass
-
-    fake_trt.Logger = Logger
     monkeypatch.setitem(sys.modules, "tensorrt", fake_trt)
     monkeypatch.setitem(sys.modules, "cvcuda", SimpleNamespace())
     monkeypatch.setitem(
@@ -138,10 +131,6 @@ def test_tensorrt_creation_failures_stop_before_tensor_allocation(
     module = load_source("src/trtvideo/runtime/cvcuda_tensorrt.py")
     path = tmp_path / "model.engine"
     path.write_bytes(b"fake engine")
-    if missing == "engine":
-        with pytest.raises(SystemExit) as error:
-            module.CvcudaTensorRTRuntime(str(path))
-        assert error.value.code == 1
-    else:
-        with pytest.raises(RuntimeError, match="Failed to create TensorRT execution context"):
-            module.CvcudaTensorRTRuntime(str(path))
+    message = "Failed to load engine" if missing == "engine" else "Cannot create execution context"
+    with pytest.raises(module.EngineLoadError, match=message):
+        module.CvcudaTensorRTRuntime(str(path))

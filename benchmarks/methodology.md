@@ -41,9 +41,12 @@ inference in host memory.
 
 The project always uses its production GPU-resident video path.
 
-The current project, vs-mlrt, and TAS environments use TensorRT `11.2.1.2`.
-The project and vs-mlrt share the digest-pinned `26.08-py3` base and serialized
-engine. TAS retains its separately pinned dependencies and native builder;
+The controlled benchmark profile uses TensorRT `11.2.1.2` independently of
+the production release cycle. The benchmark Makefile pins the `26.08-py3`
+base for the project and vs-mlrt, which share a serialized engine. For exact
+reproduction, also check out the revision recorded in the publication: the
+base pin alone does not freeze Python dependencies. TAS retains its separately
+pinned dependencies and native builder;
 matching TensorRT versions does not imply identical CUDA, Python, or build
 settings. Environment provenance, rather than this current configuration,
 defines the runtime of each historical result.
@@ -342,6 +345,14 @@ necessary: export conformance catches a common ONNX defect, while shared-input
 and product-output evidence cover TensorRT/runtime differences and the complete
 video path.
 
+For each resolution, asset preparation verifies the FP16 conversion receipt
+against the conformance-checked FP32 bundle, the actual FP16 bytes, precision,
+dimensions, scale, and the converter policy and library versions. The asset
+lock includes that receipt and its hash. Canonical prepared FP16 files are
+self-contained so downstream graph hashes identify all weights. A stale or
+missing receipt requires `make -C benchmarks prepare`; only affected FP16 variants
+are reconverted when the FP32 exports are valid. `make -C benchmarks verify` is read-only.
+
 A pixel diff of only the final MP4 conflates model output, colorspace conversion,
 and lossy encoding. VMAF or quality claims require a separate reference
 degradation dataset and are not inferred from the throughput workload.
@@ -443,6 +454,12 @@ inference and product-output gates are valid, preprocessing evidence is
 complete, and every referenced artifact is unchanged.
 
 ## Timing Contract
+
+Each warmup or measured video invocation and each diagnostic trtexec invocation
+has a wall-clock deadline (default 1800 seconds). Set the positive integer
+`TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS` in the host environment to override it.
+On expiry the runner kills the subprocess groups, preserves their logs and
+marks the run invalid. The deadline does not truncate a valid FPS measurement.
 
 The primary metric is full-process end-to-end FPS. An external monotonic timer
 includes startup, decode, colorspace conversion, inference, encode, flush, and
@@ -632,6 +649,12 @@ with identical recorded fields; moving to another host still requires a fresh
 session rather than reusing preflight or search results.
 
 ## Validity And Success
+
+Power integration requires at least two actual power readings at distinct
+times. Extending a reading to a process boundary does not create a sample.
+A missing throttle mask is recorded as JSON `null` and invalidates the run;
+an empty list means NVML reported no active reasons. These rules do not
+retroactively change previously published evidence.
 
 A run is invalid when assets/contracts do not match, output validation fails,
 unrelated GPU activity is present, thermal/hardware slowdown occurs, the

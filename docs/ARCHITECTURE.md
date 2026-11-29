@@ -21,7 +21,7 @@ src/trtvideo/
   demo/         pinned quick-demo assets, orchestration, and media validation
   diagnostics/  opt-in stage timing and external profiler markers
   pipelines/    typed process configuration, orchestration, and reporting
-  runtime/      TensorRT runtime and the common RuntimeEngine protocol
+  runtime/      TensorRT execution, CUDA device identity, and tensor bindings
   video/        generic video metadata, frame iteration, and output contracts
     nvcodec/     NVDEC surfaces, CV-CUDA processing, and NVENC policy
     output/      preservation policy, FFmpeg muxing, and atomic publication
@@ -66,7 +66,7 @@ delegating cohesive policies to typed collaborators:
 - `video/metadata.py` owns the normalized video metadata value object;
 - `video/probe.py` adapts FFprobe output without terminating the process;
 - `video/color.py` owns SDR metadata normalization and CV-CUDA/FFmpeg mapping;
-- `video/output/` separates preservation preflight, streaming mux, and atomic
+- `video/output/` separates preservation preflight, timestamped mux, and atomic
   output publication behind one stable package API;
 - `diagnostics/profiling.py` owns isolated stage collection and report writing;
 - `benchmarking/lifecycle.py` owns optional benchmark lifecycle markers.
@@ -86,9 +86,11 @@ GPU-resident video path and does not import PyTorch. It:
 - constructs `ModelSpec` and, before allocating buffers, verifies that the
   engine represents static, single-frame RGB upscaling with NCHW layout, batch
   size 1, and a uniform integer scale factor;
-- supports FP32 and FP16 tensor bindings;
-- preallocates and reuses `gpu_input` and `gpu_output`;
-- binds them to the context with `set_tensor_address`;
+- preallocates `gpu_input` and `gpu_output` with packed rows for linear
+  TensorRT I/O (see [binding precision](MODEL_CONTRACT.md#runtime-contract));
+- checks both buffers' byte strides against the execution context before
+  binding either address. NVDEC surfaces and other CV-CUDA buffers may remain
+  pitch-padded; there is no per-frame layout check or copy;
 - runs inference with `execute_async_v3` on a CUDA stream.
 
 The runtime owns one `cvcuda.Stream` and passes its native handle to TensorRT
@@ -188,11 +190,13 @@ Per-frame processing order:
 6. CV-CUDA converts the output RGB back to full-range NV12. Limited-range jobs
    compress Y and UV back to their video code ranges before encoding.
 7. NV12 is passed to NVENC through PyNvVideoCodec.
-8. NVENC writes H.264 or HEVC packets to a long-lived FFmpeg subprocess while
-   frame processing continues. FFmpeg concurrently muxes the encoded video and
-   all supported source non-video streams into the private output container.
-9. In `finalize()`, the pipeline drains NVENC, closes FFmpeg stdin, and waits
-   for container finalization, including MP4 `faststart` when applicable.
+8. Each decoded frame supplies its presentation timestamp. The encoder echoes
+   a submission ID with each compressed packet, including delayed packets at
+   flush. The low-level PyNvVideoCodec muxer writes these packets to a private
+   video-only MP4 with their original spacing. Durations come from the next PTS
+   or, at EOF, from the end of the video stream or the final packet duration.
+9. FFmpeg restores the original video start offset and stream-copies the video
+   and source non-video tracks into the final container, with MP4 faststart.
 
 The production pipeline and trtvideo tensor-quality reference share
 `NvcodecFrameProcessor` for surface wrapping, preprocess, TensorRT enqueue, and
@@ -207,7 +211,7 @@ Generic video concerns stay directly under `src/trtvideo/video/`:
 contract, `fps.py` preserves rational frame rates, `frames.py` owns
 implementation-independent iterator limits, and `color.py` owns the normalized
 SDR conversion contract. The `output/` package separates preservation policy,
-the long-lived FFmpeg mux process, and atomic publication. NVIDIA-specific
+timed packet writing, final remux, and atomic publication. NVIDIA-specific
 bitrate, decoder lifetime, encoder policy, CUDA surfaces, and frame processing
 live under `src/trtvideo/video/nvcodec/`; its `frame_processor.py` is shared by
 production and the tensor-quality reference capture.
@@ -217,9 +221,8 @@ use the runtime CV-CUDA stream. Its native handle is passed to TensorRT and
 NVENC. This preserves GPU operation order without a per-frame
 `cudaStreamSynchronize`. PyTorch remains available for model export but is not
 imported by ordinary video inference. The CPU remains the orchestration layer
-and forwards the compressed bitstream through a pipe, but full frames do not
-move between CPU and GPU. The pipeline does not create or reread a temporary
-elementary-stream file.
+and writes compressed packets; full frames do not move between CPU and GPU.
+The intermediate MP4 is placed next to the output and removed after remux or failure.
 
 `GPU-resident` describes frame residency, not a CPU-free execution model. The
 current regular-enqueue path can occupy roughly one host core on launch-heavy
@@ -228,8 +231,8 @@ also synchronizes once per decoded batch before NVDEC surfaces may be reused.
 [Issue #9](https://github.com/egor-fedorov/trtvideo/issues/9) tracks direct CUDA
 Graph replay and blocking batch waits as separate CPU-overhead reductions.
 
-NVENC uses no B-frames, preserves the source rational FPS, and creates a GOP/IDR
-approximately once per second. This provides monotonic timestamps and a
+NVENC uses no B-frames and uses nominal FPS for rate control and GOP/IDR
+spacing, not for deriving presentation timestamps. This provides a
 seek-friendly output structure. Quality is controlled by an explicit
 `--bitrate-mbps` value or by an automatic estimate derived from source bitrate:
 
@@ -254,19 +257,30 @@ NV12 before NVENC. Full-range input bypasses those range transforms. The output
 receives populated `color_range`, `color_space`, `color_transfer`, and
 `color_primaries` fields.
 
-With `--max-frames`, output duration is limited using the exact FPS so audio
-does not continue beyond the last processed video frame.
+With `--max-frames`, one more decoded PTS (without inference) supplies the
+clip boundary when available. The copied streams use the same timeline.
 
 The pipeline uses one media-preservation contract:
 
 - the enhanced stream replaces all source video streams;
+- quarter-turn display rotation is attached to the replacement track; pixel
+  aspect ratio is signalled in both the H.264/HEVC stream and the container.
+  Non-default geometry is checked on the staged output before publication;
 - every source audio, subtitle, data, and attachment stream is stream-copied;
-- global metadata, stream tags/dispositions, and chapters are retained;
+- global metadata and chapters are retained. The replacement video carries
+  the first video stream's language, title, handler name and the dispositions
+  `default`, `original`, `dub`, `comment`, `forced`, `hearing_impaired` and
+  `visual_impaired`. Stale technical tags are not copied from that stream;
 - no incompatible stream is silently transcoded or dropped.
 
 A short FFmpeg preflight runs before TensorRT initialization. If the selected
 container cannot represent one of the copied codecs, the command fails and
 recommends MKV rather than processing the video and failing during final mux.
+Both the preflight and final remux probe the written video track: FFmpeg may
+exit successfully even if a muxer discards a property. MKV keeps distinct title
+and handler names. MP4/MOV use one handler name and may mark the single video
+track as default. An absent language and `und` are equivalent, as are an
+absent handler name and the muxer's generic `VideoHandler`.
 When `--max-frames` is used, chapters are omitted because their original
 timestamps can exceed the shortened output.
 
@@ -352,10 +366,17 @@ A dynamic engine with an optimization profile can be built, but the current
 runtime neither selects a concrete shape nor reallocates buffers. Therefore,
 `trtvideo` requires a static engine.
 
+Expected engine initialization failures raise `EngineError` subclasses:
+loading and context creation raise `EngineLoadError`, and unsupported I/O
+raises `EngineContractError` (including `TensorBindingError`). The exception
+types can be imported without the GPU libraries. The pipeline translates
+them into `PipelineError`; only the CLI prints the error and exits with code 1.
+
 With TensorRT 11, FP16 is defined by ONNX tensor types rather than weak-typing
 builder flags. `prepare-onnx --precision fp16` converts internal floating-point
-tensors to FP16 while retaining the FP32 I/O required by the current video
-contract. `build-engine` then compiles the prepared ONNX without a separate
+tensors to FP16 while retaining FP32 I/O by default. The video runtime also
+supports true FP16 and mixed FP16/FP32 linear RGB bindings. `build-engine`
+then compiles the prepared ONNX without a separate
 FP16 flag.
 
 `export-onnx` validates graph generation before any engine is built. It runs a
@@ -364,8 +385,12 @@ an FP32 ONNX graph produced by the same export path, then enforces shape,
 finite-value, RMSE, maximum-error, and PSNR limits. The source output determines
 the uniform integer scale, and every full-size export must preserve it.
 Successful evidence is bound to that scale, the checkpoint hash,
-exporter/tool versions, and generated static FP32 ONNX hashes. This model-tools
-operation is outside the production image and all performance timing.
+exporter/tool versions, and generated static FP32 ONNX hashes. Preparation
+links its source bundle to each generated bundle; the builder retains this
+link alongside the identity of the ONNX it actually consumed. The bundle
+covers graph bytes and all referenced external weights; the engine sidecar's
+legacy `model_sha256` still hashes only the graph. Compatibility reports verify
+these links outside inference and all performance timing.
 
 ## Known Limitations
 

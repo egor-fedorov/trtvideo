@@ -1,5 +1,6 @@
 import json
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -25,13 +26,17 @@ from trtvideo.demo.media import (
     build_demo_input_command,
     validate_demo_video,
 )
+from trtvideo.video.color import SdrColorContract
+from trtvideo.video.geometry import DisplayGeometry
 from trtvideo.video.output import (
+    AtomicOutputTransaction,
     MediaPreservationError,
-    StreamingFfmpegMuxer,
     build_ffmpeg_stream_copy_args,
-    build_ffmpeg_streaming_mux_command,
     preflight_output_container,
 )
+from trtvideo.video.output.preservation import has_display_rotation_option
+from trtvideo.video.output.timed_track import remux_track
+from trtvideo.video.probe import probe_video
 
 pytestmark = pytest.mark.docker
 
@@ -292,88 +297,204 @@ def test_mp4_preflight_rejects_unrepresentable_source_streams(tmp_path: Path) ->
         )
 
 
-def test_streaming_mux_preserves_audio_and_faststart(tmp_path: Path) -> None:
-    source = tmp_path / "source.mp4"
-    elementary_stream = tmp_path / "video.h264"
-    output = tmp_path / "output.mp4"
+@pytest.mark.parametrize(
+    "source_ext,output_ext,title,handler,disposition",
+    [
+        ("mkv", "mkv", "Track title", "Camera A", "original+comment"),
+        ("mp4", "mp4", "", "Camera A", "default"),
+        ("mov", "mov", "", "Camera A", "default"),
+        ("mkv", "mp4", "Track title", "", "0"),
+        ("mkv", "mov", "Track title", "Track title", "0"),
+        ("mkv", "mp4", "Track title", "VideoHandler", "0"),
+    ],
+)
+def test_replacement_video_tags_roundtrip(
+    tmp_path, source_ext, output_ext, title, handler, disposition
+):
+    source, output = tmp_path / f"source.{source_ext}", tmp_path / f"out.{output_ext}"
+    track = tmp_path / "encoded.mp4"
     _run(
         [
             "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
+            "-v",
             "error",
-            "-y",
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=128x72:rate=10:duration=1",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:sample_rate=48000:duration=1",
+            "color=s=64x64:r=24:d=0.25",
             "-c:v",
             "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
+            str(track),
+        ]
+    )
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(track),
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=0.25",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-metadata:s:a:0",
+            "language=spa",
+            "-metadata:s:v:0",
+            "language=ita",
+            "-metadata:s:v:0",
+            f"title={title}",
+            "-metadata:s:v:0",
+            f"handler_name={handler}",
+            "-metadata:s:v:0",
+            "old_stat=stale",
+            "-disposition:v:0",
+            disposition,
+            str(source),
+        ]
+    )
+    properties = probe_video(source).track_properties
+    preflight_output_container(
+        str(source), str(output), preserve_chapters=True, track_properties=properties
+    )
+    remux_track(
+        track,
+        source,
+        output,
+        start=Fraction(0),
+        end=None,
+        color_args=[],
+        track_properties=properties,
+    )
+    video, audio = _probe(output)["streams"]
+    tags = {k.lower(): v for k, v in video["tags"].items()}
+    assert tags["language"] == "ita"
+    assert "old_stat" not in tags
+    assert audio["tags"]["language"] == "spa"
+    if output_ext == "mkv":
+        assert tags["title"] == title
+        assert tags["handler_name"] == handler
+        assert video["disposition"]["original"] == video["disposition"]["comment"] == 1
+        assert video["disposition"]["default"] == 0
+    else:
+        assert tags["handler_name"] == (title or handler)
+        assert video["disposition"]["default"] == 1
+
+
+@pytest.mark.parametrize("reason", ["two_names", "original"])
+def test_lossy_video_properties_fail_preflight(tmp_path, reason):
+    source, output = tmp_path / "source.mkv", tmp_path / "previous.mp4"
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x64:r=24:d=0.25",
+            "-c:v",
+            "libx264",
+            "-metadata:s:v:0",
+            "title=Track title",
+            *(
+                ["-metadata:s:v:0", "handler_name=Camera A"]
+                if reason == "two_names"
+                else ["-disposition:v:0", "original"]
+            ),
+            str(source),
+        ]
+    )
+    output.write_bytes(b"previous output")
+    match = (
+        "title='Track title'.*handler_name='Camera A'" if reason == "two_names" else "original=1"
+    )
+    with (
+        pytest.raises(MediaPreservationError, match=match),
+        AtomicOutputTransaction(
+            str(source),
+            str(output),
+            preserve_chapters=True,
+            track_properties=probe_video(source).track_properties,
+        ),
+    ):
+        pytest.fail("Preflight accepted a lossy output")
+    assert output.read_bytes() == b"previous output"
+    assert not list(tmp_path.glob(".*.partial.*"))
+
+
+def test_timed_remux_keeps_all_vfr_pts_longer_audio_and_faststart(tmp_path: Path) -> None:
+    source, track, out = (tmp_path / name for name in ("source.mp4", "track.mp4", "out.mp4"))
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=128x72:r=24:d=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=44100:duration=4",
+            "-vf",
+            r"select=lt(n\,48)+not(mod(n\,2))",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
             "-c:a",
             "aac",
             str(source),
         ]
     )
-    _run(
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(source),
-            "-map",
-            "0:v:0",
-            "-c",
-            "copy",
-            "-bsf:v",
-            "h264_mp4toannexb",
-            "-f",
-            "h264",
-            str(elementary_stream),
-        ]
-    )
+    _run(["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:v:0", "-c", "copy", str(track)])
+    remux_track(track, source, out, start=Fraction(0), end=None, color_args=[])
 
-    command = build_ffmpeg_streaming_mux_command(
-        video_codec="h264",
-        fps="10/1",
-        source_input_path=str(source),
-        output_path=str(output),
-        preserve_chapters=True,
-        color_metadata_args=(
-            "-color_range",
-            "tv",
-            "-colorspace",
-            "bt709",
-            "-color_trc",
-            "bt709",
-            "-color_primaries",
-            "bt709",
-        ),
-        faststart=True,
-    )
-    muxer = StreamingFfmpegMuxer.start(command)
-    encoded = elementary_stream.read_bytes()
-    for offset in range(0, len(encoded), 4096):
-        muxer.write(encoded[offset : offset + 4096])
-    muxer.finish()
+    for stream, duration in (("v:0", Fraction(95, 24)), ("a:0", Fraction(4))):
 
-    probe = _probe(output)
-    stream_types = [stream["codec_type"] for stream in probe["streams"]]
-    assert stream_types.count("video") == 1
-    assert stream_types.count("audio") == 1
-    atoms = output.read_bytes()
+        def packets(path, stream=stream, duration=duration):
+            result = _run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    stream,
+                    "-show_packets",
+                    "-show_streams",
+                    "-show_data_hash",
+                    "sha256",
+                    "-show_entries",
+                    "stream=time_base,duration_ts:packet=pts,duration,data_hash",
+                    "-of",
+                    "json",
+                    str(path),
+                ]
+            )
+            data = json.loads(result.stdout)
+            info = data["streams"][0]
+            base = Fraction(info["time_base"])
+            assert base * int(info["duration_ts"]) == duration
+            return [
+                (base * int(p["pts"]), base * int(p["duration"]), p["data_hash"])
+                for p in data["packets"]
+            ]
+
+        original = packets(source)
+        assert packets(out) == original
+        if stream == "v:0":
+            assert len(original) == 72
+    atoms = out.read_bytes()
     assert atoms.index(b"moov") < atoms.index(b"mdat")
-    _run(["ffmpeg", "-v", "error", "-i", str(output), "-f", "null", "-"])
+    _run(["ffmpeg", "-v", "error", "-xerror", "-i", str(out), "-f", "null", "-"])
 
 
 def test_self_contained_demo_input_passes_its_media_contract(
@@ -463,8 +584,29 @@ def test_compatibility_input_is_decodable_and_bound_to_its_manifest(tmp_path: Pa
             str(source),
         ]
     )
+    rotated = tmp_path / "custom.mp4"
+    modern = has_display_rotation_option()
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            *(["-display_rotation", "90"] if modern else []),
+            "-i",
+            str(source),
+            "-c",
+            "copy",
+            "-bsf:v",
+            "h264_metadata=sample_aspect_ratio=4/3",
+            "-aspect",
+            "64:27",
+            *([] if modern else ["-metadata:s:v:0", "rotate=90"]),
+            str(rotated),
+        ]
+    )
+    assert probe_video(rotated).geometry == DisplayGeometry(90, Fraction(4, 3))
     request = InputPreparation(
-        source=source,
+        source=rotated,
         output=tmp_path / "input.mp4",
         manifest=tmp_path / "input.json",
         width=128,
@@ -478,3 +620,73 @@ def test_compatibility_input_is_decodable_and_bound_to_its_manifest(tmp_path: Pa
     assert manifest["observed"]["frames"] == 24
     assert manifest["observed"]["full_decode"] is True
     assert evidence["prepared_input"] == manifest["output"]
+    assert probe_video(request.output).geometry == probe_video(rotated).geometry
+
+
+@pytest.mark.parametrize("codec,encoder", [("h264", "libx264"), ("hevc", "libx265")])
+@pytest.mark.parametrize("ext", ["mp4", "mov", "mkv"])
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+def test_timed_remux_display_geometry(tmp_path, codec, encoder, ext, angle):
+    track, out = tmp_path / "track.mp4", tmp_path / f"out.{ext}"
+    geometry = DisplayGeometry(angle, Fraction(4, 3))
+    if angle and ext == "mkv" and not has_display_rotation_option():
+        with pytest.raises(MediaPreservationError, match="use MP4 or MOV"):
+            remux_track(
+                track,
+                track,
+                out,
+                start=Fraction(0),
+                end=None,
+                color_args=[],
+                geometry=geometry,
+                output_size=(128, 72),
+            )
+        return
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=128x72:r=24:d=0.15",
+            "-c:v",
+            encoder,
+            "-threads",
+            "1",
+            *(["-x265-params", "pools=none:frame-threads=1"] if codec == "hevc" else []),
+            str(track),
+        ]
+    )
+    color = SdrColorContract("tv", "bt709", "bt709", "bt709")
+    remux_track(
+        track,
+        track,
+        out,
+        start=Fraction(0),
+        end=None,
+        color_args=color.ffmpeg_args() + color.bitstream_args(codec, sar=geometry.sar),
+        geometry=geometry,
+        output_size=(128, 72),
+    )
+    assert probe_video(out).geometry == geometry
+
+    def pixel_hash(path):
+        return _run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-noautorotate",
+                "-i",
+                str(path),
+                "-map",
+                "0:v:0",
+                "-f",
+                "hash",
+                "-",
+            ]
+        ).stdout
+
+    assert pixel_hash(track) == pixel_hash(out)

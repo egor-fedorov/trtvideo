@@ -56,6 +56,14 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Added
 
+- Added native Linux x86_64 processing and demo installs with the `gpu` and
+  `demo` Python extras. The environment doctor works without Docker and checks
+  FFmpeg and ffprobe. Docker remains the benchmark and compatibility reference.
+- Stable GitHub releases now publish the GPU-tested Python wheel and its source
+  distribution to PyPI through Trusted Publishing.
+- Added `trtvideo demo` to the model-tools image: run the sample upscale from
+  a mounted directory without cloning the repository or preparing an engine.
+  `make demo` calls the same command from a checkout.
 - Added ty alongside mypy as a required Docker and CI type-checking gate for
   application and benchmark code. `make typecheck` runs both checkers;
   `make typecheck-mypy` and `make typecheck-ty` run them individually.
@@ -73,13 +81,29 @@ Before `1.0.0`, use pragmatic semantic versioning:
   than continuing with incomplete build settings.
 - Host benchmark entrypoints resolve pure-Python helpers from the checkout's
   `src/` directory without requiring a host installation of `trtvideo`.
+- Benchmark preparation verifies each cached FP16 model against its FP32
+  export, conversion settings and tool versions. Rerun asset preparation once
+  for older caches; an unchanged verified resolution is not reconverted.
+- Video processing preserves source frame timestamps and audio sync on VFR
+  inputs, including with `--max-frames`. Final remux requires temporary disk
+  space for one additional compressed video track beside the output.
+- Video processing and user-supplied compatibility inputs preserve quarter-turn
+  display rotation and non-square pixels without changing engine dimensions.
+  Unsupported display transforms are rejected before inference.
+- Replacement video tracks retain source language, names and descriptive
+  dispositions. Containers that would silently discard these properties
+  are rejected before inference.
 - CLI smoke checks print compact success lines instead of full help text;
   failed commands retain their captured output and stop the check.
-- Updated the shared production, model-tools, benchmark, and vs-mlrt base to
-  digest-pinned TensorRT `26.08-py3` (TensorRT `11.2.1.2`, CUDA toolkit `13.4.1`).
-  Rebuild engines and use the new versioned benchmark timing cache; quality
-  gates, campaigns, and diagnostics must be collected for the new runtime.
-  Missing base-image provenance is reported as `unknown`, not an assumed image.
+- GHCR release tags now point to production and model-tools images only after
+  both candidates pass GPU checks by digest. Rehearse the same checks locally
+  with `make test-release-gpu`.
+- Updated production and model-tools to digest-pinned TensorRT `26.11-py3`
+  (TensorRT 11.5, CUDA 13.5), CV-CUDA 0.19 with true FP16 I/O, and
+  PyNvVideoCodec 2.2.4. Model-tools uses CPU-only PyTorch 2.15. Rebuild
+  engines and timing caches for the new runtime. The controlled benchmark
+  keeps a separate `26.08-py3` pin (TensorRT `11.2.1.2`); its measurements
+  do not describe the upgraded production image.
 - Replaced VSGAN-tensorrt-docker with pinned TheAnimeScripter in the active
   comparative and tuned benchmark matrix. TAS has a separate engine/runtime
   and a quality-gated CPU/NVDEC x FFmpeg/neLux search; vs-mlrt retains its
@@ -100,6 +124,33 @@ Before `1.0.0`, use pragmatic semantic versioning:
   before publication. Candidate resource medians are recomputed from the same
   raw runs as FPS, with explicit baseline-relative VRAM accounting and hashed
   suite/run provenance.
+
+### Fixed
+
+- Engine builds honor the same visible GPU index as processing. Demo engines
+  and builder timing caches verify the GPU and runtime before reuse; demo no
+  longer rebuilds a cached engine in response to unrelated processing errors.
+- Reject explicitly unsupported SDR matrices and unsignallable color tags
+  before inference instead of processing with or reporting the wrong matrix.
+- Invalid engines and missing execution contexts raise catchable exceptions
+  instead of exiting an embedding Python process. The CLI still exits with
+  status 1 for these errors.
+- Prevented silent inference corruption when CV-CUDA padded rows beyond the
+  stride expected by TensorRT (for example, 854-pixel FP32 input). Linear
+  engine bindings now use packed rows and are checked before processing.
+- Failed `build-engine` rebuilds no longer overwrite a working engine, timing
+  cache or manifest. A requested cache must be successfully serialized.
+- Compatibility resume verifies external ONNX weights and the physical GPU
+  used for the run. Older journals require a new output directory.
+- Compatibility input preparation rejects overlapping paths and preserves the
+  previous video and manifest on failure.
+- Benchmarks reject unavailable throttle telemetry and insufficient real power
+  readings. A configurable per-process deadline prevents stalled runs from
+  blocking a campaign indefinitely.
+- Stage profiles report an unavailable allocator peak as JSON `null`, not zero.
+- Fixed manual compatibility reports accepting an unrelated engine with the
+  same tensor shapes. Reports now verify direct and prepared ONNX builds
+  against the claimed model or its specific checkpoint export.
 
 ## 0.7.0 - 2026-09-03
 

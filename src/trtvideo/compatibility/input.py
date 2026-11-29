@@ -7,10 +7,13 @@ import math
 import os
 import subprocess
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
+from trtvideo.artifacts import staged_outputs, validate_destinations
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     file_identity,
@@ -29,6 +32,7 @@ from trtvideo.demo.config import (
     VIDEO_URL,
 )
 from trtvideo.demo.media import build_live_action_input_command
+from trtvideo.video.geometry import DEFAULT_GEOMETRY, DisplayGeometry
 
 INPUT_SCHEMA_VERSION = 1
 FIXTURE_CONTRACT_VERSION = "jacqueville-live-action-sdr-v1"
@@ -73,6 +77,11 @@ def _run_json(command: list[str]) -> dict[str, Any]:
 
 def probe_video_size(path: Path) -> tuple[int, int]:
     """Return the video size after checking the supported custom-input color contract."""
+    width, height, _ = _probe_custom_input(path)
+    return width, height
+
+
+def _probe_custom_input(path: Path) -> tuple[int, int, DisplayGeometry]:
     if not path.is_file():
         raise CompatibilityInputError(f"Input video does not exist: {path}")
     payload = _run_json(
@@ -82,8 +91,7 @@ def probe_video_size(path: Path) -> tuple[int, int]:
             "error",
             "-select_streams",
             "v:0",
-            "-show_entries",
-            "stream=width,height,color_space,color_transfer,color_primaries",
+            "-show_streams",
             "-of",
             "json",
             str(path),
@@ -125,7 +133,10 @@ def probe_video_size(path: Path) -> tuple[int, int]:
             f"Custom input must declare SDR BT.709 color metadata ({details}); "
             "convert it to BT.709 first"
         )
-    return width, height
+    try:
+        return width, height, DisplayGeometry.from_stream(stream)
+    except ValueError as exc:
+        raise CompatibilityInputError(f"Unsupported custom input geometry: {exc}") from exc
 
 
 def _verify_pinned_source(path: Path) -> bool:
@@ -146,24 +157,27 @@ def download_pinned_source(path: Path) -> None:
             f"Pinned source cache is invalid: {path}; remove it before retrying"
         )
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f".{path.name}.part")
-    partial.unlink(missing_ok=True)
     request = urllib.request.Request(VIDEO_URL, headers={"User-Agent": "trtvideo/compatibility"})
     print(f"Downloading pinned live-action source ({VIDEO_SIZE_BYTES / 1e6:.1f} MB)...", flush=True)
     try:
-        with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as output:
-            while chunk := response.read(8 * 1024 * 1024):
-                output.write(chunk)
+        with TemporaryDirectory(dir=path.parent) as tmp:
+            partial = Path(tmp) / path.name
+            with (
+                urllib.request.urlopen(request, timeout=60) as response,
+                partial.open("wb") as output,
+            ):
+                while chunk := response.read(8 * 1024 * 1024):
+                    output.write(chunk)
+            if not _verify_pinned_source(partial):
+                raise CompatibilityInputError("Downloaded source failed size/SHA256 verification")
+            os.replace(partial, path)
     except OSError as exc:
-        partial.unlink(missing_ok=True)
         raise CompatibilityInputError(f"Pinned source download failed: {exc}") from exc
-    if not _verify_pinned_source(partial):
-        partial.unlink(missing_ok=True)
-        raise CompatibilityInputError("Downloaded source failed size/SHA256 verification")
-    os.replace(partial, path)
 
 
-def input_command(request: InputPreparation) -> list[str]:
+def input_command(
+    request: InputPreparation, geometry: DisplayGeometry = DEFAULT_GEOMETRY
+) -> list[str]:
     """Build the exact FFmpeg command represented by an input manifest."""
     source = request.source or request.source_cache
     if source is None:
@@ -177,10 +191,13 @@ def input_command(request: InputPreparation) -> list[str]:
         start_seconds=14 if request.uses_pinned_source else 0,
         include_attribution=request.uses_pinned_source,
         require_audio=request.uses_pinned_source,
+        sample_aspect_ratio=None if request.uses_pinned_source else geometry.sar,
     )
 
 
-def _validate_prepared_video(path: Path, request: InputPreparation) -> dict[str, Any]:
+def _validate_prepared_video(
+    path: Path, request: InputPreparation, geometry: DisplayGeometry
+) -> dict[str, Any]:
     probe = _run_json(
         [
             "ffprobe",
@@ -220,6 +237,11 @@ def _validate_prepared_video(path: Path, request: InputPreparation) -> dict[str,
         for field, wanted in expected.items()
         if video.get(field) != wanted
     ]
+    try:
+        if DisplayGeometry.from_stream(video) != geometry:
+            errors.append("source orientation or pixel aspect ratio was not preserved")
+    except ValueError as exc:
+        errors.append(str(exc))
     if request.uses_pinned_source and len(audios) != 1:
         errors.append(f"audio stream count: expected 1, got {len(audios)}")
     packet_payload = _run_json(
@@ -307,49 +329,58 @@ def prepare_input(request: InputPreparation) -> dict[str, Any]:
     """Create and validate one input, then atomically record its contract."""
     if request.width <= 0 or request.height <= 0 or request.frames <= 0:
         raise CompatibilityInputError("Width, height, and frame count must be positive")
-    source = request.source
+    source = request.source or request.source_cache
+    if source is None:
+        raise CompatibilityInputError("Pinned input preparation requires --source-cache")
+    outputs = (request.output, request.manifest)
+    try:
+        validate_destinations(outputs, [source])
+    except (OSError, ValueError) as exc:
+        raise CompatibilityInputError(str(exc)) from exc
+    geometry = DisplayGeometry()
     if request.uses_pinned_source:
-        if request.source_cache is None:
-            raise CompatibilityInputError("Pinned input preparation requires --source-cache")
-        download_pinned_source(request.source_cache)
-        source = request.source_cache
-    elif source is None or not source.is_file():
+        download_pinned_source(source)
+    elif not source.is_file():
         raise CompatibilityInputError(f"Input video does not exist: {source}")
     else:
-        probe_video_size(source)
+        width, height, original = _probe_custom_input(source)
+        sar = original.sar * Fraction(width * request.height, height * request.width)
+        if max(sar.numerator, sar.denominator) > 65535:
+            raise CompatibilityInputError("Requested size cannot preserve source aspect ratio")
+        geometry = DisplayGeometry(original.rotation, sar)
 
-    assert source is not None
-    try:
-        same_file = source.resolve() == request.output.resolve()
-    except OSError:
-        same_file = source == request.output
-    if same_file:
-        raise CompatibilityInputError("Source and prepared output must be different files")
-
-    request.output.parent.mkdir(parents=True, exist_ok=True)
-    request.manifest.parent.mkdir(parents=True, exist_ok=True)
-    request.output.unlink(missing_ok=True)
-    request.manifest.unlink(missing_ok=True)
-    command = input_command(request)
     print("Preparing compatibility input with FFmpeg...", flush=True)
     try:
-        subprocess.run(command, check=True)
-        observed = _validate_prepared_video(request.output, request)
-    except CompatibilityInputError:
-        request.output.unlink(missing_ok=True)
-        raise
-    except (OSError, subprocess.CalledProcessError):
-        request.output.unlink(missing_ok=True)
-        raise CompatibilityInputError("FFmpeg input preparation failed") from None
+        with staged_outputs(outputs) as staged:
+            work = replace(
+                request, output=staged[request.output], manifest=staged[request.manifest]
+            )
+            subprocess.run(input_command(work, geometry), check=True)
+            observed = _validate_prepared_video(work.output, request, geometry)
+            manifest = _input_manifest(request, source, work.output, observed, geometry)
+            work.manifest.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+        raise CompatibilityInputError(f"Input preparation failed: {exc}") from exc
+    return manifest
 
+
+def _input_manifest(
+    request: InputPreparation,
+    source: Path,
+    prepared: Path,
+    observed: dict[str, Any],
+    geometry: DisplayGeometry,
+) -> dict[str, Any]:
     manifest = {
         "document_type": "trtvideo-compatibility-input",
         "schema_version": INPUT_SCHEMA_VERSION,
         "fixture_contract": FIXTURE_CONTRACT_VERSION,
         "source_kind": "pinned-live-action" if request.uses_pinned_source else "user-supplied",
         "source": file_identity(source),
-        "output": file_identity(request.output),
-        "command": command,
+        "output": file_identity(prepared),
+        "command": input_command(request, geometry),
         "observed": observed,
     }
     if request.uses_pinned_source:
@@ -360,9 +391,6 @@ def prepare_input(request: InputPreparation) -> dict[str, Any]:
             "license": VIDEO_LICENSE,
             "license_url": VIDEO_LICENSE_URL,
         }
-    temporary = request.manifest.with_name(f".{request.manifest.name}.tmp")
-    temporary.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, request.manifest)
     return manifest
 
 

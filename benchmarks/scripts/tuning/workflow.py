@@ -257,16 +257,7 @@ def _validate_search_suite_contract(
         raise TuningWorkflowError(
             f"Search suite changed execution profile for {candidate.candidate_id}"
         )
-    expected = {
-        "frames": policy.measured_frames,
-        "warmup_frames": policy.warmup_frames,
-        "initial_runs": policy.initial_runs,
-        "extra_runs_on_spread": policy.extra_runs_on_spread,
-        "spread_threshold": policy.spread_threshold,
-        "max_relative_spread": policy.max_relative_spread,
-        "idle_seconds": policy.idle_seconds,
-        "bitrate_validation": policy.bitrate_validation,
-    }
+    expected = policy.suite_parameters()
     changed = [
         key for key, expected_value in expected.items() if parameters.get(key) != expected_value
     ]

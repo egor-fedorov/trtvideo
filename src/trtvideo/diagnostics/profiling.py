@@ -8,7 +8,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, TypedDict
 
-from trtvideo.runtime import RuntimeEngine
 from trtvideo.video.metadata import VideoMetadata
 
 if TYPE_CHECKING:
@@ -172,7 +171,8 @@ def write_profile_report(
     output_path: Path,
     *,
     collector: ProfileCollector,
-    runtime: RuntimeEngine,
+    gpu_name: str,
+    output_size: tuple[int, int],
     video_info: VideoMetadata,
     engine_path: Path,
     input_path: Path,
@@ -187,11 +187,11 @@ def write_profile_report(
     normalized_stage_ms = {stage_key_map.get(name, name): value for name, value in stage_ms.items()}
     report = {
         "engine": str(engine_path),
-        "gpu": runtime.gpu_name,
+        "gpu": gpu_name,
         "input": str(input_path),
         "output": str(media_output_path),
         "input_resolution": f"{video_info.width}x{video_info.height}",
-        "output_resolution": f"{runtime.output_w}x{runtime.output_h}",
+        "output_resolution": f"{output_size[0]}x{output_size[1]}",
         "processed_frames": len(frame_times),
         "frames": profile.get("frames", len(frame_times)),
         "warmup_frames": profile.get("warmup_frames", 0),
@@ -203,7 +203,7 @@ def write_profile_report(
         "max_frame_ms": profile.get("max_frame_ms", 0.0),
         "wall_total_sec": wall_total_sec,
         "stage_ms": normalized_stage_ms,
-        "gpu_peak_mem_mb": runtime.peak_memory_allocated_mb(),
+        "gpu_peak_mem_mb": None,  # CV-CUDA exposes no allocator peak.
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(

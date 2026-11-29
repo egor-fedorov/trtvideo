@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from ctypes import string_at
 from typing import Protocol, overload, runtime_checkable
+from uuid import UUID
 
 import cuda.bindings.runtime as cudart
+
+from trtvideo.runtime.build_device import BuildDevice
 
 
 @overload
@@ -39,8 +43,27 @@ def device_name(device_id: int) -> str:
         cudart.cudaGetDeviceProperties(device_id),
         "cudaGetDeviceProperties",
     )
-    name = properties.name
-    return name.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+    return _device_name(properties.name)
+
+
+def _device_name(name: bytes | str) -> str:
+    if isinstance(name, bytes):
+        return name.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+    return str(name)
+
+
+def build_device_identity(device_id: int, trt_version: str) -> BuildDevice:
+    (props,) = _checked(cudart.cudaGetDeviceProperties(device_id), "cudaGetDeviceProperties")
+    (runtime_version,) = _checked(cudart.cudaRuntimeGetVersion(), "cudaRuntimeGetVersion")
+    # A UUID is 16 binary bytes, not a NUL-terminated CUDA string.
+    uuid = props.uuid
+    return BuildDevice(
+        f"GPU-{UUID(bytes=string_at(uuid.getPtr(), 16))}",
+        _device_name(props.name),
+        f"{props.major}.{props.minor}",
+        int(runtime_version),
+        trt_version,
+    )
 
 
 @runtime_checkable

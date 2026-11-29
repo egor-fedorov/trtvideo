@@ -22,6 +22,7 @@ by Poro26, CC BY-SA 4.0. The comparison is silent.*
 
 - [Measured Throughput And Resource Use](#measured-throughput-and-resource-use)
 - [Quick Start](#quick-start)
+- [Native Linux With uv](#native-linux-with-uv)
 - [Architecture](#architecture)
 - [Scope And Alternatives](#scope-and-alternatives)
 - [Documentation](#documentation)
@@ -96,16 +97,31 @@ and retried; all 36 retained campaign runs passed. See the
 
 ## Quick Start
 
-On a Linux host with an NVIDIA driver, Docker, and working
-`docker run --gpus all` passthrough, pull the published production image:
+Docker is the reference environment. For the same GPU pipeline without Docker,
+see [Native Linux With uv](#native-linux-with-uv).
+
+On Linux with an NVIDIA driver and working Docker GPU passthrough, you can try
+the demo in any writable directory. No checkout, weights, or engine needed:
+
+```bash
+docker run --rm --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD:/work" --workdir /work \
+  ghcr.io/egor-fedorov/trtvideo-model-tools:v0.7.0 \
+  python3 -m trtvideo.cli.demo --root .demo
+```
+
+For a local build from `main`, replace the last two lines with
+`trtvideo:model-tools trtvideo demo`.
+The first run downloads the source clip and RealESRGAN weights, builds an
+engine for your GPU, and upscales five seconds of video. Open
+`.demo/output/demo_1440p.mp4` on the host. Rerun from the same directory to
+reuse the downloads and engine. See [Demo Details](#demo-details) for the
+validation report and cache options.
+
+**Already have an engine?** Use the smaller production image for your own video:
 
 ```bash
 docker pull ghcr.io/egor-fedorov/trtvideo:latest
-```
-
-Process a video with a prepared static TensorRT engine:
-
-```bash
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" \
   -v "$PWD:/work" \
@@ -118,20 +134,49 @@ docker run --rm --gpus all \
 
 Use a version tag instead of `latest` for reproducible deployments. TensorRT
 engines are GPU- and runtime-specific, so they are not bundled in the image.
+See the [Docker workflow](#docker-workflow) to prepare your own model.
 
-If you do not have a prepared model and engine, run the self-contained demo:
+## Native Linux With uv
+
+The native path targets **Linux x86_64, Python 3.12 and an NVIDIA GPU**.
+Install the NVIDIA driver with NVDEC/NVENC support (`nvidia-smi`,
+`libnvcuvid.so.1`, `libnvidia-encode.so.1`), FFmpeg including `ffprobe`
+and `libx264`, and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+No system TensorRT, CUDA toolkit, Docker daemon or global Python packages are
+required. The TensorRT library download alone is about 3.84 GB; allow additional
+disk space for the unpacked environment and uv cache. Allow access to
+PyPI and NVIDIA's wheel server; the demo also uses the CPU PyTorch index and
+downloads the pinned assets.
+
+**From a checkout today**, use the repository lock:
 
 ```bash
-git clone https://github.com/egor-fedorov/trtvideo.git
-cd trtvideo
-make demo
+uv run --locked --no-dev --extra gpu trtvideo doctor
+uv run --locked --no-dev --extra demo trtvideo demo --root .demo-native
 ```
 
-The demo builds the model-tools image and a GPU-specific TensorRT engine,
-processes a five-second CC BY-SA live-action excerpt, validates the complete
-result, and writes `.demo/output/demo_1440p.mp4`. See the
-[Docker workflow](#docker-workflow) to prepare a model and process your own
-video.
+**Once the first Python release is on PyPI**, the install requires no checkout:
+
+```bash
+uv tool install --python 3.12 'trtvideo[gpu]'
+trtvideo doctor
+build-engine model.onnx --output model.engine
+trtvideo --engine model.engine --input input.mp4 --output output.mp4
+```
+
+To try the same five-second demo without installing a persistent command:
+
+```bash
+uvx --python 3.12 --torch-backend cpu --from 'trtvideo[demo]' trtvideo demo
+```
+
+The `gpu` extra does not install PyTorch. `demo` adds CPU model export; video
+processing still runs on the GPU. Look for `.demo/output/demo_1440p.mp4` and
+`.demo/demo-result.json`. Use different engine, timing-cache and demo paths
+for native and Docker installs: the native TensorRT wheel is 11.5.0.63, not
+the NGC build. Rebuild engines from the static ONNX when switching runtimes.
+Published benchmarks and compatibility reports still require their Docker
+environments. Windows, WSL and ARM are not validated native targets.
 
 ## Architecture
 
@@ -270,7 +315,7 @@ and [benchmark methodology](benchmarks/methodology.md#purpose).
   pipeline architecture.
 - [Model Contract](docs/MODEL_CONTRACT.md) - supported tensor contract, model
   preparation paths, conformance checks, and compatibility reporting.
-- [Testing](docs/TESTING.md) - test layers and the Docker-only quality gate.
+- [Testing](docs/TESTING.md) - Docker checks, native GPU tests and release acceptance.
 - [Contributing](CONTRIBUTING.md) - development workflow and pull-request
   expectations.
 - [Security](SECURITY.md) - supported revisions and private vulnerability
@@ -289,7 +334,7 @@ and [benchmark methodology](benchmarks/methodology.md#purpose).
 
 ## Host Requirements
 
-GPU runs require a host with the following components already configured:
+Docker GPU runs require a host with the following components already configured:
 
 - an NVIDIA driver;
 - Docker;
@@ -308,11 +353,12 @@ static-ONNX compatibility, input preparation/reporting, and `build-engine`, but
 not PyTorch or model conversion tools. Use
 `make build IMAGE=example/name:tag` to select another name.
 
-Source builds use the digest-pinned NVIDIA TensorRT `26.08-py3` base
-(TensorRT `11.2.1.2`, CUDA toolkit `13.4.1`, Python 3.12). Rebuild engines when moving
-from the earlier TensorRT 11.0 image, and run `trtvideo doctor` plus a short
-processing smoke test on the target GPU before starting a batch. Released
-image tags retain the runtime versions recorded for their release.
+Production and model-tools source builds use the digest-pinned NVIDIA TensorRT
+`26.11-py3` base (TensorRT 11.5, CUDA 13.5, Python 3.12). Rebuild your engines
+from ONNX, use a fresh timing cache, and run `trtvideo doctor` and a short
+processing smoke test after upgrading. Released tags retain their original
+runtime. The [controlled benchmark profile](benchmarks/methodology.md) pins
+its own TensorRT version; its published FPS are not measurements of 26.11.
 
 Model export, dynamic ONNX preparation, checkpoint compatibility checks, and
 the self-contained demo use a separate image:
@@ -344,8 +390,9 @@ docker run --rm --gpus all \
 ```
 
 The command actively initializes CUDA, TensorRT, and a minimal CV-CUDA device
-allocation. It also checks Docker execution, the NVIDIA driver, the selected
-GPU, NVDEC/NVENC driver entry points, PyNvVideoCodec, available VRAM, and free
+allocation. It also reports native or container execution, checks FFmpeg and
+ffprobe, the NVIDIA driver, the selected GPU, NVDEC/NVENC driver entry points,
+PyNvVideoCodec, available VRAM, and free
 space plus write access on the selected filesystem. Use `--gpu-id` and
 `--disk-path` when the defaults do not describe the intended run.
 
@@ -369,7 +416,8 @@ formatting. CI runs the read-only formatting check as part of `make lint`.
 
 ## Demo Details
 
-The target builds the local model-tools image, downloads the pinned
+`trtvideo demo` runs in the model-tools image or with the native demo extra.
+It downloads the pinned
 `RealESRGAN_x2plus` v0.2.1 weights and the 20.1 MB Wikimedia original
 [`Jacqueville beach in may 2026 (0)`](https://commons.wikimedia.org/wiki/File:Jacqueville_beach_in_may_2026_(0).webm)
 by Poro26 under CC BY-SA 4.0. It verifies both assets by size and SHA256, then
@@ -387,14 +435,17 @@ video and machine-readable validation report are:
 .demo/demo-result.json
 ```
 
-Use another GPU index or rebuild generated assets explicitly:
-
-```bash
-make demo DEMO_GPU_ID=1
-make demo DEMO_FORCE=1
-```
-
-Remove the complete cache with `make demo-clean`. The validation report records
+Use `trtvideo demo --root DIR` to keep the cache and output elsewhere,
+`--gpu-id N` to select a visible GPU, or `--force` to rebuild generated
+assets. Keep the root on a mounted host directory so it survives `--rm`;
+use a separate root for each GPU if switching between cards.
+Demo reuses an engine only when the model, engine bytes, GPU UUID, CUDA
+runtime and TensorRT version match. Moving the same card to another visible
+index does not invalidate it. A processing error is reported as-is; it never
+triggers an automatic rebuild. Use `--force` to request one explicitly.
+From a checkout, `make demo` builds the local model-tools image and runs the
+same command; `DEMO_GPU_ID=1` and `DEMO_FORCE=1` are its Make equivalents.
+`make demo-clean` removes the checkout's demo cache. The validation report records
 the model and video URLs, immutable hashes, attribution, licenses, selected
 source interval, processed assets, and relative input/output chroma retention.
 The prepared input cache is bound to the source hash and complete FFmpeg command,
@@ -596,13 +647,21 @@ docker run --rm \
 
 `--precision fp16` performs a lightweight ONNX graph rewrite through
 `onnxconverter-common`: internal floating-point tensors are converted to FP16,
-while input/output tensors remain FP32 to preserve the current video runtime
-contract. This step does not require a GPU.
+while input/output tensors remain FP32. This is the preparation default,
+not a runtime restriction: static linear RGB engines can also use FP16 or
+mixed FP16/FP32 bindings. This step does not require a GPU.
 
 ### 3. Build A TensorRT Engine
 
 Compilation time depends on the model and GPU. An engine is tied to the
 TensorRT version and GPU class.
+
+`build-engine --gpu-id N` and `trtvideo --gpu-id N` both use the visible CUDA
+index (default 0). For example, with `CUDA_VISIBLE_DEVICES=2,0`, index 1
+selects the second visible card (physical index 0). The optional timing cache
+is reusable across models on the same device and stack. Keep its `.json`
+receipt alongside it: a legacy cache without a receipt is regenerated once,
+and replaced only after a successful build.
 
 ```bash
 docker run --rm --gpus all \
@@ -686,10 +745,28 @@ FFmpeg preflight verifies that all copied streams are supported by the selected
 output container. For example, an MP4 output is rejected when an SRT subtitle or
 attachment cannot be represented; choose an `.mkv` output in that case.
 
+The replacement video track retains its language, track name and supported
+disposition flags (for example, `original`). MKV can keep both a title and a
+distinct handler name. MP4/MOV use the handler name for a single track name;
+if two distinct names or a flag would be lost, the preflight stops before
+inference. Use MKV in that case.
+
 Output is written to a same-directory temporary file and replaces the requested
 path atomically only after decode, encode, and mux complete successfully. A
 failed run returns a non-zero status, removes the partial temporary file, and
-leaves an existing output untouched.
+leaves an existing output untouched. Allow room next to the output for one
+additional compressed video track while the final container is being written.
+
+Constant- and variable-frame-rate (VFR) video use the source presentation
+timestamps. Uneven frame intervals and the original audio/video offset are
+preserved; there is no FPS conversion. Missing or non-increasing timestamps
+are an error, not a reason to guess a constant rate.
+
+Models see the coded width and height, even for portrait videos stored as a
+rotated landscape raster. MP4, MOV and MKV outputs preserve 90/180/270-degree
+display rotation and non-square pixels without rotating the model input.
+Mirrored or arbitrary display transforms are rejected before GPU processing.
+With an older FFmpeg without `-display_rotation`, use MP4 or MOV for rotated clips.
 
 Human status, interval progress, and the final summary are written to `stderr`.
 Progress uses the observed wall time for the latest frame-loop window rather
@@ -716,7 +793,7 @@ docker run --rm --gpus all \
 ```
 
 The result is written only after the video has been committed successfully. It
-records the engine, GPU, input/output shape and frame rate, request parameters,
+records the engine, GPU, input/output shape and nominal frame rate, request parameters,
 processed frame count, and distinct timing scopes. `frame_loop` covers decoded
 frame iteration; `active_pipeline` also covers encoder drain and mux
 finalization; `pipeline_wall` additionally covers in-process validation,
@@ -746,8 +823,9 @@ Completion documents and progress events carry independent `document_type` and
 `schema_version` fields. Report destinations must be distinct; in particular,
 `--result-json -` and `--progress-jsonl -` cannot both own `stdout`.
 
-With `--max-frames`, copied streams are shortened to the processed video
-duration. Chapters are omitted because their original timestamps may point
+With `--max-frames`, copied streams are cut at the end of the last selected
+video frame (audio packet granularity), not at a duration estimated from FPS.
+Chapters are omitted because their original timestamps may point
 beyond the shortened output.
 
 Select a specific CUDA device:
@@ -866,10 +944,11 @@ prepare-compatibility-input
 build-engine
 ```
 
-The published model-tools image additionally enables checkpoint and dynamic
-ONNX compatibility checks and provides:
+The model-tools image built from this source additionally enables checkpoint
+and dynamic ONNX compatibility checks and provides:
 
 ```bash
+trtvideo demo
 export-onnx
 prepare-onnx
 ```
@@ -889,6 +968,7 @@ docker run --rm trtvideo:latest trtvideo compatibility-check --help
 docker run --rm trtvideo:latest trtvideo compatibility-report --help
 docker run --rm trtvideo:latest prepare-compatibility-input --help
 docker run --rm trtvideo:benchmark benchmark-trtvideo --help
+docker run --rm trtvideo:model-tools trtvideo demo --help
 docker run --rm trtvideo:model-tools export-onnx --help
 docker run --rm trtvideo:model-tools prepare-onnx --help
 docker run --rm trtvideo:latest build-engine --help
@@ -917,6 +997,12 @@ The current media contract targets SDR 8-bit video. The pipeline fails fast for
 inputs other than `yuv420p`/`nv12` and for HDR transfer functions. NV12/RGB
 conversion uses an explicit CV-CUDA color specification, and the output receives
 explicit color tags instead of `unknown`.
+
+Supported matrix tags are `bt709`, `bt470bg` and `smpte170m` (BT.601), and
+`bt2020nc` (non-constant luminance). Only missing or unspecified metadata
+uses the SD/HD defaults. Explicitly unsupported matrices such as `bt2020c`
+or `smpte240m` are rejected before engine initialization; convert the source
+to a supported SDR space rather than just changing its tags.
 
 ## Quality Checks
 

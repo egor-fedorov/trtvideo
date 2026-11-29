@@ -7,9 +7,10 @@ dependencies, model assets, or benchmark media change.
 
 ## Distribution Boundary
 
-| Material | Distributed by this repository or GHCR workflow? | Governing terms |
+| Material | Distributed by this project? | Governing terms |
 |---|---|---|
 | `trtvideo` source and documentation | Yes | Apache-2.0 |
+| Python wheel and sdist | Yes, for stable releases | Apache-2.0; project source, license and packaging metadata only |
 | Production container | Yes, for versioned releases | Mixed; see `THIRD_PARTY_NOTICES.md` and the release SBOM |
 | `model-tools` container | Yes, for versioned releases | Mixed; see `THIRD_PARTY_NOTICES.md` and its release SBOM |
 | Benchmark containers | No | Local/internal targets only |
@@ -23,6 +24,17 @@ PyNvVideoCodec, ONNX, and FFmpeg. The separately published `model-tools` image
 also contains CPU-only PyTorch, torchvision, Spandrel, ONNX Script, ONNX
 Runtime, and ONNX conversion tools. Benchmark-only diagnostics remain confined
 to non-published targets.
+
+The native Python distributions do not bundle CUDA, TensorRT, FFmpeg, PyTorch,
+models or media. Selecting an extra instructs the installer to fetch upstream
+dependencies separately; each dependency retains its own license.
+
+The November 2026 source update uses the same NVIDIA TensorRT container
+family (26.11, Ubuntu 24.04), the CUDA 13 build of CV-CUDA, and CPU wheels
+for model export. The updated direct package declarations are recorded in
+[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md). Review the new base
+notices and both image SBOMs for the next release; prior attestations describe
+only the images to which they are attached.
 
 ## NVIDIA Components And Benchmark Publication
 
@@ -82,7 +94,9 @@ immutable digests are recorded with the GitHub release. Publication requires
 `ghcr-release` environment. Both GHCR packages must be public so the release
 job's unauthenticated pull check passes. The release evidence must identify the
 exact FFmpeg/x264 package versions and corresponding Ubuntu source packages.
-`make check` and the GPU acceptance in `docs/TESTING.md` apply before a release.
+`make check` remains required. Both signed candidate digests must pass
+[release acceptance](TESTING.md#release-acceptance) before the workflow applies
+user-facing image tags.
 
 No automated check can establish that a use or redistribution is legally
 permitted. Automation records composition and provenance so that a legal

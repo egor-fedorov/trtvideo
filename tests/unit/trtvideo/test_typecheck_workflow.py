@@ -24,7 +24,7 @@ def test_runtime_typecheck_checks_dependencies_and_runs_both_checkers() -> None:
     command = _recipe("typecheck-runtime")
 
     assert "from importlib.metadata import version" in command
-    for package in ("tensorrt", "cuda-bindings", "cvcuda-cu12", "pynvvideocodec", "torch"):
+    for package in ("tensorrt", "cuda-bindings", "cvcuda-cu13", "pynvvideocodec", "torch"):
         assert package in command
     assert '$(MAKE) -k typecheck DEV_IMAGE="$(TYPECHECK_RUNTIME_IMAGE)"' in command
     assert "--gpus" not in command

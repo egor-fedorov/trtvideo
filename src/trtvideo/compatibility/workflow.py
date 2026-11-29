@@ -33,8 +33,11 @@ from trtvideo.compatibility.input import (
     probe_video_size,
 )
 from trtvideo.diagnostics.doctor import DoctorReport, run_doctor
+from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
+from trtvideo.models.onnx_preparation import preparation_path
+from trtvideo.runtime.build_device import inspect_build_device
 
-WORKFLOW_SCHEMA_VERSION = 1
+WORKFLOW_SCHEMA_VERSION = 3
 HEARTBEAT_INTERVAL_SEC = 30.0
 MODEL_TOOLS_IMAGE = "ghcr.io/egor-fedorov/trtvideo-model-tools"
 SourceFormat = Literal["checkpoint", "onnx"]
@@ -443,14 +446,14 @@ def build_plan(
                 key="prepare",
                 command_name="prepare-onnx",
                 command=_append_verbose(prepare_command, options.verbose),
-                outputs=(paths.prepared_onnx,),
+                outputs=(paths.prepared_onnx, preparation_path(paths.prepared_onnx)),
             )
         )
 
     build_command = [
-        "env",
-        f"CUDA_VISIBLE_DEVICES={options.gpu_id}",
         "build-engine",
+        "--gpu-id",
+        str(options.gpu_id),
         str(build_source),
         "--output",
         str(paths.engine),
@@ -568,19 +571,16 @@ def _doctor_fingerprint(report: DoctorReport) -> dict[str, str]:
         for check in report.checks
         if check.component in wanted and check.passed
     }
-    vram = next(
-        (check.detail for check in report.checks if check.component == "VRAM" and check.passed),
-        None,
-    )
-    if vram is not None:
-        _free, separator, total = vram.partition(" free of ")
-        fingerprint["VRAM"] = total if separator else vram
     return fingerprint
 
 
 def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str, Any]:
     """Bind resume evidence to source, options, image, and stable GPU facts."""
     options = plan.options
+    try:
+        device = inspect_build_device(options.gpu_id)
+    except (RuntimeError, ImportError) as exc:
+        raise CompatibilityWorkflowError(f"Cannot identify selected GPU for resume: {exc}") from exc
     input_context: dict[str, Any]
     if options.input_video is None:
         input_context = {
@@ -590,7 +590,18 @@ def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str,
             "source_size_bytes": VIDEO_SIZE_BYTES,
         }
     else:
-        input_context = {"kind": "user-supplied", "identity": file_identity(options.input_video)}
+        input_context = {
+            "kind": "user-supplied",
+            "geometry_contract": 1,
+            "identity": file_identity(options.input_video),
+        }
+    if options.source_format == "onnx":
+        try:
+            source = inspect_onnx_bundle(options.source_artifact).record()
+        except OnnxBundleError as exc:
+            raise CompatibilityWorkflowError(f"Cannot verify source model: {exc}") from exc
+    else:
+        source = file_identity(options.source_artifact)
     return {
         "workflow_schema_version": WORKFLOW_SCHEMA_VERSION,
         "package_version": _package_version(),
@@ -601,7 +612,7 @@ def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str,
             "dirty": os.environ.get("TRTVIDEO_BUILD_DIRTY", "unknown"),
         },
         "source_format": options.source_format,
-        "source": file_identity(options.source_artifact),
+        "source": source,
         "model": {
             "name": options.model_name,
             "source": options.model_source,
@@ -616,9 +627,26 @@ def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str,
             "gpu_id": options.gpu_id,
             "verbose": options.verbose,
         },
-        "gpu": _doctor_fingerprint(doctor),
+        "gpu": device.metadata(),
+        "runtime_checks": _doctor_fingerprint(doctor),
         "commands": [list(step.command) for step in plan.steps],
     }
+
+
+def _step_artifacts(step: WorkflowStep, root: Path) -> list[dict[str, Any]]:
+    artifacts: list[dict[str, Any]] = []
+    for output in step.outputs:
+        if not output.is_file() or not output.resolve().is_relative_to(root.resolve()):
+            raise CompatibilityWorkflowError(
+                f"{step.command_name} is missing an expected workspace artifact: {output}"
+            )
+        artifact: dict[str, Any] = {"path": output.relative_to(root).as_posix()}
+        if output.suffix == ".onnx":
+            artifact["onnx_bundle"] = inspect_onnx_bundle(output).record()
+        else:
+            artifact.update(size_bytes=output.stat().st_size, sha256=sha256_file(output))
+        artifacts.append(artifact)
+    return artifacts
 
 
 class WorkflowState:
@@ -654,10 +682,13 @@ class WorkflowState:
         except (OSError, json.JSONDecodeError) as exc:
             raise CompatibilityWorkflowError(f"Resume state is invalid: {path}") from exc
         if payload.get("schema_version") != WORKFLOW_SCHEMA_VERSION:
-            raise CompatibilityWorkflowError("Resume state schema is unsupported")
+            raise CompatibilityWorkflowError(
+                "Resume state schema is unsupported; start with a new --output-dir"
+            )
         if payload.get("context") != context:
             raise CompatibilityWorkflowError(
-                "Resume state does not match the current source, image, GPU, or options"
+                "Resume state does not match the current source (including external weights), "
+                "image, GPU, or options; start with a new --output-dir"
             )
         completed = payload.get("completed_steps")
         if not isinstance(completed, list) or any(not isinstance(item, dict) for item in completed):
@@ -679,19 +710,10 @@ class WorkflowState:
         os.replace(temporary, self.path)
 
     def complete(self, step: WorkflowStep, root: Path) -> None:
-        artifacts = []
-        for output in step.outputs:
-            if not output.is_file():
-                raise CompatibilityWorkflowError(
-                    f"{step.command_name} did not produce expected artifact: {output}"
-                )
-            artifacts.append(
-                {
-                    "path": output.relative_to(root).as_posix(),
-                    "sha256": sha256_file(output),
-                    "size_bytes": output.stat().st_size,
-                }
-            )
+        try:
+            artifacts = _step_artifacts(step, root)
+        except (OnnxBundleError, OSError) as exc:
+            raise CompatibilityWorkflowError(f"Cannot verify {step.command_name}: {exc}") from exc
         self.completed.append(
             {
                 "key": step.key,
@@ -711,23 +733,13 @@ class WorkflowState:
             )
         invalid_index: int | None = None
         for index, record in enumerate(self.completed):
-            artifacts = record.get("artifacts")
-            if not isinstance(artifacts, list):
+            try:
+                current = _step_artifacts(steps[index], root)
+            except (CompatibilityWorkflowError, OnnxBundleError, OSError):
                 invalid_index = index
                 break
-            for artifact in artifacts:
-                if not isinstance(artifact, dict) or not isinstance(artifact.get("path"), str):
-                    invalid_index = index
-                    break
-                path = root / artifact["path"]
-                if (
-                    not path.is_file()
-                    or path.stat().st_size != artifact.get("size_bytes")
-                    or sha256_file(path) != artifact.get("sha256")
-                ):
-                    invalid_index = index
-                    break
-            if invalid_index is not None:
+            if record.get("artifacts") != current:
+                invalid_index = index
                 break
         if invalid_index is None:
             return

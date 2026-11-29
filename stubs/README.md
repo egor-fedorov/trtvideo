@@ -14,10 +14,10 @@ The baseline declarations were checked against the packages in
 
 | Package | Version | Signature source |
 |---|---|---|
-| TensorRT | 11.2.1.2 | Installed Python API docstrings and [runtime API](https://docs.nvidia.com/deeplearning/tensorrt/latest/_static/python-api/infer/Core/Runtime.html) |
-| cuda-bindings | 13.2.0 | Installed `cuda.bindings.runtime` signatures/docstrings and [runtime bindings](https://nvidia.github.io/cuda-python/cuda-bindings/latest/module/runtime.html) |
-| cvcuda-cu12 | 0.16.0 | Installed pybind signatures and [tensor API](https://cvcuda.github.io/CV-CUDA/_python_api/nvcv/tensor.html) |
-| PyNvVideoCodec | 2.1.0 | Installed `ThreadedDecoder.py`, `CreateEncoder`, and encoder pybind signatures |
+| TensorRT | 11.5.0.61 | Installed Python API docstrings and [runtime API](https://docs.nvidia.com/deeplearning/tensorrt/latest/_static/python-api/infer/Core/Runtime.html) |
+| cuda-bindings | 13.5.0 | Installed `cuda.bindings.runtime` signatures/docstrings and [runtime bindings](https://nvidia.github.io/cuda-python/cuda-bindings/latest/module/runtime.html) |
+| cvcuda-cu13 | 0.19.0 | Installed pybind signatures and [tensor API](https://cvcuda.github.io/CV-CUDA/_python_api/nvcv/tensor.html) |
+| PyNvVideoCodec | 2.2.4 | Installed `ThreadedDecoder.py`, `CreateEncoder`, and encoder pybind signatures |
 
 CV-CUDA and codec extensions cannot be imported without NVIDIA driver libraries.
 Their embedded pybind signatures can also be inspected in the installed `.so`

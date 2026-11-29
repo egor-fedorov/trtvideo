@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -58,6 +59,7 @@ from trtvideo.models.export_conformance import (
     export_tool_versions,
     validate_conformance_report,
 )
+from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
 
 
 def _sha256_file(path: Path) -> str:
@@ -103,9 +105,7 @@ def _download_pinned_asset(
         print(f"Using verified {label}: {path}")
         return
     if path.exists() and not force:
-        raise DemoError(
-            f"cached {label} is invalid: {path}. Rerun with DEMO_FORCE=1 to replace it."
-        )
+        raise DemoError(f"cached {label} is invalid: {path}. Rerun with --force to replace it.")
 
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(f"{path.suffix}.part")
@@ -216,21 +216,22 @@ def _valid_export_conformance(paths: DemoPaths) -> bool:
     return True
 
 
-def _valid_engine_cache(paths: DemoPaths) -> bool:
+def _valid_engine_cache(paths: DemoPaths, device: BuildDevice) -> bool:
     if not paths.engine.is_file() or not paths.engine_manifest.is_file():
         return False
     try:
-        import tensorrt as trt
-
         manifest = json.loads(paths.engine_manifest.read_text(encoding="utf-8"))
-    except (ImportError, OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return False
     return (
-        manifest.get("engine_sha256") == _sha256_file(paths.engine)
+        isinstance(manifest, dict)
+        and device.matches(manifest)
+        and manifest.get("engine_sha256") == _sha256_file(paths.engine)
         and manifest.get("model_sha256") == _sha256_file(paths.fp16_onnx)
-        and manifest.get("tensorrt_version") == trt.__version__
-        and manifest.get("input", {}).get("shape") == [1, 3, DEMO_INPUT_HEIGHT, DEMO_INPUT_WIDTH]
-        and manifest.get("output", {}).get("shape") == [1, 3, DEMO_OUTPUT_HEIGHT, DEMO_OUTPUT_WIDTH]
+        and isinstance(manifest.get("input"), dict)
+        and manifest["input"].get("shape") == [1, 3, DEMO_INPUT_HEIGHT, DEMO_INPUT_WIDTH]
+        and isinstance(manifest.get("output"), dict)
+        and manifest["output"].get("shape") == [1, 3, DEMO_OUTPUT_HEIGHT, DEMO_OUTPUT_WIDTH]
     )
 
 
@@ -313,7 +314,9 @@ def _prepare_model(paths: DemoPaths, *, force: bool) -> None:
         paths.fp32_onnx,
         lambda: _valid_onnx(paths.fp32_onnx, fp16=False) and _valid_export_conformance(paths),
         [
-            "export-onnx",
+            sys.executable,
+            "-m",
+            "trtvideo.cli.export_onnx",
             "--model_path",
             str(paths.weights),
             "--output_dir",
@@ -329,7 +332,9 @@ def _prepare_model(paths: DemoPaths, *, force: bool) -> None:
         paths.fp16_onnx,
         lambda: _valid_onnx(paths.fp16_onnx, fp16=True),
         [
-            "prepare-onnx",
+            sys.executable,
+            "-m",
+            "trtvideo.cli.prepare_onnx",
             str(paths.fp32_onnx),
             "--output_dir",
             str(paths.onnx_dir),
@@ -340,37 +345,42 @@ def _prepare_model(paths: DemoPaths, *, force: bool) -> None:
     )
 
 
-def _build_engine(paths: DemoPaths, *, force: bool) -> bool:
-    reused = not force and _valid_engine_cache(paths)
-    if reused:
+def _build_engine(paths: DemoPaths, *, gpu_id: int, force: bool) -> None:
+    try:
+        device = inspect_build_device(gpu_id)
+    except RuntimeError as exc:
+        raise DemoError(str(exc)) from exc
+    if not force and _valid_engine_cache(paths, device):
         print(f"Using validated engine cache: {paths.engine}")
-        return True
+        return
 
     paths.engine.parent.mkdir(parents=True, exist_ok=True)
     paths.timing_cache.parent.mkdir(parents=True, exist_ok=True)
-    paths.engine.unlink(missing_ok=True)
-    paths.engine_manifest.unlink(missing_ok=True)
-    if force:
-        paths.timing_cache.unlink(missing_ok=True)
     _run(
         [
-            "build-engine",
+            sys.executable,
+            "-m",
+            "trtvideo.cli.build_engine",
+            "--gpu-id",
+            str(gpu_id),
             str(paths.fp16_onnx),
             "--output",
             str(paths.engine),
             "--timing-cache",
             str(paths.timing_cache),
+            *(["--fresh-timing-cache"] if force else []),
         ]
     )
-    if not _valid_engine_cache(paths):
+    if not _valid_engine_cache(paths, device):
         raise DemoError("TensorRT engine or sidecar failed cache validation")
-    return False
 
 
 def process_command(paths: DemoPaths, gpu_id: int) -> list[str]:
     """Build the canonical demo inference command."""
     return [
-        "trtvideo",
+        sys.executable,
+        "-m",
+        "trtvideo.cli.process",
         "--gpu-id",
         str(gpu_id),
         "--engine",
@@ -386,17 +396,9 @@ def process_command(paths: DemoPaths, gpu_id: int) -> list[str]:
     ]
 
 
-def _run_process(paths: DemoPaths, *, gpu_id: int, engine_reused: bool) -> None:
+def _run_process(paths: DemoPaths, *, gpu_id: int) -> None:
     paths.output_video.parent.mkdir(parents=True, exist_ok=True)
-    command = process_command(paths, gpu_id)
-    try:
-        _run(command)
-    except DemoError:
-        if not engine_reused:
-            raise
-        print("Cached engine failed at runtime; rebuilding it for the current GPU...")
-        _build_engine(paths, force=True)
-        _run(command)
+    _run(process_command(paths, gpu_id))
 
 
 def _write_report(
@@ -470,8 +472,8 @@ def run_demo(root: Path, *, gpu_id: int, force: bool) -> DemoPaths:
     download_video(paths.source_video, force=force)
     input_observed = _prepare_input(paths, force=force)
     _prepare_model(paths, force=force)
-    engine_reused = _build_engine(paths, force=force)
-    _run_process(paths, gpu_id=gpu_id, engine_reused=engine_reused)
+    _build_engine(paths, gpu_id=gpu_id, force=force)
+    _run_process(paths, gpu_id=gpu_id)
     output_observed = validate_demo_video(
         paths.output_video,
         DemoVideoContract(DEMO_OUTPUT_WIDTH, DEMO_OUTPUT_HEIGHT),

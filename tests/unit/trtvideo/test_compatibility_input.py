@@ -77,6 +77,62 @@ def test_prepare_input_parser_defaults_to_120_frame_720p_fixture(tmp_path: Path)
     assert args.input is None
 
 
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize(
+    "collision", ["source-output", "source-manifest", "outputs", "link", "hardlink"]
+)
+def test_prepare_rejects_path_aliases_before_any_io(tmp_path, monkeypatch, pinned, collision):
+    source, output, manifest = (tmp_path / name for name in ("source.mp4", "clip.mp4", "clip.json"))
+    source.write_bytes(b"original")
+    if collision == "source-output":
+        output = source
+    elif collision == "source-manifest":
+        manifest = source
+    elif collision == "outputs":
+        manifest = output
+    elif collision == "link":
+        manifest.symlink_to(source)
+    else:
+        manifest.hardlink_to(source)
+    monkeypatch.setattr(
+        compatibility_input, "download_pinned_source", lambda _: pytest.fail("download")
+    )
+    monkeypatch.setattr(compatibility_input, "_probe_custom_input", lambda _: pytest.fail("probe"))
+    request = InputPreparation(
+        output,
+        manifest,
+        640,
+        360,
+        source=None if pinned else source,
+        source_cache=source if pinned else None,
+    )
+    with pytest.raises(CompatibilityInputError, match="overlapping"):
+        compatibility_input.prepare_input(request)
+    assert source.read_bytes() == b"original"
+
+
+def test_invalid_prepared_clip_preserves_previous_outputs(tmp_path, monkeypatch):
+    source, output, manifest = (tmp_path / name for name in ("source.mp4", "clip.mp4", "clip.json"))
+    for path in (source, output, manifest):
+        path.write_bytes(path.name.encode())
+    monkeypatch.setattr(compatibility_input, "download_pinned_source", lambda _: None)
+    monkeypatch.setattr(
+        compatibility_input.subprocess,
+        "run",
+        lambda command, **_: Path(command[-1]).write_bytes(b"bad clip"),
+    )
+
+    def fail(*_):
+        raise CompatibilityInputError("invalid clip")
+
+    monkeypatch.setattr(compatibility_input, "_validate_prepared_video", fail)
+    with pytest.raises(CompatibilityInputError, match="invalid clip"):
+        compatibility_input.prepare_input(
+            InputPreparation(output, manifest, 640, 360, source_cache=source)
+        )
+    assert all(path.read_bytes() == path.name.encode() for path in (source, output, manifest))
+
+
 def test_custom_input_probe_accepts_declared_sdr_bt709(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -18,6 +18,7 @@ from benchmarks.scripts.runtime.environment import (
     write_json,
 )
 from benchmarks.scripts.runtime.nvml import NvmlSampler, summarize_samples, write_samples
+from benchmarks.scripts.runtime.process import ProcessResult as ProcessResult
 from benchmarks.scripts.runtime.suite import (
     RunExecutor,
     SuitePolicy,
@@ -39,15 +40,6 @@ ProcessExecutor = Callable[[Path, Path], "ProcessResult"]
 LifecycleReader = Callable[["ProcessResult"], FrameLifecycleMarkers]
 OutputValidator = Callable[[Path, OutputContract], dict[str, Any]]
 SuiteExecutorFactory = Callable[[NvmlSampler, dict[str, Any]], RunExecutor]
-
-
-@dataclass(frozen=True)
-class ProcessResult:
-    """Exit status and monotonic boundaries of one measured process tree."""
-
-    returncode: int
-    process_started_ns: int
-    process_finished_ns: int
 
 
 @dataclass(frozen=True)
@@ -197,6 +189,8 @@ def run_video_measurement(
     }
 
     warmup_result = spec.warmup.execute(paths.warmup_stdout, paths.warmup_stderr)
+    if warmup_result.timeout_seconds is not None:
+        return _record_timeout(manifest, paths.manifest, "warmup", warmup_result)
     warmup_validation = _validate_existing_output(
         paths.warmup_output,
         spec.warmup_contract,
@@ -240,6 +234,8 @@ def run_video_measurement(
         wall_time_sec=wall_time_sec,
     ).as_dict()
     write_samples(paths.nvml_samples, relative_samples)
+    if measured_result.timeout_seconds is not None:
+        return _record_timeout(manifest, paths.manifest, "measured", measured_result)
     nvml_summary = summarize_samples(
         relative_samples,
         wall_time_sec=wall_time_sec,
@@ -303,6 +299,25 @@ def run_video_measurement(
     write_json(paths.manifest, manifest)
     if manifest["status"] == "valid":
         _cleanup_output(paths.measured_output, keep=spec.keep_outputs)
+    return manifest
+
+
+def _record_timeout(
+    manifest: dict[str, Any], path: Path, stage: str, result: ProcessResult
+) -> dict[str, Any]:
+    # A partial media file cannot establish the completed frame count or FPS.
+    manifest["status"] = "invalid"
+    manifest["errors"].append(
+        f"{stage.capitalize()} process timed out after {result.timeout_seconds}s"
+    )
+    manifest[stage] = {
+        "returncode": result.returncode,
+        "timeout_seconds": result.timeout_seconds,
+        "metrics": {
+            "wall_time_sec": (result.process_finished_ns - result.process_started_ns) / 1e9
+        },
+    }
+    write_json(path, manifest)
     return manifest
 
 

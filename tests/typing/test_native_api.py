@@ -16,6 +16,8 @@ import PyNvVideoCodec as nvc
 import tensorrt as trt
 from trtvideo.runtime.cuda import CudaEvent, _checked
 from trtvideo.cli.build_engine import load_timing_cache
+from trtvideo.runtime.build_device import BuildDevice
+from trtvideo.video.nvcodec.encoder import NvencPacket
 from trtvideo.diagnostics.profiling import ProfileCollector, ProfileSummary
 from benchmarks.scripts.quality.capture_trtvideo import _copy_gpu_tensor_to_host
 from numpy.typing import NDArray
@@ -29,7 +31,7 @@ def probe(runtime: CvcudaTensorRTRuntime, processor: NvcodecFrameProcessor,
           context: trt.IExecutionContext, frame: nvc.DecodedFrame,
           builder: trt.Builder, config: trt.IBuilderConfig, network: trt.INetworkDefinition,
           profile: trt.IOptimizationProfile, parser: trt.OnnxParser,
-          cache: trt.ITimingCache, collector: ProfileCollector) -> None:
+          device: BuildDevice, cache: trt.ITimingCache, collector: ProfileCollector) -> None:
 """
 VALID = """\
     tensor = runtime.gpu_input
@@ -44,7 +46,9 @@ VALID = """\
     assert_type(processor._convertto_into(tensor, tensor, stream=runtime.stream), cvcuda.Tensor)
     assert_type(processor.buffers.rgb_in_u8, cvcuda.Tensor)
     assert_type(decoder.get_batch_frames(1), list[nvc.DecodedFrame])
-    assert_type(encoder.Encode(tensor), bytes)
+    assert_type(frame.getPTS(), int)
+    assert_type(encoder.Encode(tensor, nvc.NV_ENC_PIC_PARAMS()), list[NvencPacket])
+    assert_type(encoder.EndEncode(), list[NvencPacket])
     assert_type(context.execute_async_v3(runtime.stream_handle), bool)
     y, uv = nv12_plane_views(tensor, height=8, width=8)
     assert_type(cvcuda.as_tensor(y, layout="NHWC"), cvcuda.Tensor)
@@ -59,11 +63,11 @@ VALID = """\
     assert_type(config.set_timing_cache(cache, False), bool)
     assert_type(config.add_optimization_profile(profile), int)
     profile.set_shape("input", (1, 3, 8, 8), (1, 3, 8, 8), (1, 3, 8, 8))
-    assert_type(parser.parse(b"model"), bool)
+    assert_type(parser.parse_from_file("model.onnx"), bool)
     serialized_cache = cache.serialize()
     if serialized_cache is not None:
         assert_type(bytes(serialized_cache), bytes)
-    assert_type(load_timing_cache(config, None), bool)
+    load_timing_cache(config, None, device, fresh=False)
     collector.commit((event, event))
     assert_type(collector.summary([]), ProfileSummary)
     assert_type(_copy_gpu_tensor_to_host(tensor), NDArray[np.float16 | np.float32])
@@ -80,7 +84,7 @@ INVALID = """\
     config.set_timing_cache(b"cache", False)
     profile.set_shape("input", (1, "three", 8, 8), (1, 3, 8, 8), (1, 3, 8, 8))
     network.get_input(0).name
-    parser.parse("not a buffer")
+    parser.parse_from_file(123)
     collector.commit((1, 2))
     _copy_gpu_tensor_to_host(123)
     processor._convertto_into(runtime.gpu_input, runtime.gpu_output, stream="not a stream")
