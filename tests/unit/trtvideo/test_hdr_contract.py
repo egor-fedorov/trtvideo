@@ -1,0 +1,97 @@
+import hashlib
+import io
+import json
+import struct
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from trtvideo.models.color_domain import require_model_domain
+from trtvideo.video.hdr import HLG, PQ, hdr_contract
+from trtvideo.video.hevc_hdr import StaticHdr, _headers, _record, _sei, with_static_sei
+from trtvideo.video.metadata import VideoMetadata
+
+INFO = VideoMetadata(
+    320,
+    192,
+    24,
+    "24/1",
+    12,
+    pix_fmt="yuv420p10le",
+    codec_name="hevc",
+    profile="Main 10",
+    field_order="progressive",
+    chroma_location="left",
+    color_range="tv",
+    color_space="bt2020nc",
+    color_primaries="bt2020",
+    color_transfer=PQ,
+)
+
+
+@pytest.mark.parametrize("transfer,domain", [(PQ, "bt2020-pq"), (HLG, "bt2020-hlg")])
+def test_modes(transfer, domain):
+    info = replace(INFO, color_transfer=transfer)
+    preserve = hdr_contract(info, "preserve", "hevc", Path("out.mkv"))
+    assert preserve.domain == domain and preserve.output.color_transfer == transfer
+    tone = hdr_contract(info, "tonemap", "h264", Path("out.mp4"))
+    assert tone.domain == "sdr" and tone.output.color_transfer == "bt709"
+    with pytest.raises(ValueError, match="requires --hdr-mode"):
+        hdr_contract(info, None, "hevc", Path("out.mp4"))
+    with pytest.raises(ValueError, match="Main10"):
+        hdr_contract(info, "preserve", "h264", Path("out.mp4"))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"bit_depth": 12},
+        {"profile": "Main"},
+        {"field_order": "tt"},
+        {"pix_fmt": "yuv420p"},
+        {"color_range": None},
+        {"color_space": "bt709"},
+        {"color_transfer": "bt709"},
+        {"stream_side_data": ({"side_data_type": "DOVI configuration record"},)},
+    ],
+)
+def test_unsupported(overrides):
+    with pytest.raises(ValueError):
+        hdr_contract(replace(INFO, **overrides), "preserve", "hevc", Path("out.mp4"))
+
+
+def test_domain_requires_matching_engine(tmp_path):
+    engine = tmp_path / "test.engine"
+    engine.write_bytes(b"engine")
+    require_model_domain(engine, "sdr")
+    with pytest.raises(ValueError, match="not bt2020-pq"):
+        require_model_domain(engine, "bt2020-pq")
+    Path(f"{engine}.json").write_text(
+        json.dumps(
+            {
+                "engine_sha256": hashlib.sha256(b"engine").hexdigest(),
+                "model_color_domains": ["bt2020-pq"],
+            }
+        )
+    )
+    require_model_domain(engine, "bt2020-pq")
+    with pytest.raises(ValueError, match="not sdr"):
+        require_model_domain(engine, "sdr")
+    engine.write_bytes(b"stale")
+    with pytest.raises(ValueError, match="SHA-256"):
+        require_model_domain(engine, "bt2020-pq")
+
+
+def test_sei_roundtrip_and_access_unit_order():
+    master = struct.pack(">8H2I", 8500, 39850, 6550, 2300, 35400, 14600, 15635, 16450, 10000000, 1)
+    meta = StaticHdr(master, (1000, 300))
+    vps = b"\x00\x00\x01\x40\x01\x80"
+    idr = b"\x00\x00\x01\x26\x01\x80"
+    nals = list(_headers(io.BytesIO(with_static_sei(vps + idr, meta))))
+    assert [n[0] >> 1 for n in nals] == [32, 39, 19]
+    records = dict(_sei(nals[1]))
+    assert records == {137: master, 144: struct.pack(">HH", 1000, 300)}
+    with pytest.raises(ValueError, match="changing"):
+        _record(records, 144, b"\0" * 4)
+    assert meta.source_peak(hlg=False) == 1000

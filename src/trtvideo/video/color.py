@@ -33,6 +33,8 @@ _PRIMARIES = {
     "jedec-p22": 22,
 }
 _TRANSFERS = {
+    "smpte2084": 16,
+    "arib-std-b67": 18,
     "bt709": 1,
     "gamma22": 4,
     "gamma28": 5,
@@ -59,40 +61,13 @@ def _value_or_default(value: str | None, default: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class SdrColorContract:
-    """Normalized color metadata and conversion policy for one SDR input."""
+class ColorTags:
+    """Color signals shared by the elementary stream and the container."""
 
     color_range: str
     color_space: str
     color_transfer: str
     color_primaries: str
-
-    def __post_init__(self) -> None:
-        if self.color_transfer in _HDR_TRANSFERS:
-            raise ColorContractError(
-                f"HDR input is not supported: color_transfer={self.color_transfer}. "
-                "Convert/tonemap to SDR first."
-            )
-        for field, value, supported in (
-            ("color_space", self.color_space, tuple(_MATRICES)),
-            ("color_range", self.color_range, ("pc", "tv")),
-            ("color_transfer", self.color_transfer, tuple(_TRANSFERS)),
-            ("color_primaries", self.color_primaries, tuple(_PRIMARIES)),
-        ):
-            if value not in supported:
-                raise ColorContractError(
-                    f"Unsupported SDR {field}={value!r}. Convert explicitly to SDR BT.709 first."
-                )
-
-    @classmethod
-    def from_video_info(cls, info: VideoMetadata) -> SdrColorContract:
-        default_space = "bt709" if info.width >= 1280 or info.height >= 720 else "smpte170m"
-        return cls(
-            color_range=_value_or_default(info.color_range, "tv"),
-            color_space=_value_or_default(info.color_space, default_space),
-            color_transfer=_value_or_default(info.color_transfer, default_space),
-            color_primaries=_value_or_default(info.color_primaries, default_space),
-        )
 
     @property
     def limited_range(self) -> bool:
@@ -126,3 +101,33 @@ class SdrColorContract:
         if sar != 1:
             values += f":sample_aspect_ratio={sar.numerator}/{sar.denominator}"
         return ["-bsf:v", f"{codec}_metadata={values}"]
+
+
+@dataclass(frozen=True, slots=True)
+class SdrColorContract(ColorTags):
+    def __post_init__(self) -> None:
+        if self.color_transfer in _HDR_TRANSFERS:
+            raise ColorContractError(
+                f"HDR input is not supported: color_transfer={self.color_transfer}. "
+                "Convert/tonemap to SDR first."
+            )
+        for field, value, supported in (
+            ("color_space", self.color_space, tuple(_MATRICES)),
+            ("color_range", self.color_range, ("pc", "tv")),
+            ("color_transfer", self.color_transfer, tuple(_TRANSFERS)),
+            ("color_primaries", self.color_primaries, tuple(_PRIMARIES)),
+        ):
+            if value not in supported:
+                raise ColorContractError(
+                    f"Unsupported SDR {field}={value!r}. Convert explicitly to SDR BT.709 first."
+                )
+
+    @classmethod
+    def from_video_info(cls, info: VideoMetadata) -> SdrColorContract:
+        default_space = "bt709" if info.width >= 1280 or info.height >= 720 else "smpte170m"
+        return cls(
+            color_range=_value_or_default(info.color_range, "tv"),
+            color_space=_value_or_default(info.color_space, default_space),
+            color_transfer=_value_or_default(info.color_transfer, default_space),
+            color_primaries=_value_or_default(info.color_primaries, default_space),
+        )

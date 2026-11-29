@@ -1,5 +1,13 @@
 # Model Contract
 
+An SDR checkpoint is not an HDR model just because its bindings accept floats.
+During `build-engine`, repeat `--model-color-domain` for the RGB domains the
+model author supports on **both** input and output: `sdr`, `bt2020-pq`, or
+`bt2020-hlg`. The latter two mean transfer-encoded BT.2020 RGB in [0, 1],
+not linear luminance, and are independent declarations. No flag or a legacy
+engine means SDR only. A declaration is stored in the engine's SHA-256-bound
+JSON sidecar and is not a certification of perceptual quality.
+
 This document defines the model boundary supported by the current production
 video runtime. It separates structural compatibility, source-export
 conformance, and published validation. Passing one layer does not imply that
