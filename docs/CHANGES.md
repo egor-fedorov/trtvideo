@@ -85,8 +85,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   export, conversion settings and tool versions. Rerun asset preparation once
   for older caches; an unchanged verified resolution is not reconverted.
 - Video processing preserves source frame timestamps and audio sync on VFR
-  inputs, including with `--max-frames`. Final remux requires temporary disk
-  space for one additional compressed video track beside the output.
+  inputs, including finite files without a declared frame count or duration
+  and runs limited by `--max-frames`. Final remux requires temporary disk space
+  for one additional compressed video track beside the output.
 - Video processing and user-supplied compatibility inputs preserve quarter-turn
   display rotation and non-square pixels without changing engine dimensions.
   Unsupported display transforms are rejected before inference.

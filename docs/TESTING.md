@@ -251,7 +251,10 @@ make check
 `make lint` checks both formatting and Ruff lint rules without changing files.
 The opt-in end-to-end timestamp regression builds a small TensorRT engine and
 generates its own inputs. It checks every video PTS and copied audio packet,
-H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode:
+H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode.
+Two finite Matroska fixtures omit the video frame count and stream duration;
+one also omits the container duration. The GPU test checks both EOF (including
+the longer audio track) and a frame limit immediately before a VFR gap:
 
 ```bash
 docker run --rm --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:latest \

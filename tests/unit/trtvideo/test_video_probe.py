@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any
 
 import pytest
@@ -51,6 +52,17 @@ def _ffprobe_payload(*, stream_bit_rate: str | None, format_bit_rate: str | None
 )
 def test_parse_optional_int(value: object, expected: int | None) -> None:
     assert video_probe._parse_optional_int(value) == expected
+
+
+@pytest.mark.parametrize("timing", [{}, {"nb_frames": "N/A", "duration_ts": "N/A"}])
+def test_unknown_count_and_duration_preserve_video_clock(timing: dict[str, str]) -> None:
+    info = video_probe._video_metadata(
+        {"width": 320, "height": 192, "start_pts": 40, "time_base": "1/1000", **timing}, None
+    )
+    assert info.nb_frames == 0
+    assert info.duration_ts is None
+    assert info.start_pts == 40
+    assert info.time_base == Fraction(1, 1000)
 
 
 def test_probe_video_prefers_video_stream_bitrate(monkeypatch: pytest.MonkeyPatch) -> None:
