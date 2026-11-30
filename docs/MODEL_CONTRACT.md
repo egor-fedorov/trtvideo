@@ -7,6 +7,8 @@ model author supports on **both** input and output: `sdr`, `bt2020-pq`, or
 not linear luminance, and are independent declarations. No flag or a legacy
 engine means SDR only. A declaration is stored in the engine's SHA-256-bound
 JSON sidecar and is not a certification of perceptual quality.
+Compatibility reports check SDR BT.709 only: an explicit declaration must
+include `sdr`. A successful report does not validate any declared HDR domains.
 
 This document defines the model boundary supported by the current production
 video runtime. It separates structural compatibility, source-export

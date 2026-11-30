@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from trtvideo.models.color_domain import parse_model_color_domains, rgb_processing_versions
 from trtvideo.models.export_conformance import (
     EXPORT_CONFORMANCE_DOCUMENT_TYPE,
     EXPORT_CONFORMANCE_SCHEMA_VERSION,
@@ -172,10 +173,22 @@ def engine_evidence(engine_path: Path) -> tuple[dict[str, Any], ModelSpec]:
     )
     if sidecar.get("input_profile") is not None:
         raise CompatibilityEvidenceError("Compatibility reports require a static engine")
-    if sidecar.get("preprocess_version") != "uint8_to_float_0_1":
-        raise CompatibilityEvidenceError("Engine preprocess contract is unsupported")
-    if sidecar.get("postprocess_version") != "float_0_1_to_uint8":
-        raise CompatibilityEvidenceError("Engine postprocess contract is unsupported")
+    domains = None
+    if "model_color_domains" in sidecar:
+        try:
+            domains = parse_model_color_domains(sidecar["model_color_domains"])
+        except ValueError as exc:
+            raise CompatibilityEvidenceError(str(exc)) from exc
+        if "sdr" not in domains:
+            raise CompatibilityEvidenceError("Compatibility reports require an SDR-capable engine")
+    preprocess, postprocess = rgb_processing_versions(declared_domains=domains is not None)
+    if (sidecar.get("preprocess_version"), sidecar.get("postprocess_version")) != (
+        preprocess,
+        postprocess,
+    ):
+        raise CompatibilityEvidenceError(
+            "Engine preprocess/postprocess versions do not match its color domain declaration"
+        )
 
     summary = {
         "schema_version": 1,
@@ -195,11 +208,13 @@ def engine_evidence(engine_path: Path) -> tuple[dict[str, Any], ModelSpec]:
             "dtype": spec.outputs[0].dtype,
         },
         "scale": spec.scale,
-        "preprocess": spec.preprocess,
-        "postprocess": spec.postprocess,
+        "preprocess": preprocess,
+        "postprocess": postprocess,
         "builder_optimization_level": optimization_level,
         "builder_flags": builder_flags,
     }
+    if domains is not None:
+        summary["model_color_domains"] = domains
     if "onnx_bundle" in sidecar:
         bundle = parse_onnx_identity(sidecar["onnx_bundle"])
         if bundle["graph_sha256"] != model_sha256:

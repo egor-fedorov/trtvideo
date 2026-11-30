@@ -162,6 +162,30 @@ def test_engine_evidence_rejects_changed_engine(tmp_path: Path) -> None:
         engine_evidence(engine)
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"model_color_domains": ["bt2020-pq"]},
+        {"model_color_domains": ["sdr"]},
+        {"preprocess_version": "declared_rgb_0_1", "postprocess_version": "declared_rgb_0_1"},
+        {"model_color_domains": ["sdr"], "preprocess_version": "declared_rgb_0_1"},
+        *(
+            {
+                "model_color_domains": domains,
+                "preprocess_version": "declared_rgb_0_1",
+                "postprocess_version": "declared_rgb_0_1",
+            }
+            for domains in ([], "sdr", ["sdr", "unknown"], None)
+        ),
+    ],
+)
+def test_engine_evidence_rejects_inconsistent_color_contract(tmp_path, changes):
+    engine, sidecar = _write_engine(tmp_path)
+    Path(f"{engine}.json").write_text(json.dumps(sidecar | changes), encoding="utf-8")
+    with pytest.raises(CompatibilityEvidenceError):
+        engine_evidence(engine)
+
+
 def test_command_evidence_rejects_private_home_path(tmp_path: Path) -> None:
     commands = tmp_path / "commands.txt"
     commands.write_text("trtvideo --engine /home/alice/model.engine", encoding="utf-8")

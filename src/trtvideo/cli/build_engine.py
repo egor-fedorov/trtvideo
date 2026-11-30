@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from trtvideo.artifacts import staged_outputs, validate_destinations
+from trtvideo.models.color_domain import rgb_processing_versions
 from trtvideo.models.onnx_bundle import (
     OnnxBundleError,
     OnnxIdentity,
@@ -258,6 +259,7 @@ def write_engine_manifest(
     color_domains: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """Write a sidecar manifest with engine compatibility metadata."""
+    preprocess, postprocess = rgb_processing_versions(declared_domains=bool(color_domains))
     manifest: dict[str, object] = {
         "schema_version": 1,
         "engine_path": engine_path,
@@ -283,15 +285,13 @@ def write_engine_manifest(
         "builder_flags": [],
         "builder_optimization_level": 5,
         "timing_cache": timing_cache_path,
-        "preprocess_version": "uint8_to_float_0_1",
-        "postprocess_version": "float_0_1_to_uint8",
+        "preprocess_version": preprocess,
+        "postprocess_version": postprocess,
     }
     if preparation is not None:
         manifest["onnx_preparation"] = preparation
     if color_domains:
         manifest["model_color_domains"] = sorted(set(color_domains))
-        manifest["preprocess_version"] = "declared_rgb_0_1"
-        manifest["postprocess_version"] = "declared_rgb_0_1"
 
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, sort_keys=True)

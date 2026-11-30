@@ -7,6 +7,18 @@ from pathlib import Path
 COLOR_DOMAINS = ("sdr", "bt2020-pq", "bt2020-hlg")
 
 
+def rgb_processing_versions(*, declared_domains: bool) -> tuple[str, str]:
+    if declared_domains:
+        return "declared_rgb_0_1", "declared_rgb_0_1"
+    return "uint8_to_float_0_1", "float_0_1_to_uint8"
+
+
+def parse_model_color_domains(domains: object) -> list[str]:
+    if not isinstance(domains, list) or not domains or any(d not in COLOR_DOMAINS for d in domains):
+        raise ValueError("Invalid model_color_domains")
+    return domains
+
+
 def require_model_domain(engine: Path, domain: str, manifest: Path | None = None) -> None:
     sidecar = manifest or Path(f"{engine}.json")
     if not sidecar.exists() and manifest is None:
@@ -19,9 +31,10 @@ def require_model_domain(engine: Path, domain: str, manifest: Path | None = None
     if not isinstance(value, dict):
         raise ValueError(f"Invalid engine manifest: {sidecar}")
     if "model_color_domains" in value:
-        domains = value["model_color_domains"]
-        if not isinstance(domains, list) or not domains or any(d not in COLOR_DOMAINS for d in domains):
-            raise ValueError(f"Invalid model_color_domains in {sidecar}")
+        try:
+            domains = parse_model_color_domains(value["model_color_domains"])
+        except ValueError as exc:
+            raise ValueError(f"{exc} in {sidecar}") from exc
         with engine.open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != value.get("engine_sha256"):
                 raise ValueError(f"Engine SHA-256 does not match color declaration: {sidecar}")
