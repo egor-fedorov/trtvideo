@@ -17,6 +17,7 @@ jobs:
     name: Build release wheel and sdist
     if: github.event.repository.private == false && !github.event.release.prerelease
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
     steps:
@@ -40,7 +41,7 @@ jobs:
           fi
           bash .github/scripts/build-python-dist.sh "$RUNNER_TEMP/dist"
           cd "$RUNNER_TEMP/dist"
-          sha256sum *.whl *.tar.gz >> "$GITHUB_STEP_SUMMARY"
+          sha256sum -- *.whl *.tar.gz >> "$GITHUB_STEP_SUMMARY"
       - name: Store the tested distribution pair
         id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -316,6 +317,30 @@ jobs:
           docker --config "$anonymous" pull "$IMAGE_NAME@$IMAGE_DIGEST"
           docker --config "$anonymous" pull "$MODEL_TOOLS_IMAGE_NAME@$MODEL_TOOLS_DIGEST"
 
+      - name: Prepare release records before promoting either image
+        env:
+          IMAGE_DIGEST: ${{ steps.production_image.outputs.digest }}
+          MODEL_TOOLS_DIGEST: ${{ steps.model_tools_image.outputs.digest }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          cat > trtvideo-image-digest.txt <<EOF
+          image=$IMAGE_NAME
+          digest=$IMAGE_DIGEST
+          release=$RELEASE_TAG
+          source_revision=${{ steps.release.outputs.revision }}
+          ubuntu_packages:
+          EOF
+          docker run --rm --network none -i "$IMAGE_NAME@$IMAGE_DIGEST" bash -s \
+            < "$GITHUB_WORKSPACE/.github/scripts/codec-packages.sh" >> trtvideo-image-digest.txt
+          cat > trtvideo-model-tools-image-digest.txt <<EOF
+          image=$MODEL_TOOLS_IMAGE_NAME
+          digest=$MODEL_TOOLS_DIGEST
+          release=$RELEASE_TAG
+          source_revision=${{ steps.release.outputs.revision }}
+          EOF
+
       - name: Verify both digests on GPU, then promote without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
@@ -328,31 +353,16 @@ jobs:
           bash .github/scripts/release-images.sh publish \
             "$PRODUCTION" "$MODEL_TOOLS" "$VERSION" "$REVISION" "$PRERELEASE"
 
-      - name: Attach immutable digests to GitHub Release
+      - name: Attach verified records to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_DIGEST: ${{ steps.production_image.outputs.digest }}
           MODEL_TOOLS_DIGEST: ${{ steps.model_tools_image.outputs.digest }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+        working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          cat > trtvideo-image-digest.txt <<EOF
-          image=$IMAGE_NAME
-          digest=$IMAGE_DIGEST
-          release=$RELEASE_TAG
-          source_revision=${{ steps.release.outputs.revision }}
-          ubuntu_packages:
-          EOF
-          docker run --rm "$IMAGE_NAME@$IMAGE_DIGEST" \
-            dpkg-query -W -f='  ${binary:Package}=${Version}\n' \
-            ffmpeg libx264-164 >> trtvideo-image-digest.txt
-          cat > trtvideo-model-tools-image-digest.txt <<EOF
-          image=$MODEL_TOOLS_IMAGE_NAME
-          digest=$MODEL_TOOLS_DIGEST
-          release=$RELEASE_TAG
-          source_revision=${{ steps.release.outputs.revision }}
-          EOF
-          gh release upload "$RELEASE_TAG" \
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             trtvideo-image-digest.txt \
             trtvideo-model-tools-image-digest.txt \
             --clobber
@@ -375,6 +385,7 @@ jobs:
     needs: [python-dist, publish]
     if: github.event.repository.private == false && !github.event.release.prerelease
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment:
       name: pypi
       url: https://pypi.org/p/trtvideo

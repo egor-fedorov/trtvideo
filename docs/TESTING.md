@@ -109,7 +109,9 @@ For the native path, build the sdist and wheel with
 Run `bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist` on the native
 Linux GPU host. It installs the wheel with the `gpu` extra in a fresh Python
 3.12 venv outside the checkout, checks the installed doctor, builds a small
-static ONNX, processes eight frames and probes the resulting MP4. Set
+static ONNX, processes eight frames and probes the resulting MP4. The same
+venv must compile the packaged `p010.cu` with NVRTC, launch its HDR light-level
+kernel and return the expected peak and average. Set
 `RUNNER_TEMP` to a directory on disk if `/tmp` is a small tmpfs.
 Separately install the wheel's `demo` extra with CPU PyTorch and run the full demo
 twice in the same clean workspace. Both reports must be valid; the second run
@@ -409,7 +411,9 @@ without registry credentials, the Docker socket, or a source-code override.
 A published GitHub release uses one trusted `trtvideo-release` GPU runner. Each
 package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
 pass the packaging checks, anonymous pulls and GPU gate before either package
-gets version or commit tags. Only the current stable GitHub release updates
+gets version or commit tags. The digest records, including the installed
+FFmpeg, x264 and x265 runtime packages from the production candidate, must
+also be ready before tagging. Only the current stable GitHub release updates
 `latest`, after both sets of immutable tags have been verified in the registry.
 See the Actions summary for the digests, GPU, driver and test outcome.
 
