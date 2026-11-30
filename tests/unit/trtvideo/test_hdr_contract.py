@@ -97,6 +97,27 @@ def test_sei_roundtrip_and_access_unit_order():
     assert meta.source_peak(hlg=False) == 1000
 
 
+def test_annex_b_padding_and_empty_units_do_not_hide_static_metadata():
+    short = b"\x00\x00\x01"
+    long = b"\x00" + short
+    sps = b"\x42\x01\x80"
+    light = struct.pack(">HH", 1000, 300)
+    sei = b"\x4e\x01\x90\x04" + light + b"\x80"
+    stream = b"\x00" + long + sps + short + long + sei + long + b"\x00" * 5
+    assert list(_headers(io.BytesIO(stream))) == [sps, sei]
+    assert dict(_sei(sei)) == {144: light}
+    assert list(_headers(io.BytesIO(b"\x00" * 5))) == []
+
+
+@pytest.mark.parametrize("prefix_bytes", [1, 2, 3])
+def test_annex_b_start_code_across_read_boundary(prefix_bytes):
+    start = b"\x00\x00\x00\x01"
+    first = b"\x42\x01" + b"\x80" * (65536 - len(start) - 2 - prefix_bytes)
+    last = b"\x50\x01\x80"
+    stream = start + first + start + last + b"\x00" * 3
+    assert list(_headers(io.BytesIO(stream))) == [first, last]
+
+
 def test_source_peak_precedence():
     mastering = struct.pack(">8H2I", *([0] * 8), 40000000, 1)
     assert StaticHdr(mastering, (650, 20)).source_peak(hlg=False) == 650

@@ -36,13 +36,14 @@ def _headers(stream: IO[bytes]) -> Iterator[bytes]:
     pending = b""
     while chunk := stream.read(65536):
         parts = _START.split(pending + chunk)
-        if len(parts) > 1:
-            yield from (p.rstrip(b"\0") for p in parts[:-1] if p)
+        for part in parts[:-1]:
+            if nal := part.rstrip(b"\0"):
+                yield nal
         pending = parts[-1]
         if len(pending) > _MAX_HEADER:
             raise ColorContractError("Unreasonably large HEVC header")
-    if pending:
-        yield pending.rstrip(b"\0")
+    if nal := pending.rstrip(b"\0"):
+        yield nal
 
 
 def _sei(nal: bytes) -> Iterator[tuple[int, bytes]]:

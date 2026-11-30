@@ -304,7 +304,7 @@ The runtime, production frame processor/pipeline, engine builder, and profiler
 also enable stricter mypy rules: missing function annotations, bare generics,
 explicit `Any`, and returning `Any` from typed functions are errors. The builder
 keeps native imports lazy, so CLI help and pure-Python tests still work without
-TensorRT. The profiler's event batches and summary fields retain their types;
+TensorRT. The profiler's reusable event tuple and summary fields retain their types;
 quality capture keeps CUDA pointers, copy calls, and FP16/FP32 host arrays typed.
 `make figures-check` regenerates benchmark SVGs in a temporary directory and
 requires byte-for-byte equality with the committed figures.

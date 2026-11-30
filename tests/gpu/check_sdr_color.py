@@ -8,14 +8,88 @@ from tempfile import TemporaryDirectory
 
 import cvcuda
 import numpy as np
+import PyNvVideoCodec as nvc
 from check_binding_strides import _build_identity, _copy_planes, cudart, trt
 
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.color import SdrColorContract
+from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
 
 
 class SdrColorTest(unittest.TestCase):
+    def test_decoded_surfaces_are_ready_across_batches(self):
+        width, height = 128, 96
+        levels = [32 + 8 * i for i in range(17)]
+        yuv = np.full((len(levels), height * 3 // 2, width), 128, dtype=np.uint8)
+        for frame, level in zip(yuv, levels, strict=True):
+            frame[:height] = level
+        with TemporaryDirectory() as directory:
+            source = Path(directory, "gray.mp4")
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-s",
+                    f"{width}x{height}",
+                    "-i",
+                    "pipe:0",
+                    "-c:v",
+                    "libx264",
+                    "-qp",
+                    "0",
+                    "-bf",
+                    "0",
+                    str(source),
+                ],
+                input=yuv.tobytes(),
+                check=True,
+            )
+            shape = (1, 3, height, width)
+            engine = Path(directory, "identity.engine")
+            _build_identity(engine, shape, trt.float32)
+            runtime = CvcudaTensorRTRuntime(str(engine), quiet=True)
+            processor = NvcodecFrameProcessor(runtime, color_spec_name="BT709", limited_range=True)
+            actual = np.empty(shape, dtype=np.float32)
+            snapshots = [
+                cvcuda.Tensor(shape, cvcuda.Type.F32, layout="NCHW", rowalign=1) for _ in levels
+            ]
+            decoder = nvc.ThreadedDecoder(
+                str(source),
+                buffer_size=8,
+                gpu_id=0,
+                cuda_context=0,
+                cuda_stream=0,
+                use_device_memory=True,
+                output_color_type=nvc.OutputColorType.NATIVE,
+            )
+            frames = iter_locked_decode_frames(
+                decoder.get_batch_frames, batch_size=8, release_batch=runtime.synchronize
+            )
+            try:
+                for frame, snapshot in zip(frames, snapshots, strict=True):
+                    model_input = processor.preprocess(processor.wrap_surface(frame))
+                    # Snapshot on the consumer stream, without a host wait between frames.
+                    (status,) = cudart.cudaMemcpyAsync(
+                        snapshot.cuda().__cuda_array_interface__["data"][0],
+                        model_input.cuda().__cuda_array_interface__["data"][0],
+                        actual.nbytes,
+                        cudart.cudaMemcpyKind.cudaMemcpyDeviceToDevice,
+                        runtime.stream_handle,
+                    )
+                    self.assertEqual(status, cudart.cudaError_t.cudaSuccess)
+            finally:
+                frames.close()
+                decoder.end()
+            for snapshot, level in zip(snapshots, levels, strict=True):
+                _copy_planes(snapshot, actual, upload=False)
+                np.testing.assert_allclose(actual * 255, (level - 16) * 255 / 219, rtol=0, atol=2)
+
     def test_model_input(self):
         patches = [(16, 128, 128), (235, 128, 128), (128, 180, 100), (92, 85, 215)]
         width, height = 64, 32

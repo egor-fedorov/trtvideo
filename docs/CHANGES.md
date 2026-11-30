@@ -92,6 +92,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
   inputs, including finite files without a declared frame count or duration
   and runs limited by `--max-frames`. Final remux requires temporary disk space
   for one additional compressed video track beside the output.
+- Atomically published videos respect normal file creation permissions and
+  retain the permission bits of an existing regular output on replacement.
+- Stage profiling reuses five CUDA events instead of retaining five per frame.
+  The profile table and JSON report keep their existing timing and warmup rules.
 - Video processing and user-supplied compatibility inputs preserve quarter-turn
   display rotation and non-square pixels without changing engine dimensions.
   Unsupported display transforms are rejected before inference.

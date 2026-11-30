@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from pathlib import Path
 from types import TracebackType
@@ -90,4 +91,19 @@ def create_staging_output(output_path: str) -> Path:
 
 def commit_atomic_output(temporary_path: Path, output_path: str) -> None:
     """Atomically expose a completed output without leaving partial media behind."""
+    dest = Path(output_path)
+    try:
+        existing = dest.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and stat.S_ISREG(existing.st_mode):
+        mode = existing.st_mode & 0o777
+    else:
+        # Ask the filesystem for normal creation permissions without changing the
+        # process-wide umask or making unfinished media readable.
+        with tempfile.TemporaryDirectory(dir=dest.parent) as directory:
+            probe = Path(directory, "mode")
+            probe.touch()
+            mode = stat.S_IMODE(probe.stat().st_mode)
+    temporary_path.chmod(mode)
     os.replace(temporary_path, output_path)
