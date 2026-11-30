@@ -186,10 +186,13 @@ make build-model-tools
 make build
 ```
 
+From the checkout, put your checkpoint at `models/pretrained/model.pth`
+(or change `--model_path`). The host user must be able to write to `models/`.
 Export one static FP32 ONNX variant and its source-conformance report:
 
 ```bash
 docker run --rm \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools export-onnx \
   --model_path models/pretrained/model.pth \
@@ -202,6 +205,7 @@ Create the tested mixed-FP16 graph while retaining FP32 bindings:
 
 ```bash
 docker run --rm \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools prepare-onnx \
   models/onnx/model_720p.onnx \
@@ -213,6 +217,7 @@ Compile the static engine on the target GPU:
 
 ```bash
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:latest build-engine \
   models/onnx/model_720p_fp16.onnx \
@@ -234,6 +239,7 @@ graph as follows:
 
 ```bash
 docker run --rm \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools prepare-onnx \
   models/onnx/model.onnx \
@@ -328,6 +334,7 @@ First verify the static environment:
 
 ```bash
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD:/work" \
   --workdir /work \
   trtvideo:latest trtvideo doctor --disk-path .

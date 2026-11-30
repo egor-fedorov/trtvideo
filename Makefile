@@ -2,7 +2,7 @@ IMAGE ?= trtvideo:latest
 MODEL_TOOLS_IMAGE ?= trtvideo:model-tools
 DEV_IMAGE ?= trtvideo:dev
 TYPECHECK_RUNTIME_IMAGE ?= trtvideo:typecheck-runtime
-DOCKER_RUN ?= docker run --rm -e PYTHONPATH=/app/src -v "$$PWD:/app"
+DOCKER_RUN ?= docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e PYTHONPATH=/app/src -v "$$PWD:/app"
 PROJECT_VERSION := $(shell sed -n 's/^version = "\([^"]*\)"$$/\1/p' pyproject.toml)
 DEMO_DIR := $(CURDIR)/.demo
 DEMO_GPU_ID ?= 0

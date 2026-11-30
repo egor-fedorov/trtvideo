@@ -314,6 +314,13 @@ changes to dependencies in `pyproject.toml`/`uv.lock` or to
 `docker/checks.Dockerfile`, run `make build-dev` first. A metadata-only project
 version change does not require an image rebuild.
 
+The development targets run as the invoking user's UID/GID with a writable
+container home. Tool caches and bytecode created in the checkout should be
+writable by that user and leave `git status --porcelain` unchanged. If older
+Docker runs left root-owned caches, fix ownership of the affected cache
+directories (including affected `__pycache__` directories) or use a fresh
+checkout. Do not run `sudo make check` or change permissions on the whole repository.
+
 GitHub Actions builds the same checks image for pull requests and pushes to
 `main`, then reports Ruff, mypy, ty, compileall, unit tests, media integration tests,
 CLI smoke, and benchmark-figure drift as separate steps. A separate workflow
