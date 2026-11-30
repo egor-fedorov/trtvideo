@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from trtvideo.models.color_domain import parse_model_color_domains, rgb_processing_versions
 from trtvideo.models.export_conformance import (
     EXPORT_CONFORMANCE_DOCUMENT_TYPE,
     EXPORT_CONFORMANCE_SCHEMA_VERSION,
@@ -21,6 +22,7 @@ from trtvideo.models.export_conformance import (
     EXPORT_RMSE_THRESHOLD,
     ExportConformanceError,
     infer_upscale_scale,
+    validate_export_metrics,
 )
 from trtvideo.models.manifest import ModelSpec, TensorDType, make_upscale_model_spec
 from trtvideo.models.onnx_bundle import (
@@ -32,6 +34,7 @@ from trtvideo.models.onnx_bundle import (
 from trtvideo.models.onnx_preparation import validate_preparation
 
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_MAX_COMMAND_BYTES = 16 * 1024
 _SENSITIVE_COMMAND_PATTERNS = (
     (re.compile(r"/(?:home|Users)/[^/\s]+"), "absolute user-home path"),
     (re.compile(r"/root(?:/|\b)"), "root home path"),
@@ -172,10 +175,22 @@ def engine_evidence(engine_path: Path) -> tuple[dict[str, Any], ModelSpec]:
     )
     if sidecar.get("input_profile") is not None:
         raise CompatibilityEvidenceError("Compatibility reports require a static engine")
-    if sidecar.get("preprocess_version") != "uint8_to_float_0_1":
-        raise CompatibilityEvidenceError("Engine preprocess contract is unsupported")
-    if sidecar.get("postprocess_version") != "float_0_1_to_uint8":
-        raise CompatibilityEvidenceError("Engine postprocess contract is unsupported")
+    domains = None
+    if "model_color_domains" in sidecar:
+        try:
+            domains = parse_model_color_domains(sidecar["model_color_domains"])
+        except ValueError as exc:
+            raise CompatibilityEvidenceError(str(exc)) from exc
+        if "sdr" not in domains:
+            raise CompatibilityEvidenceError("Compatibility reports require an SDR-capable engine")
+    preprocess, postprocess = rgb_processing_versions(declared_domains=domains is not None)
+    if (sidecar.get("preprocess_version"), sidecar.get("postprocess_version")) != (
+        preprocess,
+        postprocess,
+    ):
+        raise CompatibilityEvidenceError(
+            "Engine preprocess/postprocess versions do not match its color domain declaration"
+        )
 
     summary = {
         "schema_version": 1,
@@ -195,11 +210,13 @@ def engine_evidence(engine_path: Path) -> tuple[dict[str, Any], ModelSpec]:
             "dtype": spec.outputs[0].dtype,
         },
         "scale": spec.scale,
-        "preprocess": spec.preprocess,
-        "postprocess": spec.postprocess,
+        "preprocess": preprocess,
+        "postprocess": postprocess,
         "builder_optimization_level": optimization_level,
         "builder_flags": builder_flags,
     }
+    if domains is not None:
+        summary["model_color_domains"] = domains
     if "onnx_bundle" in sidecar:
         bundle = parse_onnx_identity(sidecar["onnx_bundle"])
         if bundle["graph_sha256"] != model_sha256:
@@ -217,15 +234,6 @@ def engine_evidence(engine_path: Path) -> tuple[dict[str, Any], ModelSpec]:
             "Engine has ONNX preparation evidence but no build input identity"
         )
     return summary, spec
-
-
-def _finite_number(value: Any, label: str) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise CompatibilityEvidenceError(f"{label} must be numeric")
-    number = float(value)
-    if not (-float("inf") < number < float("inf")):
-        raise CompatibilityEvidenceError(f"{label} must be finite")
-    return number
 
 
 def conformance_evidence(
@@ -278,10 +286,6 @@ def conformance_evidence(
     comparison = report.get("comparison")
     if not isinstance(comparison, dict):
         raise CompatibilityEvidenceError("Export-conformance comparison is missing")
-    thresholds = comparison.get("thresholds")
-    metrics = comparison.get("metrics")
-    if not isinstance(thresholds, dict) or not isinstance(metrics, dict):
-        raise CompatibilityEvidenceError("Export-conformance metrics are missing")
     if comparison.get("reference") != "pytorch-fp32":
         raise CompatibilityEvidenceError("Export-conformance reference is unsupported")
     if comparison.get("candidate") != "onnxruntime-cpu-fp32":
@@ -291,18 +295,12 @@ def conformance_evidence(
         "rmse": EXPORT_RMSE_THRESHOLD,
         "min_psnr_db": EXPORT_MIN_PSNR_DB,
     }
-    if thresholds != canonical_thresholds:
+    if comparison.get("thresholds") != canonical_thresholds:
         raise CompatibilityEvidenceError("Export-conformance thresholds are not canonical")
-    sanitized_metrics = {
-        name: _finite_number(metrics.get(name), f"Conformance {name}")
-        for name in ("max_abs", "mean_abs", "rmse", "relative_l2", "psnr_db")
-    }
-    if (
-        sanitized_metrics["max_abs"] > EXPORT_MAX_ABS_THRESHOLD
-        or sanitized_metrics["rmse"] > EXPORT_RMSE_THRESHOLD
-        or sanitized_metrics["psnr_db"] < EXPORT_MIN_PSNR_DB
-    ):
-        raise CompatibilityEvidenceError("Export-conformance metrics exceed their thresholds")
+    try:
+        sanitized_metrics = validate_export_metrics(comparison.get("metrics"))
+    except ExportConformanceError as exc:
+        raise CompatibilityEvidenceError(str(exc)) from exc
 
     tools = report.get("tools")
     if not isinstance(tools, dict):
@@ -431,13 +429,21 @@ def command_evidence(path: Path) -> str:
     try:
         if not path.is_file():
             raise CompatibilityEvidenceError(f"Command log does not exist: {path.name}")
-        if path.stat().st_size > 16 * 1024:
+        if path.stat().st_size > _MAX_COMMAND_BYTES:
             raise CompatibilityEvidenceError("Command log exceeds 16 KiB")
-        commands = path.read_text(encoding="utf-8").strip()
+        commands = path.read_text(encoding="utf-8")
     except CompatibilityEvidenceError:
         raise
     except (OSError, UnicodeError) as exc:
         raise CompatibilityEvidenceError("Command log must be UTF-8 text") from exc
+    return validate_command_log(commands)
+
+
+def validate_command_log(commands: str) -> str:
+    """Apply the same public-evidence rules to generated and handwritten logs."""
+    if len(commands.encode("utf-8")) > _MAX_COMMAND_BYTES:
+        raise CompatibilityEvidenceError("Command log exceeds 16 KiB")
+    commands = commands.strip()
     if not commands:
         raise CompatibilityEvidenceError("Command log is empty")
     if "\x00" in commands:

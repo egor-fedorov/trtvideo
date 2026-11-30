@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 
 import pytest
 
+from trtvideo.compatibility.evidence import CompatibilityEvidenceError, conformance_evidence
 from trtvideo.models.export_conformance import (
     EXPORT_CONFORMANCE_DOCUMENT_TYPE,
     EXPORT_CONFORMANCE_SCHEMA_VERSION,
@@ -91,6 +93,63 @@ def _validate(report: dict) -> dict:
         exported_files=EXPORTS,
         tool_versions=TOOLS,
     )
+
+
+def _validate_public(report: dict, tmp_path: Path) -> dict:
+    path = tmp_path / "model.export-conformance.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return conformance_evidence(
+        path, source_identity={"sha256": "a" * 64, "size_bytes": 42}, expected_scale=2
+    )["comparison"]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("max_abs", -1e-10),
+        ("mean_abs", -1e-10),
+        ("rmse", -1),
+        ("relative_l2", -1e-10),
+        ("rmse", False),
+        ("mean_abs", "0"),
+        ("max_abs", float("nan")),
+        ("psnr_db", float("inf")),
+        pytest.param("relative_l2", 10**400, id="relative_l2-overflow"),
+        ("max_abs", EXPORT_MAX_ABS_THRESHOLD * 1.01),
+        ("rmse", EXPORT_RMSE_THRESHOLD * 1.01),
+        ("psnr_db", EXPORT_MIN_PSNR_DB - 0.01),
+    ],
+)
+def test_cache_and_public_report_reject_invalid_metrics(tmp_path: Path, name, value) -> None:
+    report = _valid_report()
+    report["comparison"]["metrics"][name] = value
+    with pytest.raises(ExportConformanceError):
+        _validate(report)
+    with pytest.raises(CompatibilityEvidenceError):
+        _validate_public(report, tmp_path)
+
+
+def test_cache_and_public_report_accept_boundary_metrics(tmp_path: Path) -> None:
+    report = _valid_report()
+    metrics = {
+        "max_abs": EXPORT_MAX_ABS_THRESHOLD,
+        "mean_abs": 0,
+        "rmse": EXPORT_RMSE_THRESHOLD,
+        "relative_l2": 0,
+        "psnr_db": EXPORT_MIN_PSNR_DB,
+    }
+    report["comparison"]["metrics"] = metrics
+    assert _validate(report)["metrics"] == metrics
+    assert _validate_public(report, tmp_path)["metrics"] == metrics
+
+
+def test_cache_and_public_report_require_all_recorded_metrics(tmp_path: Path) -> None:
+    report = _valid_report()
+    del report["comparison"]["metrics"]["mean_abs"]
+    with pytest.raises(ExportConformanceError, match="mean_abs"):
+        _validate(report)
+    with pytest.raises(CompatibilityEvidenceError, match="mean_abs"):
+        _validate_public(report, tmp_path)
 
 
 def test_conformance_report_path_is_model_scoped(tmp_path: Path) -> None:

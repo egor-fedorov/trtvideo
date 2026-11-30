@@ -9,18 +9,20 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from trtvideo.artifacts import staged_outputs
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     file_identity,
     public_value,
     sha256_file,
+    validate_command_log,
 )
 from trtvideo.compatibility.input import (
     DEFAULT_INPUT_FRAMES,
@@ -33,6 +35,7 @@ from trtvideo.compatibility.input import (
     probe_video_size,
 )
 from trtvideo.diagnostics.doctor import DoctorReport, run_doctor
+from trtvideo.models.export_conformance import EXPORT_SCALE_METADATA_KEY
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
 from trtvideo.models.onnx_preparation import preparation_path
 from trtvideo.runtime.build_device import inspect_build_device
@@ -182,6 +185,26 @@ def _static_spatial(shape: tuple[int | None, ...]) -> tuple[int, int]:
     return height, width
 
 
+def _onnx_metadata_scale(metadata: dict[str, str]) -> int | None:
+    scale: int | None = None
+    for key in (EXPORT_SCALE_METADATA_KEY, "trtvideo.upscale_scale"):
+        if key not in metadata:
+            continue
+        try:
+            value = int(metadata[key])
+        except ValueError as exc:
+            raise CompatibilityWorkflowError(f"ONNX {key} metadata is invalid") from exc
+        if value <= 0:
+            raise CompatibilityWorkflowError(f"ONNX {key} metadata must be positive")
+        if scale is not None and value != scale:
+            raise CompatibilityWorkflowError(
+                f"ONNX scale metadata keys disagree: "
+                f"{EXPORT_SCALE_METADATA_KEY}={scale}, {key}={value}"
+            )
+        scale = value
+    return scale
+
+
 def inspect_onnx_contract(path: Path) -> OnnxContract:
     """Inspect one ONNX graph without initializing TensorRT or a GPU."""
     if not path.is_file():
@@ -221,18 +244,7 @@ def inspect_onnx_contract(path: Path) -> OnnxContract:
                 f"ONNX {label} must use batch 1 and three RGB channels, got {shape}"
             )
     fully_static = all(dimension is not None for dimension in (*input_shape, *output_shape))
-    metadata = {item.key: item.value for item in model.metadata_props}
-    metadata_scale: int | None = None
-    raw_scale = metadata.get("trtvideo.upscale_scale")
-    if raw_scale is not None:
-        try:
-            metadata_scale = int(raw_scale)
-        except ValueError as exc:
-            raise CompatibilityWorkflowError(
-                "ONNX trtvideo.upscale_scale metadata is invalid"
-            ) from exc
-        if metadata_scale <= 0:
-            raise CompatibilityWorkflowError("ONNX scale metadata must be positive")
+    metadata_scale = _onnx_metadata_scale({item.key: item.value for item in model.metadata_props})
     inferred_scale = metadata_scale
     if fully_static:
         input_h, input_w = _static_spatial(input_shape)
@@ -350,6 +362,17 @@ def build_plan(
         raise CompatibilityWorkflowError(
             f"Input dimensions must be even for the NV12 media contract, got {width}x{height}"
         )
+    return _resolved_plan(options, contract, width, height, scale)
+
+
+def _resolved_plan(
+    options: CompatibilityOptions,
+    contract: OnnxContract | None,
+    width: int,
+    height: int,
+    scale: int | None,
+) -> CompatibilityPlan:
+    """Construct argv from resolved contracts and paths without probing the filesystem."""
     paths = WorkflowPaths.under(
         options.output_dir,
         width=width,
@@ -635,7 +658,9 @@ def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str,
 
 def _step_artifacts(step: WorkflowStep, root: Path) -> list[dict[str, Any]]:
     artifacts: list[dict[str, Any]] = []
-    for output in step.outputs:
+    # Bind the public report to its command log without making it a cleanup target.
+    files = (*step.outputs, root / "commands.txt") if step.key == "report" else step.outputs
+    for output in files:
         if not output.is_file() or not output.resolve().is_relative_to(root.resolve()):
             raise CompatibilityWorkflowError(
                 f"{step.command_name} is missing an expected workspace artifact: {output}"
@@ -817,10 +842,25 @@ def _print_step(step: WorkflowStep, index: int, total: int) -> None:
     print(f"  $ {shlex.join(step.command)}", file=sys.stderr, flush=True)
 
 
-def _write_commands(plan: CompatibilityPlan) -> None:
-    commands = [step.command for step in plan.steps if step.key != "report"]
-    content = "\n".join(shlex.join(command) for command in commands) + "\n"
-    plan.paths.commands.write_text(content, encoding="utf-8")
+def _public_command_log(plan: CompatibilityPlan) -> str:
+    options = plan.options
+    try:
+        public_value(options.source_artifact.name, "Source artifact filename")
+        if options.input_video is not None:
+            public_value(options.input_video.name, "Input video filename")
+        public_options = replace(
+            options,
+            source_artifact=Path("models") / options.source_artifact.name,
+            input_video=Path("videos") / options.input_video.name if options.input_video else None,
+            output_dir=Path("compatibility-report"),
+        )
+        public = _resolved_plan(
+            public_options, plan.onnx_contract, plan.width, plan.height, plan.scale
+        )
+        lines = (shlex.join(step.command) for step in public.steps if step.key != "report")
+        return validate_command_log("\n".join(lines) + "\n") + "\n"
+    except CompatibilityEvidenceError as exc:
+        raise CompatibilityWorkflowError(f"Cannot publish compatibility commands: {exc}") from exc
 
 
 def _run_doctor_step(
@@ -864,6 +904,7 @@ def run_workflow(
     executor: Callable[[Sequence[str]], None] = run_streaming_command,
 ) -> WorkflowPaths:
     """Execute a compatibility plan with strict resumability."""
+    public_commands = _public_command_log(plan)
     if plan.options.dry_run:
         print_dry_run(plan)
         return plan.paths
@@ -882,8 +923,9 @@ def run_workflow(
         resume=plan.options.resume,
     )
     remaining_steps = plan.steps[1:]
+    with staged_outputs([plan.paths.commands]) as staged:
+        staged[plan.paths.commands].write_text(public_commands, encoding="utf-8")
     state.reconcile(remaining_steps, plan.paths.root)
-    _write_commands(plan)
     completed = set(state.completed_keys)
     for index, step in enumerate(remaining_steps, start=2):
         if step.key in completed:

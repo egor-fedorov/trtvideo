@@ -59,7 +59,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Added two explicit policies for progressive HEVC Main10 PQ/HLG inputs:
   `--hdr-mode preserve` requires a hash-bound HDR model declaration and produces
   Main10 with verified color and static HDR signalling; `--hdr-mode tonemap`
-  converts to 100-nit SDR BT.709 before inference with an SDR model.
+  converts to 100-nit SDR BT.709 before inference with an SDR model. Compatibility
+  reports accept declared SDR-capable engines but do not validate HDR domains.
 - Added native Linux x86_64 processing and demo installs with the `gpu` and
   `demo` Python extras. The environment doctor works without Docker and checks
   FFmpeg and ffprobe. Docker remains the benchmark and compatibility reference.
@@ -156,8 +157,16 @@ Before `1.0.0`, use pragmatic semantic versioning:
   cache or manifest. A requested cache must be successfully serialized.
 - Compatibility resume verifies external ONNX weights and the physical GPU
   used for the run. Older journals require a new output directory.
+- `compatibility-check` reads the scale written by `export-onnx`. Dynamic
+  models carrying this metadata no longer need a redundant `--scale`, and
+  conflicting scale declarations are rejected before engine building.
 - Compatibility input preparation rejects overlapping paths and preserves the
   previous video and manifest on failure.
+- Compatibility checks no longer fail at the reporting step merely because the
+  model or workspace is in a home directory. Generated public commands use
+  portable paths; execution and resume still use the original paths.
+- Compatibility reports now reject negative export errors (including RMSE),
+  matching the checks already applied to cached exports.
 - Benchmarks reject unavailable throttle telemetry and insufficient real power
   readings. A configurable per-process deadline prevents stalled runs from
   blocking a campaign indefinitely.

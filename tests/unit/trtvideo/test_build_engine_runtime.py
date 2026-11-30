@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from trtvideo.cli import build_engine
+from trtvideo.compatibility.evidence import CompatibilityEvidenceError, engine_evidence
 from trtvideo.runtime.build_device import BuildDevice
 
 
@@ -79,7 +80,7 @@ def native(monkeypatch, tmp_path, make_weighted_onnx):
     )
 
 
-def run_build(native, *, dynamic=False, timing_cache=True):
+def run_build(native, *, dynamic=False, timing_cache=True, color_domains=()):
     shapes = {}
     if dynamic:
         native.input.shape = (-1, 3, -1, -1)
@@ -94,6 +95,7 @@ def run_build(native, *, dynamic=False, timing_cache=True):
         **shapes,
         timing_cache_path=str(native.cache_path) if timing_cache else None,
         manifest_path=str(native.manifest_path),
+        color_domains=color_domains,
     )
 
 
@@ -127,6 +129,22 @@ def test_builder_writes_engine_cache_and_unchanged_manifest_contract(native, dyn
     else:
         native.builder.create_optimization_profile.assert_not_called()
         assert manifest["input_profile"] is None
+
+
+@pytest.mark.parametrize("domains", [(), ("sdr",), ("sdr", "bt2020-hlg")])
+def test_sdr_compatibility_reads_builder_color_contract(native, domains):
+    assert run_build(native, color_domains=domains)
+    manifest = json.loads(native.manifest_path.read_text())
+    evidence, _spec = engine_evidence(native.engine_path)
+    assert evidence["preprocess"] == manifest["preprocess_version"]
+    assert evidence["postprocess"] == manifest["postprocess_version"]
+    assert evidence.get("model_color_domains") == manifest.get("model_color_domains")
+
+
+def test_sdr_compatibility_rejects_hdr_only_builder_output(native):
+    assert run_build(native, color_domains=("bt2020-pq",))
+    with pytest.raises(CompatibilityEvidenceError, match="SDR"):
+        engine_evidence(native.engine_path)
 
 
 @pytest.mark.parametrize(

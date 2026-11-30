@@ -7,6 +7,8 @@ model author supports on **both** input and output: `sdr`, `bt2020-pq`, or
 not linear luminance, and are independent declarations. No flag or a legacy
 engine means SDR only. A declaration is stored in the engine's SHA-256-bound
 JSON sidecar and is not a certification of perceptual quality.
+Compatibility reports check SDR BT.709 only: an explicit declaration must
+include `sdr`. A successful report does not validate any declared HDR domains.
 
 This document defines the model boundary supported by the current production
 video runtime. It separates structural compatibility, source-export
@@ -80,16 +82,23 @@ docker run --rm --gpus all \
   --output-dir compatibility-report
 ```
 
-The bind mount is also the container working directory, and generated paths are
-deliberately relative to it. The terminal output and `commands.txt` therefore
-refer to the same paths from the host directory after the container exits,
-without embedding a contributor-specific absolute home directory.
+The terminal and `--dry-run` show the actual paths used for execution. In the
+example above they are relative to the bind mount, so they also work from the
+host directory. Absolute paths, including home directories, are fine too.
+
+The generated `commands.txt` and issue body preserve the flags and filenames
+but use a portable layout. To replay those commands from a new directory, put
+the source model under `models/` (keep external ONNX weights alongside it at
+their original relative paths), and any custom input under `videos/`.
+Generated files go under `compatibility-report/`. Filenames are public: do
+not include private information in them. The local resume journal contains
+the original paths and GPU identity; do not attach it to the issue.
 
 The immutable image identity is embedded at release build time; no
 `TRTVIDEO_IMAGE_REF` override is needed. The command announces a 10-30 minute
 model/GPU-dependent estimate, streams child output, prints a fixed `N/total`
-step bar, and emits an append-only heartbeat every 30 seconds. It writes exact
-commands automatically and retains the prepared input, ONNX, conformance
+step bar, and emits an append-only heartbeat every 30 seconds. It writes the
+command log automatically and retains the prepared input, ONNX, conformance
 evidence, engine and sidecar, timing cache, processed MP4, JSON report, and
 issue-ready Markdown.
 
@@ -126,8 +135,10 @@ a fresh directory.
 For an existing ONNX graph, replace `--checkpoint` with `--onnx`. A fully static
 graph supplies its own input resolution and is passed directly to
 `build-engine`, and this route works in the narrower production image. A dynamic
-graph is prepared as mixed FP16 in model-tools and requires `--scale N` unless
-scale metadata proves the value. A custom `--input` must be SDR BT.709, is
+graph is prepared as mixed FP16 in model-tools. Pass `--scale N` if it lacks
+scale metadata. The checker reads the exporter's `trtvideo.scale` property and
+also accepts the older `trtvideo.upscale_scale` spelling. If both are present,
+they must agree. A custom `--input` must be SDR BT.709, is
 normalized to the media contract at its native resolution, and must match a
 static ONNX input shape. HDR and non-BT.709 inputs are rejected rather than
 silently relabeled.
@@ -299,6 +310,10 @@ numerical thresholds:
 | Maximum absolute error | `<= 0.0001` |
 | RMSE | `<= 0.00001` |
 | PSNR | `>= 80 dB` |
+
+Cached exports and public compatibility reports apply the same checks to the
+recorded metrics: all five must be finite numbers, and maximum absolute error,
+mean absolute error, RMSE, and relative L2 error must be non-negative.
 
 The exporter also rejects the incompatible `SpaceToDepth` lowering for
 PyTorch `pixel_unshuffle`. It infers the uniform integer scale from the source

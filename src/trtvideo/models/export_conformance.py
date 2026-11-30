@@ -221,6 +221,33 @@ def write_conformance_report(path: Path, report: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def validate_export_metrics(metrics: object) -> dict[str, float]:
+    """Validate recorded probe metrics and return only the public numeric fields."""
+    if not isinstance(metrics, dict):
+        raise ExportConformanceError("Export-conformance metrics are missing")
+    checked: dict[str, float] = {}
+    for name in ("max_abs", "mean_abs", "rmse", "relative_l2", "psnr_db"):
+        value = metrics.get(name)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise ExportConformanceError(f"Export-conformance metric {name!r} must be numeric")
+        try:
+            number = float(value)
+        except OverflowError as exc:
+            raise ExportConformanceError(f"Export-conformance metric {name!r} is too large") from exc
+        if not math.isfinite(number):
+            raise ExportConformanceError(f"Export-conformance metric {name!r} must be finite")
+        if name != "psnr_db" and number < 0:
+            raise ExportConformanceError(f"Export-conformance metric {name!r} cannot be negative")
+        checked[name] = number
+    if checked["max_abs"] > EXPORT_MAX_ABS_THRESHOLD:
+        raise ExportConformanceError("Export-conformance max_abs exceeds its threshold")
+    if checked["rmse"] > EXPORT_RMSE_THRESHOLD:
+        raise ExportConformanceError("Export-conformance RMSE exceeds its threshold")
+    if checked["psnr_db"] < EXPORT_MIN_PSNR_DB:
+        raise ExportConformanceError("Export-conformance PSNR is below its threshold")
+    return checked
+
+
 def validate_conformance_report(
     report: dict[str, Any],
     *,
@@ -293,25 +320,7 @@ def validate_conformance_report(
         raise ExportConformanceError("Export-conformance candidate is invalid")
     if comparison.get("thresholds") != expected_thresholds:
         raise ExportConformanceError("Export-conformance thresholds do not match")
-    metrics = comparison.get("metrics")
-    if not isinstance(metrics, dict):
-        raise ExportConformanceError("Export-conformance metrics are missing")
-    for name in ("max_abs", "mean_abs", "rmse", "relative_l2", "psnr_db"):
-        value = metrics.get(name)
-        if (
-            not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or not math.isfinite(value)
-        ):
-            raise ExportConformanceError(f"Export-conformance metric {name!r} is invalid")
-    if any(metrics[name] < 0 for name in ("max_abs", "mean_abs", "rmse", "relative_l2")):
-        raise ExportConformanceError("Export-conformance error metrics cannot be negative")
-    if metrics["max_abs"] > EXPORT_MAX_ABS_THRESHOLD:
-        raise ExportConformanceError("Export-conformance max_abs exceeds its threshold")
-    if metrics["rmse"] > EXPORT_RMSE_THRESHOLD:
-        raise ExportConformanceError("Export-conformance RMSE exceeds its threshold")
-    if metrics["psnr_db"] < EXPORT_MIN_PSNR_DB:
-        raise ExportConformanceError("Export-conformance PSNR is below its threshold")
+    validate_export_metrics(comparison.get("metrics"))
 
     expected_tools = tool_versions if tool_versions is not None else export_tool_versions()
     if report.get("tools") != expected_tools:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import shlex
 import struct
 import subprocess
 import sys
@@ -11,6 +13,7 @@ from types import SimpleNamespace
 import onnx
 import pytest
 
+from trtvideo.compatibility.evidence import command_evidence
 from trtvideo.compatibility.workflow import (
     CompatibilityOptions,
     CompatibilityWorkflowError,
@@ -178,7 +181,7 @@ def _fake_onnx_model(
     input_shape: tuple[int | None, ...],
     output_shape: tuple[int | None, ...],
     *,
-    scale: str | None = None,
+    metadata: dict[str, str] | None = None,
     input_type: int = 1,
     output_type: int = 1,
 ) -> SimpleNamespace:
@@ -197,13 +200,12 @@ def _fake_onnx_model(
             ),
         )
 
-    metadata = [] if scale is None else [SimpleNamespace(key="trtvideo.upscale_scale", value=scale)]
     return SimpleNamespace(
         graph=SimpleNamespace(
             input=[tensor("input", input_shape, input_type)],
             output=[tensor("output", output_shape, output_type)],
         ),
-        metadata_props=metadata,
+        metadata_props=[SimpleNamespace(key=k, value=v) for k, v in (metadata or {}).items()],
     )
 
 
@@ -226,15 +228,24 @@ def test_inspect_onnx_contract_infers_static_scale(
     assert contract.scale == 2
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"trtvideo.scale": "4"},
+        {"trtvideo.upscale_scale": "4"},
+        {"trtvideo.scale": "4", "trtvideo.upscale_scale": "4"},
+    ],
+)
 def test_inspect_onnx_contract_reads_dynamic_scale_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    metadata: dict[str, str],
 ) -> None:
     source = _source(tmp_path, ".onnx")
     model = _fake_onnx_model(
         (1, 3, None, None),
         (1, 3, None, None),
-        scale="4",
+        metadata=metadata,
     )
     monkeypatch.setitem(
         sys.modules,
@@ -248,19 +259,30 @@ def test_inspect_onnx_contract_reads_dynamic_scale_metadata(
     assert contract.scale == 4
 
 
-def test_inspect_onnx_contract_rejects_conflicting_scale_metadata(
+@pytest.mark.parametrize(
+    ("metadata", "error"),
+    [
+        ({"trtvideo.scale": "4"}, "shape and scale metadata disagree"),
+        ({"trtvideo.scale": "2", "trtvideo.upscale_scale": "4"}, "scale metadata keys disagree"),
+        ({"trtvideo.scale": "not-an-integer"}, "trtvideo.scale"),
+        ({"trtvideo.scale": "0"}, "positive"),
+    ],
+)
+def test_inspect_onnx_contract_rejects_invalid_scale_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    metadata: dict[str, str],
+    error: str,
 ) -> None:
     source = _source(tmp_path, ".onnx")
-    model = _fake_onnx_model((1, 3, 720, 1280), (1, 3, 1440, 2560), scale="4")
+    model = _fake_onnx_model((1, 3, 720, 1280), (1, 3, 1440, 2560), metadata=metadata)
     monkeypatch.setitem(
         sys.modules,
         "onnx",
         SimpleNamespace(load=lambda path, load_external_data: model),
     )
 
-    with pytest.raises(CompatibilityWorkflowError, match="disagree"):
+    with pytest.raises(CompatibilityWorkflowError, match=error):
         inspect_onnx_contract(source)
 
 
@@ -438,6 +460,86 @@ def _artifact_executor(plan, executed: list[str]):
                 output.write_bytes(f"{step.key}:{output.name}".encode())
 
     return execute
+
+
+@pytest.mark.parametrize(
+    ("home", "source_format", "contract"),
+    [
+        ("home/alice", "checkpoint", None),
+        ("Users/alice", "onnx", _static_contract()),
+        ("root", "onnx", _dynamic_contract(4)),
+    ],
+)
+def test_public_commands_use_portable_paths_but_execute_original_plan(
+    tmp_path, home, source_format, contract
+):
+    private = tmp_path / home / "private project"
+    private.mkdir(parents=True)
+    options = _options(private, source_format=source_format)
+    source = options.source_artifact.rename(
+        private / ("it's my model" + options.source_artifact.suffix)
+    )
+    if source_format == "onnx":
+        onnx.save(onnx.helper.make_model(onnx.helper.make_graph([], "graph", [], [])), source)
+    video = private / "my clip.mp4"
+    video.write_bytes(b"custom input")
+    plan = build_plan(
+        replace(options, source_artifact=source, input_video=video, verbose=True),
+        onnx_inspector=lambda _: contract,
+        video_probe=lambda _: (640, 480),
+    )
+    run_workflow(plan, doctor_runner=lambda **_: _doctor(), executor=_artifact_executor(plan, []))
+
+    log = command_evidence(plan.paths.commands)
+    assert str(tmp_path) not in log and "private project" not in log
+    commands = [shlex.split(line) for line in log.splitlines()]
+    assert len(commands) == len(plan.steps) - 1
+    published_source = str(Path("models") / source.name)
+    assert any(published_source in argv for argv in commands)
+    assert "videos/my clip.mp4" in commands[1]
+    assert (
+        commands[-1][commands[-1].index("--engine") + 1]
+        == "compatibility-report/engine/model.engine"
+    )
+    assert commands[-1][-1] == "--verbose"
+    if contract and contract.dynamic:
+        prepare = next(argv for argv in commands if argv[0] == "prepare-onnx")
+        assert prepare[prepare.index("--scale") + 1] == "4"
+    actual = json.loads(plan.paths.state.read_text())["context"]["commands"]
+    assert actual == [list(step.command) for step in plan.steps]
+    assert any(str(source) in argv for argv in actual) and str(video) in actual[1]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_sensitive_public_filename_is_rejected_before_doctor(tmp_path, dry_run):
+    options = _options(tmp_path)
+    source = options.source_artifact.rename(tmp_path / "secret=example.pth")
+    plan = build_plan(replace(options, source_artifact=source, dry_run=dry_run))
+    with pytest.raises(CompatibilityWorkflowError, match="inline credential"):
+        run_workflow(plan, doctor_runner=lambda **_: pytest.fail("doctor must not run"))
+    assert not options.output_dir.exists()
+
+
+def test_resume_refreshes_old_public_report_without_rerunning_gpu_steps(tmp_path):
+    options = _options(tmp_path)
+    plan = build_plan(options)
+    executed: list[str] = []
+    executor = _artifact_executor(plan, executed)
+    run_workflow(plan, doctor_runner=lambda **_: _doctor(), executor=executor)
+
+    # Older journals bound the two reports, but not the command log embedded in them.
+    state = json.loads(plan.paths.state.read_text())
+    report = state["completed_steps"][-1]
+    report["artifacts"] = [a for a in report["artifacts"] if a["path"] != "commands.txt"]
+    plan.paths.state.write_text(json.dumps(state))
+    plan.paths.commands.write_text("export-onnx --model_path /home/alice/model.pth")
+
+    resumed = build_plan(replace(options, resume=True))
+    for expected in (["report"], []):
+        executed.clear()
+        run_workflow(resumed, doctor_runner=lambda **_: _doctor(), executor=executor)
+        assert executed == expected
+        assert "models/model.pth" in command_evidence(plan.paths.commands)
 
 
 def test_resume_skips_valid_steps_and_reruns_changed_artifact_chain(
