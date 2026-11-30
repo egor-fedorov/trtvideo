@@ -15,6 +15,35 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - What remains after the output is committed
+
+The benchmark interval `reporting_started_to_process_finished` starts **after**
+the MP4 is committed and ends when the parent reaps the CLI process. For Madrid
+SPAN 720p it was [159 ms on the 4090](../benchmarks/results/rtx-4090/tuned.json)
+and [154 ms on the 3090](../benchmarks/results/rtx-3090/tuned.json). Neither
+number measures the cost of printing the report alone.
+
+On the RTX 4060 Ti at `140278c`, five alternating pairs of fresh processes per
+model encoded the first 17 frames of Madrid 720p. Both arms used the benchmark
+flags (quiet, lifecycle JSON, no profiling) and the benchmark runner's external
+wait. Only the diagnostic arm added timestamps inside the child. Medians in ms:
+
+| Model | Whole interval, unmodified CLI | Whole interval, instrumented | Reporting | End of reporting to pipeline return | CLI return to process exit |
+|---|---:|---:|---:|---:|---:|
+| SPAN | 154.4 | 171.7 | 0.14 | 20.9 | 148.1 |
+| RealESRGAN | 208.9 | 224.6 | 0.16 | 91.4 | 134.1 |
+
+Three additional runs per model enabled the human summary and result JSON:
+reporting took about 0.3 ms. Releasing the pipeline's runtime-engine reference
+took 4.7 ms for SPAN versus 80.5 ms for RealESRGAN. Most of the remaining
+time was **after** the CLI returned; these markers cannot distinguish Python
+finalization, native libraries and OS cleanup there. A single 1000-frame SPAN
+pair measured 149.5 ms unmodified and 161.5 ms instrumented for the whole
+interval. Output hashes matched across arms, and packet timestamps and
+durations matched the source. Keep normal resource release and process-lifetime
+FPS; no runtime or benchmark change is justified by these timings.
+[Per-process evidence](measurements/2026-12-01-process-exit.json).
+
 ## 2026-12-01 - One final stream probe for HDR outputs
 
 On the RTX 4060 Ti setup below, HDR preserve and tonemap read the same staged
