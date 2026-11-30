@@ -22,6 +22,7 @@ from trtvideo.models.export_conformance import (
     EXPORT_RMSE_THRESHOLD,
     ExportConformanceError,
     infer_upscale_scale,
+    validate_export_metrics,
 )
 from trtvideo.models.manifest import ModelSpec, TensorDType, make_upscale_model_spec
 from trtvideo.models.onnx_bundle import (
@@ -235,15 +236,6 @@ def engine_evidence(engine_path: Path) -> tuple[dict[str, Any], ModelSpec]:
     return summary, spec
 
 
-def _finite_number(value: Any, label: str) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise CompatibilityEvidenceError(f"{label} must be numeric")
-    number = float(value)
-    if not (-float("inf") < number < float("inf")):
-        raise CompatibilityEvidenceError(f"{label} must be finite")
-    return number
-
-
 def conformance_evidence(
     path: Path,
     *,
@@ -294,10 +286,6 @@ def conformance_evidence(
     comparison = report.get("comparison")
     if not isinstance(comparison, dict):
         raise CompatibilityEvidenceError("Export-conformance comparison is missing")
-    thresholds = comparison.get("thresholds")
-    metrics = comparison.get("metrics")
-    if not isinstance(thresholds, dict) or not isinstance(metrics, dict):
-        raise CompatibilityEvidenceError("Export-conformance metrics are missing")
     if comparison.get("reference") != "pytorch-fp32":
         raise CompatibilityEvidenceError("Export-conformance reference is unsupported")
     if comparison.get("candidate") != "onnxruntime-cpu-fp32":
@@ -307,18 +295,12 @@ def conformance_evidence(
         "rmse": EXPORT_RMSE_THRESHOLD,
         "min_psnr_db": EXPORT_MIN_PSNR_DB,
     }
-    if thresholds != canonical_thresholds:
+    if comparison.get("thresholds") != canonical_thresholds:
         raise CompatibilityEvidenceError("Export-conformance thresholds are not canonical")
-    sanitized_metrics = {
-        name: _finite_number(metrics.get(name), f"Conformance {name}")
-        for name in ("max_abs", "mean_abs", "rmse", "relative_l2", "psnr_db")
-    }
-    if (
-        sanitized_metrics["max_abs"] > EXPORT_MAX_ABS_THRESHOLD
-        or sanitized_metrics["rmse"] > EXPORT_RMSE_THRESHOLD
-        or sanitized_metrics["psnr_db"] < EXPORT_MIN_PSNR_DB
-    ):
-        raise CompatibilityEvidenceError("Export-conformance metrics exceed their thresholds")
+    try:
+        sanitized_metrics = validate_export_metrics(comparison.get("metrics"))
+    except ExportConformanceError as exc:
+        raise CompatibilityEvidenceError(str(exc)) from exc
 
     tools = report.get("tools")
     if not isinstance(tools, dict):

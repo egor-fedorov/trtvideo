@@ -311,6 +311,10 @@ numerical thresholds:
 | RMSE | `<= 0.00001` |
 | PSNR | `>= 80 dB` |
 
+Cached exports and public compatibility reports apply the same checks to the
+recorded metrics: all five must be finite numbers, and maximum absolute error,
+mean absolute error, RMSE, and relative L2 error must be non-negative.
+
 The exporter also rejects the incompatible `SpaceToDepth` lowering for
 PyTorch `pixel_unshuffle`. It infers the uniform integer scale from the source
 probe and requires every requested full-size ONNX graph to preserve that scale.

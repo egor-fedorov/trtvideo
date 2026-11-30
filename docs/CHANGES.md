@@ -162,6 +162,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Compatibility checks no longer fail at the reporting step merely because the
   model or workspace is in a home directory. Generated public commands use
   portable paths; execution and resume still use the original paths.
+- Compatibility reports now reject negative export errors (including RMSE),
+  matching the checks already applied to cached exports.
 - Benchmarks reject unavailable throttle telemetry and insufficient real power
   readings. A configurable per-process deadline prevents stalled runs from
   blocking a campaign indefinitely.
