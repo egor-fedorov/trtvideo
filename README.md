@@ -848,6 +848,7 @@ ONNX files. It does not build a TensorRT engine; engines must be built on the GP
 used for the benchmark.
 
 ```bash
+make -C benchmarks build
 make -C benchmarks prepare
 make -C benchmarks verify
 ```
@@ -860,19 +861,22 @@ are documented in
 ### 6. Benchmark
 
 Benchmark tools and the NVML dependency are excluded from the production image.
-Build the separate image first, then run the benchmark after building the engine
-on the selected benchmark GPU:
+After preparing the assets above, build the engine on the selected benchmark
+GPU and run a short infrastructure check. The 120-frame clip is too short to
+judge average bitrate; the full run below enforces that check.
 
 ```bash
-make -C benchmarks build
+ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine
+make -C benchmarks build-project-engine VARIANT=720p ENGINE="$ENGINE"
+make -C benchmarks run-project VARIANT=720p ENGINE="$ENGINE" \
+  PROJECT_OUTPUT_DIR=artefacts/benchmarks/manual-smoke/realesrgan-720p \
+  ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0 --skip-bitrate-validation"
 ```
 
 Canonical project-only regression run:
 
 ```bash
-make -C benchmarks run-project \
-  VARIANT=1080p \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine
+make -C benchmarks run-project VARIANT=720p ENGINE="$ENGINE"
 ```
 
 The runner uses a separate workload-defined warmup process (30 frames for
@@ -880,15 +884,6 @@ RealESRGAN, 100 for SPAN) followed by at least three measured processes of 1000
 frames each. If FPS spread exceeds 5%, it runs two additional processes. The
 regular benchmark does not enable `--profile`; it measures wall time from child
 `trtvideo` startup through encode, flush, mux, and process exit.
-
-Run a short infrastructure check before the full benchmark:
-
-```bash
-make -C benchmarks run-project \
-  VARIANT=720p \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine \
-  ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0"
-```
 
 Artifacts are written to `artefacts/benchmarks/`: suite/run manifests, child
 logs, and raw NVML samples. A manifest includes end-to-end FPS, lifecycle and CPU

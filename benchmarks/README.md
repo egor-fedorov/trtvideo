@@ -305,7 +305,7 @@ rather than editing its configuration to make `--resume` accept it.
 RealESRGAN is the default workload:
 
 ```bash
-make build
+make -C benchmarks build
 make -C benchmarks prepare
 make -C benchmarks verify
 ```

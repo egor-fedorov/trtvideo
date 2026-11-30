@@ -109,7 +109,9 @@ For the native path, build the sdist and wheel with
 Run `bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist` on the native
 Linux GPU host. It installs the wheel with the `gpu` extra in a fresh Python
 3.12 venv outside the checkout, checks the installed doctor, builds a small
-static ONNX, processes eight frames and probes the resulting MP4. Set
+static ONNX, processes eight frames and probes the resulting MP4. The same
+venv must compile the packaged `p010.cu` with NVRTC, launch its HDR light-level
+kernel and return the expected peak and average. Set
 `RUNNER_TEMP` to a directory on disk if `/tmp` is a small tmpfs.
 Separately install the wheel's `demo` extra with CPU PyTorch and run the full demo
 twice in the same clean workspace. Both reports must be valid; the second run
@@ -197,6 +199,7 @@ resolution.
 Canonical benchmark assets are prepared and verified without a GPU:
 
 ```bash
+make -C benchmarks build
 make -C benchmarks prepare
 make -C benchmarks verify
 ```
@@ -214,11 +217,21 @@ contracts are covered by unit tests.
 On a GPU host, first run a short runner and validation smoke test:
 
 ```bash
-make -C benchmarks build
-make -C benchmarks run-project \
-  VARIANT=720p \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine \
-  ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0"
+ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine
+make -C benchmarks build-project-engine VARIANT=720p ENGINE="$ENGINE"
+make -C benchmarks run-project VARIANT=720p ENGINE="$ENGINE" \
+  PROJECT_OUTPUT_DIR=artefacts/benchmarks/manual-smoke/realesrgan-720p \
+  ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0 --skip-bitrate-validation"
+```
+
+Only this short smoke skips average-bitrate validation. Canonical performance
+and product-output runs keep it enabled.
+
+To run just the HDR suite the same way as the release gate, from the checkout:
+
+```bash
+docker run --rm --gpus all --network none -v "$PWD/tests/gpu:/checks:ro" -w /checks \
+  trtvideo:latest python3 -B -m unittest -v check_hdr_color
 ```
 
 The release GPU smoke test generates tiny PQ/HLG Main10 clips rather than
@@ -398,7 +411,9 @@ without registry credentials, the Docker socket, or a source-code override.
 A published GitHub release uses one trusted `trtvideo-release` GPU runner. Each
 package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
 pass the packaging checks, anonymous pulls and GPU gate before either package
-gets version or commit tags. Only the current stable GitHub release updates
+gets version or commit tags. The digest records, including the installed
+FFmpeg, x264 and x265 runtime packages from the production candidate, must
+also be ready before tagging. Only the current stable GitHub release updates
 `latest`, after both sets of immutable tags have been verified in the registry.
 See the Actions summary for the digests, GPU, driver and test outcome.
 

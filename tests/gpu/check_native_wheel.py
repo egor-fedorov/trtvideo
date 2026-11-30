@@ -4,17 +4,41 @@ import json
 import subprocess
 import sys
 import unittest
-from ctypes import string_at
+from ctypes import addressof, c_int, c_uint64, c_void_p, sizeof, string_at
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from check_onnx_provenance import write_input, write_model
-from cuda.bindings import driver
+from cuda.bindings import driver, runtime
+
+from trtvideo.video.nvcodec.hdr_kernels import HdrKernels
 
 
 class NativeWheelTest(unittest.TestCase):
+    def test_installed_hdr_kernel(self):
+        # Two pixels: sum 4 nits, peak 3 nits, in the kernel's fixed-point units.
+        totals = (c_uint64 * 4)(4 * 256, 3 * 256, 0, 0)
+        ok = runtime.cudaError_t.cudaSuccess
+        status, ptr = runtime.cudaMalloc(sizeof(totals))
+        self.assertEqual(status, ok)
+        self.addCleanup(runtime.cudaFree, ptr)
+        kind = runtime.cudaMemcpyKind
+        self.assertEqual(
+            runtime.cudaMemcpy(ptr, addressof(totals), sizeof(totals), kind.cudaMemcpyHostToDevice),
+            (ok,),
+        )
+        kernels = HdrKernels(0, 0)
+        self.addCleanup(kernels.close)
+        kernels.launch("light_frame", 1, 1, c_void_p(ptr), c_int(2))
+        self.assertEqual(runtime.cudaDeviceSynchronize(), (ok,))
+        self.assertEqual(
+            runtime.cudaMemcpy(addressof(totals), ptr, sizeof(totals), kind.cudaMemcpyDeviceToHost),
+            (ok,),
+        )
+        self.assertEqual(list(totals), [0, 0, 3, 2])
+
     def test_installed_gpu_profile(self):
         self.assertIsNone(find_spec("torch"), "the gpu extra should not install PyTorch")
         scripts = Path(sys.executable).parent
