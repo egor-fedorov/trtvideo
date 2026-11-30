@@ -439,6 +439,95 @@ def test_lossy_video_properties_fail_preflight(tmp_path, reason):
     assert not list(tmp_path.glob(".*.partial.*"))
 
 
+@pytest.mark.parametrize("language", [None, "ita"])
+def test_mp4_preflight_and_final_track_verification(tmp_path, monkeypatch, language):
+    source, output = tmp_path / "source.mp4", tmp_path / "output.mp4"
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=128x72:r=24:d=0.25",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            *(["-metadata:s:v:0", f"language={language}"] if language else []),
+            str(source),
+        ]
+    )
+    info = probe_video(source)
+    assert info.mp4_copy_candidate
+
+    commands = []
+    real_run = subprocess.run
+
+    def observe(cmd, **kwargs):
+        commands.append(cmd)
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    with AtomicOutputTransaction(
+        str(source),
+        str(output),
+        preserve_chapters=True,
+        mp4_copy_candidate=info.mp4_copy_candidate,
+        track_properties=info.track_properties,
+    ) as stage:
+        cmd = commands[0]
+        assert cmd[0] == "ffmpeg"
+        assert cmd[cmd.index("-frames:v") + 1] == "1"
+        if language:
+            assert "lavfi" in cmd and [c[0] for c in commands] == ["ffmpeg", "ffprobe"]
+        else:
+            assert cmd[cmd.index("-c:v") + 1] == "copy" and len(commands) == 1
+        remux_track(
+            source,
+            source,
+            stage,
+            start=Fraction(0),
+            end=None,
+            color_args=[],
+            track_properties=info.track_properties,
+        )
+        assert commands[-1][0] == "ffprobe" and commands[-1][-1] == str(stage)
+    assert probe_video(output).track_properties == info.track_properties
+
+
+def test_preflight_validates_the_requested_suffix_before_replacing_a_symlink(tmp_path):
+    source, old, output = (tmp_path / name for name in ("source.mp4", "old.mp4", "out.webm"))
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x64:d=0.1",
+            "-c:v",
+            "libx264",
+            str(source),
+        ]
+    )
+    old.write_bytes(b"keep")
+    output.symlink_to(old)
+    with (
+        pytest.raises(MediaPreservationError, match="output container"),
+        AtomicOutputTransaction(
+            str(source),
+            str(output),
+            preserve_chapters=True,
+            mp4_copy_candidate=probe_video(source).mp4_copy_candidate,
+        ),
+    ):
+        pytest.fail("H.264 is not a WebM video codec")
+    assert output.is_symlink() and old.read_bytes() == b"keep"
+
+
 def test_timed_remux_keeps_all_vfr_pts_longer_audio_and_faststart(tmp_path: Path) -> None:
     source, track, out = (tmp_path / name for name in ("source.mp4", "track.mp4", "out.mp4"))
     _run(

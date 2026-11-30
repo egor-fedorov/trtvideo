@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,24 @@ from trtvideo.video.metadata import VideoMetadata, VideoTrackProperties
 
 class VideoProbeError(RuntimeError):
     """Raised when FFprobe cannot produce valid primary-stream metadata."""
+
+
+_MP4_FORMAT_TAGS = {"major_brand", "minor_version", "compatible_brands", "encoder"}
+_MP4_VIDEO_TAGS = {"language", "handler_name", "vendor_id", "encoder"}
+
+
+def _plain_h264_track(info: VideoMetadata, stream: dict[str, Any]) -> bool:
+    disposition = stream.get("disposition")
+    return (
+        info.codec_name == "h264"
+        and info.pix_fmt == "yuv420p"
+        and info.geometry == DisplayGeometry()
+        and not info.stream_side_data
+        and stream.get("tags", {}).keys() <= _MP4_VIDEO_TAGS
+        and isinstance(disposition, dict)
+        and disposition.get("attached_pic") == 0
+        and not any(value for key, value in disposition.items() if key != "default")
+    )
 
 
 def _parse_optional_int(value: Any) -> int | None:
@@ -69,8 +88,8 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
         "quiet",
         "-print_format",
         "json",
-        "-show_streams",
-        "-show_format",
+        "-show_entries",
+        "stream:format:chapter=id",
         str(input_path),
     ]
     try:
@@ -98,7 +117,19 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
         raise VideoProbeError("FFprobe output does not contain a stream list")
     for stream in streams:
         if isinstance(stream, dict) and stream.get("codec_type") == "video":
-            return _video_metadata(stream, container_bit_rate)
+            info = _video_metadata(stream, container_bit_rate)
+            format_tags = format_payload.get("tags", {})
+            if (
+                Path(input_path).suffix.lower() == ".mp4"
+                and "mp4" in str(format_payload.get("format_name", "")).split(",")
+                and len(streams) == 1
+                and payload.get("chapters") == []
+                and isinstance(format_tags, dict)
+                and format_tags.keys() <= _MP4_FORMAT_TAGS
+                and _plain_h264_track(info, stream)
+            ):
+                return replace(info, mp4_copy_candidate=True)
+            return info
     raise VideoProbeError("No video stream found")
 
 

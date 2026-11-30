@@ -72,3 +72,5 @@ class VideoMetadata:
     field_order: str | None = None
     chroma_location: str | None = None
     stream_side_data: tuple[dict[str, Any], ...] = ()
+    # Confirmed by the whole-container probe, never inferred from the video stream alone.
+    mp4_copy_candidate: bool = False

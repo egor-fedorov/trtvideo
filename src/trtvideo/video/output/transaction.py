@@ -28,6 +28,7 @@ class AtomicOutputTransaction:
         track_properties: VideoTrackProperties = EMPTY_TRACK_PROPERTIES,
         codec: str = "h264",
         main10: bool = False,
+        mp4_copy_candidate: bool = False,
     ) -> None:
         self._input_path = input_path
         self._output_path = output_path
@@ -35,6 +36,7 @@ class AtomicOutputTransaction:
         self._track_properties = track_properties
         self._codec = codec
         self._main10 = main10
+        self._mp4_copy_candidate = mp4_copy_candidate
         self._temporary_path: Path | None = None
 
     def __enter__(self) -> Path:
@@ -45,6 +47,7 @@ class AtomicOutputTransaction:
             track_properties=self._track_properties,
             codec=self._codec,
             main10=self._main10,
+            mp4_copy_candidate=self._mp4_copy_candidate,
         )
         self._temporary_path = create_staging_output(self._output_path)
         return self._temporary_path

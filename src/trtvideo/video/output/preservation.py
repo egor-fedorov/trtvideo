@@ -169,23 +169,60 @@ def preflight_output_container(
     track_properties: VideoTrackProperties = EMPTY_TRACK_PROPERTIES,
     codec: str = "h264",
     main10: bool = False,
+    mp4_copy_candidate: bool = False,
 ) -> None:
     """Fail before inference when copied streams are incompatible with the output."""
-    input_resolved = Path(input_path).resolve()
-    output_resolved = Path(output_path).resolve()
-    if input_resolved == output_resolved:
+    output = Path(output_path)
+    if Path(input_path).resolve() == output.resolve():
         raise MediaPreservationError("input and output paths must be different")
 
-    suffix = output_resolved.suffix
+    # Atomic publication replaces the named entry, not an existing symlink target.
+    suffix = output.suffix.lower()
     if not suffix:
         raise MediaPreservationError(
             "output path must have a container extension such as .mkv or .mp4"
         )
 
-    expected = muxed_track_properties(track_properties, output_resolved)
+    expected = muxed_track_properties(track_properties, output)
     fd, preflight_path = tempfile.mkstemp(prefix="trtvideo-preflight-", suffix=suffix)
     os.close(fd)
     try:
+        if (
+            mp4_copy_candidate
+            and suffix == ".mp4"
+            and codec == "h264"
+            and not main10
+            and not (expected.language or expected.handler_name)
+            and expected.dispositions <= {"default"}
+        ):
+            # Nothing else to preserve. Exercise the real muxer without a dummy encode;
+            # a source packet unsuitable for stream copy need not prevent re-encoding.
+            copy = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-y",
+                    "-i",
+                    input_path,
+                    "-map",
+                    "0:v:0",
+                    "-map_metadata",
+                    "0",
+                    "-map_chapters",
+                    "-1",
+                    *video_track_args(expected),
+                    "-c:v",
+                    "copy",
+                    "-frames:v",
+                    "1",
+                    preflight_path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if copy.returncode == 0:
+                return
         command = build_container_preflight_command(
             input_path=input_path,
             output_path=preflight_path,
@@ -196,9 +233,7 @@ def preflight_output_container(
         )
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode == 0:
-            verify_video_track(
-                expected, probe_video(preflight_path).track_properties, output_resolved
-            )
+            verify_video_track(expected, probe_video(preflight_path).track_properties, output)
             return
 
         details = result.stderr.strip() or "ffmpeg returned no error details"

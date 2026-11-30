@@ -302,8 +302,13 @@ The pipeline uses one media-preservation contract:
 A short FFmpeg preflight runs before TensorRT initialization. If the selected
 container cannot represent one of the copied codecs, the command fails and
 recommends MKV rather than processing the video and failing during final mux.
-Both the preflight and final remux probe the written video track: FFmpeg may
-exit successfully even if a muxer discards a property. MKV keeps distinct title
+For a plain 8-bit H.264 MP4 going to H.264 MP4, preflight stream-copies one
+source packet into a scratch MP4 instead of encoding a synthetic frame.
+This requires a single video stream, no chapters, default display geometry,
+and no special metadata or track properties. Other inputs, and any failed
+packet-copy attempt, take the full encode-and-probe path: FFmpeg may exit
+successfully even if a muxer discards a property. The final remux probes and
+verifies the staged video track on both paths. MKV keeps distinct title
 and handler names. MP4/MOV use one handler name and may mark the single video
 track as default. An absent language and `und` are equivalent, as are an
 absent handler name and the muxer's generic `VideoHandler`.

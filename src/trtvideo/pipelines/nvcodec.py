@@ -159,6 +159,7 @@ class NvcodecPipeline:
             str(self.config.output_path),
             preserve_chapters=self.config.max_frames <= 0,
             track_properties=info.track_properties,
+            mp4_copy_candidate=info.mp4_copy_candidate,
             codec=self.config.codec,
             main10=self._hdr is not None and self._hdr.mode == "preserve",
         )

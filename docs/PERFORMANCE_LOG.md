@@ -15,6 +15,28 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - Shorter preflight for plain H.264 MP4
+
+On the RTX 4060 Ti setup and Madrid SPAN 720p input described below, replacing
+the synthetic encode and scratch-track probe with a one-packet MP4 stream
+copy cut median preflight time from **73.7 to 41.7 ms**. The baseline was
+`88ecfef`; both arms used the same runtime image and engine. Each fresh
+process encoded the first 17 frames to H.264 at a 12 Mbps target. After one
+smoke run per arm, six pairs alternated order; elapsed times are milliseconds.
+
+| Pair (first arm) | Full preflight | Packet preflight | Full process (before / after) |
+|---|---:|---:|---:|
+| 1 (before) | 77.2 | 44.8 | 1627 / 1579 |
+| 2 (after) | 70.6 | 39.6 | 1602 / 1566 |
+| 3 (before) | 72.5 | 41.2 | 1608 / 1546 |
+| 4 (after) | 81.6 | 41.9 | 1621 / 1562 |
+| 5 (before) | 72.9 | 41.5 | 1615 / 1571 |
+| 6 (after) | 74.6 | 44.9 | 1618 / 1587 |
+
+All 14 outputs were byte-identical (SHA-256 `247df3c2ee274b2d123529a36ed8de105231c7bb4e48f8d6e683c627ca981df5`).
+All 17 packet timestamps and durations matched the source. This saves work
+once per eligible process; it is not a frame-loop or comparative FPS result.
+
 ## 2026-12-01 - Earlier decoder batch release did not consistently improve SDR throughput
 
 Local desktop experiment, not a comparative campaign. At `0e95e91`, the SDR
