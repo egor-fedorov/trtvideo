@@ -124,6 +124,7 @@ build:
 build-vstrt: build
 	DOCKER_BUILDKIT=1 docker build \
 		--build-arg BASE_IMAGE="$(BENCHMARK_IMAGE)" \
+		--build-arg PLUGIN_BASE_IMAGE="$(BENCHMARK_BASE_IMAGE)" \
 		-f "$(ROOT)/benchmarks/docker/vstrt.Dockerfile" \
 		-t $(VSTRT_IMAGE) "$(ROOT)"
 
