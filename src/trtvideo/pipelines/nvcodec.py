@@ -25,7 +25,6 @@ from trtvideo.pipelines.reporting import (
     summarize_process_timing,
     write_process_result,
 )
-from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.runtime.errors import EngineError
 from trtvideo.video.color import ColorContractError, ColorTags, SdrColorContract
 from trtvideo.video.hdr import HLG, HdrContract, hdr_contract
@@ -53,6 +52,8 @@ from trtvideo.video.probe import VideoProbeError, last_frame_end, probe_video, v
 if TYPE_CHECKING:
     import cvcuda
     from PyNvVideoCodec import DecodedFrame, PyNvEncoder, ThreadedDecoder
+
+    from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 
 
 class NvcodecPipeline:
@@ -207,6 +208,8 @@ class NvcodecPipeline:
             )
 
     def _execute_pipeline(self, frame_times: list[float]) -> tuple[float, float]:
+        from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
+
         info = self._video_info()
         with self._nvtx.range("trtvideo.initialization"):
             self._log("\nInitializing TensorRT...")

@@ -112,7 +112,6 @@ include = ["trtvideo*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
-addopts = "-q"
 markers = [
     "unit: pure Python tests without GPU/runtime dependencies",
     "docker: Docker smoke tests",
