@@ -82,16 +82,23 @@ docker run --rm --gpus all \
   --output-dir compatibility-report
 ```
 
-The bind mount is also the container working directory, and generated paths are
-deliberately relative to it. The terminal output and `commands.txt` therefore
-refer to the same paths from the host directory after the container exits,
-without embedding a contributor-specific absolute home directory.
+The terminal and `--dry-run` show the actual paths used for execution. In the
+example above they are relative to the bind mount, so they also work from the
+host directory. Absolute paths, including home directories, are fine too.
+
+The generated `commands.txt` and issue body preserve the flags and filenames
+but use a portable layout. To replay those commands from a new directory, put
+the source model under `models/` (keep external ONNX weights alongside it at
+their original relative paths), and any custom input under `videos/`.
+Generated files go under `compatibility-report/`. Filenames are public: do
+not include private information in them. The local resume journal contains
+the original paths and GPU identity; do not attach it to the issue.
 
 The immutable image identity is embedded at release build time; no
 `TRTVIDEO_IMAGE_REF` override is needed. The command announces a 10-30 minute
 model/GPU-dependent estimate, streams child output, prints a fixed `N/total`
-step bar, and emits an append-only heartbeat every 30 seconds. It writes exact
-commands automatically and retains the prepared input, ONNX, conformance
+step bar, and emits an append-only heartbeat every 30 seconds. It writes the
+command log automatically and retains the prepared input, ONNX, conformance
 evidence, engine and sidecar, timing cache, processed MP4, JSON report, and
 issue-ready Markdown.
 

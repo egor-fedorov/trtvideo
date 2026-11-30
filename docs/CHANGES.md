@@ -159,6 +159,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   conflicting scale declarations are rejected before engine building.
 - Compatibility input preparation rejects overlapping paths and preserves the
   previous video and manifest on failure.
+- Compatibility checks no longer fail at the reporting step merely because the
+  model or workspace is in a home directory. Generated public commands use
+  portable paths; execution and resume still use the original paths.
 - Benchmarks reject unavailable throttle telemetry and insufficient real power
   readings. A configurable per-process deadline prevents stalled runs from
   blocking a campaign indefinitely.

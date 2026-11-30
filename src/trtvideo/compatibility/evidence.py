@@ -33,6 +33,7 @@ from trtvideo.models.onnx_bundle import (
 from trtvideo.models.onnx_preparation import validate_preparation
 
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_MAX_COMMAND_BYTES = 16 * 1024
 _SENSITIVE_COMMAND_PATTERNS = (
     (re.compile(r"/(?:home|Users)/[^/\s]+"), "absolute user-home path"),
     (re.compile(r"/root(?:/|\b)"), "root home path"),
@@ -446,13 +447,21 @@ def command_evidence(path: Path) -> str:
     try:
         if not path.is_file():
             raise CompatibilityEvidenceError(f"Command log does not exist: {path.name}")
-        if path.stat().st_size > 16 * 1024:
+        if path.stat().st_size > _MAX_COMMAND_BYTES:
             raise CompatibilityEvidenceError("Command log exceeds 16 KiB")
-        commands = path.read_text(encoding="utf-8").strip()
+        commands = path.read_text(encoding="utf-8")
     except CompatibilityEvidenceError:
         raise
     except (OSError, UnicodeError) as exc:
         raise CompatibilityEvidenceError("Command log must be UTF-8 text") from exc
+    return validate_command_log(commands)
+
+
+def validate_command_log(commands: str) -> str:
+    """Apply the same public-evidence rules to generated and handwritten logs."""
+    if len(commands.encode("utf-8")) > _MAX_COMMAND_BYTES:
+        raise CompatibilityEvidenceError("Command log exceeds 16 KiB")
+    commands = commands.strip()
     if not commands:
         raise CompatibilityEvidenceError("Command log is empty")
     if "\x00" in commands:

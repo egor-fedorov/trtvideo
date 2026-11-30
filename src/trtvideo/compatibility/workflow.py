@@ -9,18 +9,20 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from trtvideo.artifacts import staged_outputs
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     file_identity,
     public_value,
     sha256_file,
+    validate_command_log,
 )
 from trtvideo.compatibility.input import (
     DEFAULT_INPUT_FRAMES,
@@ -360,6 +362,17 @@ def build_plan(
         raise CompatibilityWorkflowError(
             f"Input dimensions must be even for the NV12 media contract, got {width}x{height}"
         )
+    return _resolved_plan(options, contract, width, height, scale)
+
+
+def _resolved_plan(
+    options: CompatibilityOptions,
+    contract: OnnxContract | None,
+    width: int,
+    height: int,
+    scale: int | None,
+) -> CompatibilityPlan:
+    """Construct argv from resolved contracts and paths without probing the filesystem."""
     paths = WorkflowPaths.under(
         options.output_dir,
         width=width,
@@ -645,7 +658,9 @@ def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str,
 
 def _step_artifacts(step: WorkflowStep, root: Path) -> list[dict[str, Any]]:
     artifacts: list[dict[str, Any]] = []
-    for output in step.outputs:
+    # Bind the public report to its command log without making it a cleanup target.
+    files = (*step.outputs, root / "commands.txt") if step.key == "report" else step.outputs
+    for output in files:
         if not output.is_file() or not output.resolve().is_relative_to(root.resolve()):
             raise CompatibilityWorkflowError(
                 f"{step.command_name} is missing an expected workspace artifact: {output}"
@@ -827,10 +842,25 @@ def _print_step(step: WorkflowStep, index: int, total: int) -> None:
     print(f"  $ {shlex.join(step.command)}", file=sys.stderr, flush=True)
 
 
-def _write_commands(plan: CompatibilityPlan) -> None:
-    commands = [step.command for step in plan.steps if step.key != "report"]
-    content = "\n".join(shlex.join(command) for command in commands) + "\n"
-    plan.paths.commands.write_text(content, encoding="utf-8")
+def _public_command_log(plan: CompatibilityPlan) -> str:
+    options = plan.options
+    try:
+        public_value(options.source_artifact.name, "Source artifact filename")
+        if options.input_video is not None:
+            public_value(options.input_video.name, "Input video filename")
+        public_options = replace(
+            options,
+            source_artifact=Path("models") / options.source_artifact.name,
+            input_video=Path("videos") / options.input_video.name if options.input_video else None,
+            output_dir=Path("compatibility-report"),
+        )
+        public = _resolved_plan(
+            public_options, plan.onnx_contract, plan.width, plan.height, plan.scale
+        )
+        lines = (shlex.join(step.command) for step in public.steps if step.key != "report")
+        return validate_command_log("\n".join(lines) + "\n") + "\n"
+    except CompatibilityEvidenceError as exc:
+        raise CompatibilityWorkflowError(f"Cannot publish compatibility commands: {exc}") from exc
 
 
 def _run_doctor_step(
@@ -874,6 +904,7 @@ def run_workflow(
     executor: Callable[[Sequence[str]], None] = run_streaming_command,
 ) -> WorkflowPaths:
     """Execute a compatibility plan with strict resumability."""
+    public_commands = _public_command_log(plan)
     if plan.options.dry_run:
         print_dry_run(plan)
         return plan.paths
@@ -892,8 +923,9 @@ def run_workflow(
         resume=plan.options.resume,
     )
     remaining_steps = plan.steps[1:]
+    with staged_outputs([plan.paths.commands]) as staged:
+        staged[plan.paths.commands].write_text(public_commands, encoding="utf-8")
     state.reconcile(remaining_steps, plan.paths.root)
-    _write_commands(plan)
     completed = set(state.completed_keys)
     for index, step in enumerate(remaining_steps, start=2):
         if step.key in completed:

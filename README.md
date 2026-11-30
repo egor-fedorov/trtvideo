@@ -506,9 +506,10 @@ docker run --rm --gpus all \
 ```
 
 `/work` is deliberately the container working directory and all CLI paths are
-relative to it. They therefore resolve from the host directory where Docker was
-started as well: terminal artifact paths and `commands.txt` remain usable after
-the container exits.
+relative to it, so paths printed to the terminal also resolve from the host
+directory after the container exits. For sharing, `commands.txt` and the issue
+body use a [portable directory layout](docs/MODEL_CONTRACT.md#one-command-compatibility-check)
+instead of your local directories.
 
 Replace `vX.Y.Z` with an immutable release tag; do not use `latest` for
 submitted evidence. A run normally takes 10-30 minutes depending on the model

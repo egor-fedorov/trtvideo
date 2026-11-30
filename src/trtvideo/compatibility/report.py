@@ -176,7 +176,7 @@ def render_issue_markdown(report: dict[str, Any]) -> str:
                 }
             ),
             "",
-            "### Exact preparation and runtime commands",
+            "### Preparation and runtime commands",
             "",
         ]
     )
