@@ -21,7 +21,11 @@ make build-dev
 make test-unit
 ```
 
-Unit tests must not import TensorRT, CV-CUDA, or PyNvVideoCodec.
+Unit tests must not import TensorRT, CV-CUDA, or PyNvVideoCodec. The
+`NvcodecPipeline` orchestration tests check import without site-packages,
+processor and encoder selection for SDR, HDR preservation and tonemapping,
+and rollback when processing and cleanup both fail. Pixel values and real
+codec sessions are checked separately on a GPU.
 
 The production reporting contract is kept in this layer: tests cover versioned
 completion/progress serialization, wall-window ETA calculations, timing-scope
