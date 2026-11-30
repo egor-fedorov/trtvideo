@@ -3,6 +3,7 @@
 import json
 import subprocess
 import unittest
+import weakref
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -45,6 +46,56 @@ def probe(path, stream, *, count_frames=False):
 
 
 class VideoTimestampsTest(unittest.TestCase):
+    def test_completed_pipeline_does_not_keep_gpu_sessions_alive(self):
+        class ObservedPipeline(NvcodecPipeline):
+            def _setup_encoder(self):
+                super()._setup_encoder()
+                self.sessions = {
+                    "decoder": weakref.ref(self._decoder_instance()),
+                    "encoder": weakref.ref(self._encoder_instance()),
+                    "runtime": weakref.ref(self._runtime()),
+                }
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, _ = make_matroska_pair(root)
+            engine = root / "identity.engine"
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            for case, limit in (("eof", 0), ("limit", 3), ("error", 0)):
+                with self.subTest(case=case):
+                    config = ProcessConfig(
+                        engine,
+                        source,
+                        root / f"{case}.mp4",
+                        max_frames=limit,
+                        bitrate_mbps=2,
+                        quiet=True,
+                        result_json_path=root / f"{case}.result.json",
+                        profile_json_path=root / f"{case}.profile.json",
+                    )
+                    pipeline = ObservedPipeline(config)
+                    if case == "error":
+                        with (
+                            patch.object(
+                                pipeline, "_process_frame", side_effect=ValueError("injected")
+                            ),
+                            self.assertRaisesRegex(ValueError, "injected"),
+                        ):
+                            pipeline.run()
+                    else:
+                        pipeline.run()
+                        for path in (config.profile_json_path, config.result_json_path):
+                            self.assertEqual(
+                                json.loads(path.read_text())["processed_frames"], limit or 23
+                            )
+
+                    self.assertEqual(
+                        [name for name, ref in pipeline.sessions.items() if ref() is not None], []
+                    )
+                    self.assertFalse(
+                        any(fd.resolve() == source for fd in Path("/proc/self/fd").iterdir())
+                    )
+
     def test_packet_failure_closes_track_and_allows_retry(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

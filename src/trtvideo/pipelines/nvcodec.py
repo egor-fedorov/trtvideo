@@ -112,6 +112,12 @@ class NvcodecPipeline:
             VideoProbeError,
         ) as exc:
             raise PipelineError(str(exc)) from exc
+        finally:
+            # Reports need the runtime; callers retaining the pipeline afterwards do not.
+            self._decoder = None
+            self._encoder = None
+            self._profiler = None  # Holds runtime.synchronize.
+            self._runtime_engine = None
 
     def _run(self) -> None:
         pipeline_started = time.perf_counter()
