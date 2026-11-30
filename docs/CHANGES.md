@@ -80,6 +80,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Docker development checks run as the invoking user rather than leaving
+  root-owned caches and bytecode in the checkout.
 - Engine builds stop with an explicit error if TensorRT cannot create required
   objects or rejects the requested timing cache or optimization profile, rather
   than continuing with incomplete build settings.
