@@ -9,6 +9,7 @@ from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import cvcuda
 import numpy as np
@@ -17,6 +18,8 @@ from check_binding_strides import _copy_planes
 from cuda.bindings import runtime as cudart
 from hdr_fixtures import HEIGHT, WIDTH, make_clip, make_model, planes
 
+from trtvideo.pipelines.config import PipelineError, ProcessConfig
+from trtvideo.pipelines.nvcodec import NvcodecPipeline
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.color import ColorContractError
 from trtvideo.video.hdr import HLG, PQ, hdr_contract
@@ -396,6 +399,35 @@ class HdrColorTest(unittest.TestCase):
                 )
                 self.assertNotIn(b"Mastering display metadata", probe)
                 self.assertNotIn(b"Content light level metadata", probe)
+
+    def test_missing_final_color_tags_do_not_replace_output(self) -> None:
+        out = self.root / "guarded.mp4"
+        out.write_bytes(b"previous output")
+
+        def missing_primaries(path):
+            return replace(probe_video(path), color_primaries=None)
+
+        for mode, codec, error in (
+            ("preserve", "hevc", "explicit BT.2020"),
+            ("tonemap", "h264", "limited-range 8-bit SDR"),
+        ):
+            with self.subTest(mode=mode):
+                config = ProcessConfig(
+                    self.root / "pq.engine",
+                    self.root / "pq.mp4",
+                    out,
+                    hdr_mode=mode,
+                    codec=codec,
+                    bitrate_mbps=10,
+                    max_frames=3,
+                    quiet=True,
+                )
+                with (
+                    patch("trtvideo.video.output.timed_track.probe_video", missing_primaries),
+                    self.assertRaisesRegex(PipelineError, error),
+                ):
+                    NvcodecPipeline(config).run()
+                self.assertEqual(out.read_bytes(), b"previous output")
 
     def test_wrong_domain_does_not_replace_output(self) -> None:
         out = self.root / "previous.mp4"

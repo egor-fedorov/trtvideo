@@ -592,7 +592,7 @@ class NvcodecPipeline:
                 )
             elif self._hdr:
                 color_args[-1] += ":chroma_sample_loc_type=0"
-            remux_track(
+            observed = remux_track(
                 track,
                 self.config.input_path,
                 self._working_output(),
@@ -604,7 +604,6 @@ class NvcodecPipeline:
                 output_size=(self._runtime().output_w, self._runtime().output_h),
             )
             if expected is not None:
-                observed = probe_video(self._working_output())
                 contract = hdr_contract(
                     observed, "preserve", self.config.codec, self._working_output()
                 )
@@ -615,25 +614,23 @@ class NvcodecPipeline:
                     raise PipelineError(
                         "Final mux did not preserve Main10 color or static HDR metadata"
                     )
-            elif self._hdr:
-                observed = probe_video(self._working_output())
-                if (
-                    observed.codec_name != self.config.codec
-                    or observed.pix_fmt != "yuv420p"
-                    or (
-                        observed.color_range,
-                        observed.color_space,
-                        observed.color_transfer,
-                        observed.color_primaries,
-                    )
-                    != ("tv", "bt709", "bt709", "bt709")
-                    or any(
-                        item.get("side_data_type")
-                        in {"Content light level metadata", "Mastering display metadata"}
-                        for item in observed.stream_side_data
-                    )
-                ):
-                    raise PipelineError("Final mux did not produce limited-range 8-bit SDR BT.709")
+            elif self._hdr and (
+                observed.codec_name != self.config.codec
+                or observed.pix_fmt != "yuv420p"
+                or (
+                    observed.color_range,
+                    observed.color_space,
+                    observed.color_transfer,
+                    observed.color_primaries,
+                )
+                != ("tv", "bt709", "bt709", "bt709")
+                or any(
+                    item.get("side_data_type")
+                    in {"Content light level metadata", "Mastering display metadata"}
+                    for item in observed.stream_side_data
+                )
+            ):
+                raise PipelineError("Final mux did not produce limited-range 8-bit SDR BT.709")
         self._lifecycle.mark_phase("mux_completed")
 
     def _close_track(self) -> None:

@@ -15,6 +15,38 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - One final stream probe for HDR outputs
+
+On the RTX 4060 Ti setup below, HDR preserve and tonemap read the same staged
+file twice: once to verify track preservation after remux and once to check
+color. Both checks now use the same stream metadata. Preserve still inspects
+the HEVC bitstream for static HDR metadata before publishing the file.
+
+| Output from PQ input | Remux through final verification, before | After |
+|---|---:|---:|
+| Preserve, HEVC Main10 | 193.0 ms | 156.6 ms |
+| Tonemap, H.264 SDR | 105.2 ms | 73.0 ms |
+
+Medians of six alternating pairs after a warmup pair per mode, against
+`07ab7cf`. Each fresh process encoded nine VFR frames with audio using the
+same identity engine. All paired outputs were byte-identical; video PTS and
+AAC were preserved. This saves one probe **per HDR file**, not per frame.
+Ordinary SDR processing already used one final probe.
+
+To separate the other costs, we replayed the production remux command on
+actual Madrid SPAN 720p-to-1440p NVENC tracks, on a warm filesystem. Eight
+alternating pairs per length differed only in `+faststart`. The table shows
+median subprocess times; the paired difference is already included in FFmpeg.
+
+| Frames | FFmpeg with faststart | FFmpeg without | Paired faststart cost | Final ffprobe with faststart |
+|---:|---:|---:|---:|---:|
+| 17 | 61.5 ms | 59.7 ms | 1.3 ms | 46.8 ms |
+| 1000 | 145.5 ms | 129.0 ms | 15.7 ms | 48.8 ms |
+
+Keep the remux and `faststart`: the raw NVENC tracks lacked the required
+color tags. Removing only `faststart` preserved packet hashes and timestamps
+but moved the MP4 index behind the media. [Paired timings and output hashes](measurements/2026-12-01-final-remux.json).
+
 ## 2026-12-01 - Shorter preflight for plain H.264 MP4
 
 On the RTX 4060 Ti setup and Madrid SPAN 720p input described below, replacing

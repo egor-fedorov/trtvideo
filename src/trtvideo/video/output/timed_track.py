@@ -8,7 +8,7 @@ from math import lcm
 from pathlib import Path
 
 from trtvideo.video.geometry import DEFAULT_GEOMETRY, DisplayGeometry
-from trtvideo.video.metadata import EMPTY_TRACK_PROPERTIES, VideoTrackProperties
+from trtvideo.video.metadata import EMPTY_TRACK_PROPERTIES, VideoMetadata, VideoTrackProperties
 from trtvideo.video.nvcodec.encoder import NvencPacket
 from trtvideo.video.output.preservation import (
     MediaPreservationError,
@@ -79,7 +79,8 @@ def remux_track(
     geometry: DisplayGeometry = DEFAULT_GEOMETRY,
     output_size: tuple[int, int] | None = None,
     track_properties: VideoTrackProperties = EMPTY_TRACK_PROPERTIES,
-) -> None:
+) -> VideoMetadata:
+    """Remux the track and return the metadata probed from the finished container."""
     # The video-only track starts at zero. Apply a common origin shift only
     # for negative video starts; never reset the audio clock independently.
     shift = max(Fraction(0), -start)
@@ -130,3 +131,4 @@ def remux_track(
         (observed.width, observed.height) != output_size or observed.geometry != geometry
     ):
         raise MediaPreservationError("Output container did not preserve video display geometry")
+    return observed

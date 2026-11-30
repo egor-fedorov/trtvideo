@@ -83,7 +83,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 - Plain video-only H.264 MP4 jobs check the output muxer without a synthetic
   encode. Final output verification and the full preflight for complex media
-  are unchanged.
+  are unchanged. HDR processing reuses the final container probe for color
+  verification instead of reading the same stream metadata twice.
 - Rebuilding production, model-tools and benchmark images after a source edit
   reuses the locked dependency layers. Changing only revision or build date
   updates the image metadata without reinstalling the project.

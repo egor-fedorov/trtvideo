@@ -484,7 +484,7 @@ def test_mp4_preflight_and_final_track_verification(tmp_path, monkeypatch, langu
             assert "lavfi" in cmd and [c[0] for c in commands] == ["ffmpeg", "ffprobe"]
         else:
             assert cmd[cmd.index("-c:v") + 1] == "copy" and len(commands) == 1
-        remux_track(
+        observed = remux_track(
             source,
             source,
             stage,
@@ -494,7 +494,8 @@ def test_mp4_preflight_and_final_track_verification(tmp_path, monkeypatch, langu
             track_properties=info.track_properties,
         )
         assert commands[-1][0] == "ffprobe" and commands[-1][-1] == str(stage)
-    assert probe_video(output).track_properties == info.track_properties
+    assert observed.track_properties == info.track_properties
+    assert observed == probe_video(output)
 
 
 def test_preflight_validates_the_requested_suffix_before_replacing_a_symlink(tmp_path):
