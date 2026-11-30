@@ -67,12 +67,12 @@ class CvcudaFrameBuffers:
     rgb_in_float: cvcuda.Tensor
     rgb_out_float: cvcuda.Tensor
     rgb_out_u8: cvcuda.Tensor
-    nv12_in_full: Nv12FrameBuffer
+    nv12_in_full: Nv12FrameBuffer | None
     nv12_out_full: Nv12FrameBuffer
-    nv12_out_limited: Nv12FrameBuffer
+    nv12_out_limited: Nv12FrameBuffer | None
 
     @classmethod
-    def create(cls, runtime: CvcudaTensorRTRuntime) -> CvcudaFrameBuffers:
+    def create(cls, runtime: CvcudaTensorRTRuntime, *, limited_range: bool) -> CvcudaFrameBuffers:
         import cvcuda
 
         rgb_in_shape = (1, runtime.input_h, runtime.input_w, 3)
@@ -90,17 +90,19 @@ class CvcudaFrameBuffers:
                 layout="NHWC",
             ),
             rgb_out_u8=cvcuda.Tensor(rgb_out_shape, cvcuda.Type.U8, layout="NHWC"),
-            nv12_in_full=Nv12FrameBuffer.create(
-                height=runtime.input_h,
-                width=runtime.input_w,
+            nv12_in_full=(
+                Nv12FrameBuffer.create(height=runtime.input_h, width=runtime.input_w)
+                if limited_range
+                else None
             ),
             nv12_out_full=Nv12FrameBuffer.create(
                 height=runtime.output_h,
                 width=runtime.output_w,
             ),
-            nv12_out_limited=Nv12FrameBuffer.create(
-                height=runtime.output_h,
-                width=runtime.output_w,
+            nv12_out_limited=(
+                Nv12FrameBuffer.create(height=runtime.output_h, width=runtime.output_w)
+                if limited_range
+                else None
             ),
         )
 
@@ -125,12 +127,11 @@ class NvcodecFrameProcessor:
         self._advcvtcolor_into = cvcuda.advcvtcolor_into
         self._nv12_to_rgb = cvcuda.ColorConversion.YUV2RGB_NV12
         self._rgb_to_nv12 = cvcuda.ColorConversion.RGB2YUV_NV12
-        self.limited_range = limited_range
         self.color_spec = cast(
             "cvcuda.ColorSpec",
             getattr(cvcuda.ColorSpec, color_spec_name.upper()),
         )
-        self.buffers = CvcudaFrameBuffers.create(runtime)
+        self.buffers = CvcudaFrameBuffers.create(runtime, limited_range=limited_range)
 
     def wrap_surface(self, raw_frame: DecodedFrame) -> cvcuda.Tensor:
         """Wrap a pitch-padded decoder surface as visible NV12 without a copy."""
@@ -145,7 +146,8 @@ class NvcodecFrameProcessor:
     def preprocess(self, nv12_input: cvcuda.Tensor) -> cvcuda.Tensor:
         """Convert one NV12 frame into the bound normalized NCHW model input."""
         color_input = nv12_input
-        if self.limited_range:
+        expanded = self.buffers.nv12_in_full
+        if expanded is not None:
             source_y_view, source_uv_view = nv12_plane_views(
                 nv12_input,
                 height=self.runtime.input_h,
@@ -154,20 +156,20 @@ class NvcodecFrameProcessor:
             source_y = self._as_tensor(source_y_view, layout="NHWC")
             source_uv = self._as_tensor(source_uv_view, layout="NHWC")
             self._convertto_into(
-                self.buffers.nv12_in_full.y,
+                expanded.y,
                 source_y,
                 scale=_CODE_VALUE_MAX / _LIMITED_Y_RANGE,
                 offset=-_LIMITED_Y_MIN * _CODE_VALUE_MAX / _LIMITED_Y_RANGE,
                 stream=self.runtime.stream,
             )
             self._convertto_into(
-                self.buffers.nv12_in_full.uv,
+                expanded.uv,
                 source_uv,
                 scale=_CODE_VALUE_MAX / _LIMITED_CHROMA_RANGE,
                 offset=(_LIMITED_CHROMA_CENTER * (1.0 - _CODE_VALUE_MAX / _LIMITED_CHROMA_RANGE)),
                 stream=self.runtime.stream,
             )
-            color_input = self.buffers.nv12_in_full.tensor
+            color_input = expanded.tensor
         self._advcvtcolor_into(
             self.buffers.rgb_in_u8,
             color_input,
@@ -212,20 +214,21 @@ class NvcodecFrameProcessor:
             self.color_spec,
             stream=self.runtime.stream,
         )
-        if not self.limited_range:
+        limited = self.buffers.nv12_out_limited
+        if limited is None:
             return self.buffers.nv12_out_full.hwc
         self._convertto_into(
-            self.buffers.nv12_out_limited.y,
+            limited.y,
             self.buffers.nv12_out_full.y,
             scale=_LIMITED_Y_RANGE / _CODE_VALUE_MAX,
             offset=_LIMITED_Y_MIN,
             stream=self.runtime.stream,
         )
         self._convertto_into(
-            self.buffers.nv12_out_limited.uv,
+            limited.uv,
             self.buffers.nv12_out_full.uv,
             scale=_LIMITED_CHROMA_RANGE / _CODE_VALUE_MAX,
             offset=(_LIMITED_CHROMA_CENTER * (1.0 - _LIMITED_CHROMA_RANGE / _CODE_VALUE_MAX)),
             stream=self.runtime.stream,
         )
-        return self.buffers.nv12_out_limited.hwc
+        return limited.hwc

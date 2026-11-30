@@ -182,7 +182,10 @@ Per-frame processing order:
 2. CV-CUDA wraps the decoded surface through its CUDA buffer interface. A
    zero-copy NHWC view crops any pitch padding without copying the frame.
 3. `CvcudaFrameBuffers` and `CvcudaTensorRTRuntime` reuse preallocated RGB,
-   NV12, and NCHW CV-CUDA tensors.
+   NV12, and NCHW CV-CUDA tensors. Only limited-range jobs allocate the two
+   scratch NV12 surfaces for range expansion and compression. Full-range jobs
+   read the wrapped decoder surface and encode directly from the full-range
+   NV12 output.
 4. For limited-range input, CV-CUDA expands the Y and UV code ranges to full
    range on the GPU before converting NV12 to RGB with an explicit SDR color
    specification.

@@ -15,6 +15,29 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - Lower VRAM for full-range SDR
+
+Full-range SDR needs neither the NV12 surface for input range expansion nor
+the one for output compression. Allocate both only for limited-range input.
+Pixel conversions and the encoder handoff are unchanged.
+
+| RTX 4060 Ti, median MiB | Full-range before / after | Limited-range before / after |
+|---|---:|---:|
+| SPAN 720p to 1440p, sampled peak for the CLI process | 1290 / 1282 | 1238 / 1238 |
+| 1080p to 4K, memory added by FP32 frame-processor construction only | 178 / 162 | 178 / 178 |
+
+Baseline `f06b846`. For each range, three alternating pairs encoded the same
+65 Madrid frames to H.264 at 12 Mbps after a separate 17-frame smoke pair.
+NVML sampled the CLI PID every ~10 ms. The full-range source was VP9, the
+limited-range source H.264; compare **within** each range. All paired MP4s
+were byte-identical with source packet timestamps and durations preserved.
+
+The second row used two pairs of fresh processes per range, without decode,
+inference or encode; it is **not** a 4K pipeline peak. The two omitted surfaces
+account for 6.6 and 14.8 MiB of pixel storage at the respective sizes before
+allocator rounding. These are memory savings, not a measured FPS gain.
+[Per-process measurements and hashes](measurements/2026-12-01-sdr-range-vram.json).
+
 ## 2026-12-01 - What remains after the output is committed
 
 The benchmark interval `reporting_started_to_process_finished` starts **after**

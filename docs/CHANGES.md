@@ -81,6 +81,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Full-range SDR processing uses less GPU memory by omitting the two NV12
+  buffers needed only for limited-range conversion.
 - Plain video-only H.264 MP4 jobs check the output muxer without a synthetic
   encode. Final output verification and the full preflight for complex media
   are unchanged. HDR processing reuses the final container probe for color
