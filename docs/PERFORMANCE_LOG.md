@@ -15,6 +15,58 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - Earlier decoder batch release did not consistently improve SDR throughput
+
+Local desktop experiment, not a comparative campaign. At `0e95e91`, the SDR
+pipeline keeps each batch of eight NVDEC surfaces until the processing stream
+finishes. A prototype recorded one reusable, timing-disabled CUDA event after
+the last frame's preprocessing, before TensorRT enqueue. It waited for that
+event before fetching the next batch; early exit and teardown still waited
+for the stream. CUDA wait policy was unchanged.
+
+RTX 4060 Ti at 165 W, driver 620.73.04, TensorRT 11.5.0.61, CV-CUDA 0.19.0,
+PyNvVideoCodec 2.2.4. Each run processed all 1000 Madrid SPAN 720p frames to
+1440p H.264 at a 12 Mbps target. Four adjacent pairs alternated order. FPS is
+frames divided by fresh process lifetime, without a profiler; CPU cores are
+process-tree CPU time divided by the same lifetime. The [per-process timings
+and artifact hashes](measurements/2026-12-01-decoder-batch-fence.json) also
+include the short-clip measurements below.
+
+| Pair (first run) | Stream wait FPS | Event wait FPS | Paired change |
+|---|---:|---:|---:|
+| 1 (stream) | 29.473 | 29.539 | +0.22% |
+| 2 (event) | 29.613 | 29.767 | +0.52% |
+| 3 (stream) | 29.478 | 29.112 | -1.24% |
+| 4 (event) | 29.535 | 29.535 | <0.01% |
+
+Median CPU use was 1.082 cores with the stream and 1.099 with the event.
+All eight MP4s were byte-identical (SHA-256 `21a55f4d7d1141d66edf8a2ba670be0c1e18d886aef7377e63e11011d8503c46`);
+all 1000 packet timestamps and durations matched the source.
+
+Separate 65-frame Nsight traces explain why host wait time is misleading.
+At the eight full batch boundaries, the host spent about 32 ms per stream
+wait, but the mean gap between the last encoder conversion kernel and the
+next frame's first preprocessing kernel **on the processing stream** was
+only 0.28 ms (0.13 ms with the event). Across the traced process, time inside
+`cudaDeviceSynchronize` grew from 1.77 s to 1.99 s. The event shortened one
+wait, not the underlying GPU work. **Keep the stream fence** on this evidence;
+neither HDR nor faster GPUs were measured.
+
+**Short-clip costs.** A separate diagnostic used three fresh 17-frame runs
+per model on the same host, with an explicit SDR engine declaration, warm
+filesystem cache and video-only MP4. Median elapsed milliseconds:
+
+| Operation | SPAN (1.6 MiB engine) | RealESRGAN (36.5 MiB engine) |
+|---|---:|---:|
+| Read engine and compute required SHA-256 | 1.17 | 22.78 |
+| Read engine again, excluding deserialization | 0.53 | 6.01 |
+| Preflight output container | 75.30 | 72.58 |
+| Remux and verify video track | 109.16 | 108.39 |
+
+Avoiding a second read would not eliminate the required hash. On these short
+clips, investigating a safe fast path for video-only MP4 has more potential;
+the figures do not justify skipping stream-preservation checks in general.
+
 ## 2026-09-08 - TAS comparison on TensorRT 11.2.1.2
 
 Fresh Madrid sessions on RTX 3090 / Ryzen 5 5600 at 350 W and RTX 4090 /
