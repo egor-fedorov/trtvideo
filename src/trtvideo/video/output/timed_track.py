@@ -62,8 +62,10 @@ class TimedVideoTrack:
     def close(self) -> None:
         if self._mux is None:
             return
-        self._mux.Finalize()
-        self._mux = None  # Close the AVFormatContext and write the MP4 trailer.
+        try:
+            self._mux.Finalize()
+        finally:
+            self._mux = None  # Release the AVFormatContext even if the trailer failed.
 
 
 def remux_track(
