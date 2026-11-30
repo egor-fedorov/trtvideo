@@ -192,7 +192,7 @@ class CvcudaTensorRTRuntime:
         return int(interface["data"][0])
 
     def execute(self) -> cvcuda.Tensor:
-        """Enqueue inference against the pre-bound CV-CUDA tensors."""
+        """Enqueue inference; keep this runtime and its buffers alive until synchronization."""
         if not self.context.execute_async_v3(self.stream_handle):
             raise RuntimeError("TensorRT execute_async_v3 failed")
         return self.gpu_output

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import unittest
+import weakref
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -63,6 +64,25 @@ def _copy_planes(tensor: cvcuda.Tensor, host: np.ndarray, *, upload: bool) -> No
 
 
 class BindingStridesTest(unittest.TestCase):
+    def test_context_keeps_its_parents_alive(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory, "identity.engine")
+            _build_identity(path, (1, 3, 32, 32), trt.float32)
+            runtime = CvcudaTensorRTRuntime(str(path), quiet=True)
+            runtime.execute()
+            runtime.synchronize()
+            context = runtime.context
+            engine = weakref.ref(runtime.engine)
+            factory = weakref.ref(runtime._trt_runtime)
+            bindings = [weakref.ref(obj) for obj in (runtime.gpu_input, runtime.gpu_output)]
+            del runtime
+            self.assertIsNotNone(engine())
+            self.assertIsNotNone(factory())
+            del context
+            self.assertIsNone(engine())
+            self.assertIsNone(factory())
+            self.assertTrue(all(ref() is None for ref in bindings))
+
     def _check_widths(self, input_dtype: trt.DataType, output_dtype: trt.DataType) -> None:
         for width in (854, 1280):
             with self.subTest(width=width), TemporaryDirectory() as directory:
@@ -145,11 +165,28 @@ class BindingStridesTest(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"existing output")
 
     def test_rejects_nonlinear_output(self) -> None:
+        refs = {}
+
+        class ObservedRuntime(CvcudaTensorRTRuntime):
+            def _binding_pointer(self, spec, tensor):
+                if spec == self.output_specs[0]:
+                    refs.update(
+                        context=weakref.ref(self.context),
+                        engine=weakref.ref(self.engine),
+                        factory=weakref.ref(self._trt_runtime),
+                        stream=weakref.ref(self.stream),
+                        input=weakref.ref(self.gpu_input),
+                        output=weakref.ref(self.gpu_output),
+                    )
+                return super()._binding_pointer(spec, tensor)
+
         with TemporaryDirectory() as directory:
             path = Path(directory, "hwc.engine")
             _build_identity(path, (1, 3, 64, 64), trt.float32, output_format=trt.TensorFormat.HWC)
             with self.assertRaisesRegex(TensorBindingError, "binding 'result'.*LINEAR.*HWC"):
-                CvcudaTensorRTRuntime(str(path), quiet=True)
+                ObservedRuntime(str(path), quiet=True)
+            self.assertTrue(refs, "output validation was not reached")
+            self.assertEqual([name for name, ref in refs.items() if ref() is not None], [])
 
     def test_fp16_identity(self) -> None:
         self._check_widths(trt.float16, trt.float16)

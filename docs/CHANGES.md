@@ -148,6 +148,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Processing failures explicitly close the temporary video track before
   discarding it. A trailer error during cleanup does not hide the original
   processing error or replace an existing output.
+- Keeping a pipeline object after processing no longer keeps its input file,
+  codec sessions or TensorRT runtime alive, including when profiling is enabled.
 - Reject explicitly unsupported SDR matrices and unsignallable color tags
   before inference instead of processing with or reporting the wrong matrix.
 - Invalid engines and missing execution contexts raise catchable exceptions
