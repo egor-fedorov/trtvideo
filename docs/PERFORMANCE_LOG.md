@@ -15,6 +15,42 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - Fusing SDR conversion on SPAN: local prototype
+
+On the RTX 4060 Ti, a diagnostic pair of kernels converted limited-range
+BT.709 NV12 directly to/from SPAN's FP32 bindings. The prototype kept the
+existing U8 rounding points and 2x2 chroma aggregation; it did not test a
+new color policy. CV-CUDA still owned the buffers. The production path was
+unchanged.
+
+| Madrid 720p to 1440p | CV-CUDA | Fused prototype |
+|---|---:|---:|
+| GPU launches/frame, pre + post | 5 + 5 | 1 + 1 |
+| Preprocessing GPU kernel time/frame | 0.091 ms | 0.031 ms |
+| Postprocessing GPU kernel time/frame | 0.717 ms | 0.261 ms |
+| Sampled peak process VRAM | 1238 MiB | 1158 MiB |
+
+Kernel times sum the CUDA launches issued within each stage's NVTX range,
+averaged over 65 frames. TensorRT itself took about 31 ms/frame in both traces.
+Counting one logical read and write per materialized pass gives 204.3 versus
+59.3 MiB/frame for the two color stages together; this is **not** a DRAM-counter
+measurement. Neither the trace nor that estimate was used to compute FPS.
+
+Across four alternating pairs of fresh 1000-frame processes, the median
+**paired** FPS gain was **1.85%** (range 1.18–2.34%). Median throughput by arm
+was 30.06 versus 30.57 FPS. PTX compilation was outside timing; module loading
+was inside. In a separate 65-frame run the two input plane wrappers and their
+view construction took 12.8 microseconds/frame on the host (median). The data
+do not justify optimizing those Python objects on their own.
+
+All eight MP4s were byte-identical; packet PTS and durations matched the source.
+A separate synthetic test with a padded source and rounding-edge values also
+matched exactly at the model input and encoder surface. This only tests parity
+with the current path, **not** its accuracy against an independent color
+reference. Keep the prototype out of production pending broader color/FP16
+coverage and replication on the 4090; this is not evidence to drop CV-CUDA.
+[Paired timings, trace and parity evidence](measurements/2026-12-01-sdr-fusion.json).
+
 ## 2026-12-01 - Lower VRAM for full-range SDR
 
 Full-range SDR needs neither the NV12 surface for input range expansion nor
