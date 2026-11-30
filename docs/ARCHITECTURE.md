@@ -218,10 +218,14 @@ bitrate, decoder lifetime, encoder policy, CUDA surfaces, and frame processing
 live under `src/trtvideo/video/nvcodec/`; its `frame_processor.py` is shared by
 production and the tensor-quality reference capture.
 
-The NVDEC surface handoff, CV-CUDA, TensorRT, and NV12 preparation explicitly
-use the runtime CV-CUDA stream. Its native handle is passed to TensorRT and
-NVENC. This preserves GPU operation order without a per-frame
-`cudaStreamSynchronize`. PyTorch remains available for model export but is not
+Surface readiness and surface lifetime are separate. For device-memory output
+with `cuda_stream=0`, the pinned PyNvVideoCodec 2.2.4 decoder synchronizes its
+stream before queuing the frame. The SDR consumer therefore does not need a
+second wait before reading NV12. CV-CUDA operations run on the runtime stream;
+its native handle is also passed to TensorRT and NVENC. Before fetching the next
+batch, the pipeline synchronizes this stream so the decoder cannot recycle a
+surface still being read. Recheck readiness if changing the decoder stream or SDK.
+PyTorch remains available for model export but is not
 imported by ordinary video inference. The CPU remains the orchestration layer
 and writes compressed packets; full frames do not move between CPU and GPU.
 The intermediate MP4 is placed next to the output and removed after remux or failure.
