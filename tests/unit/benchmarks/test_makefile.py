@@ -33,6 +33,7 @@ def test_benchmark_build_uses_its_declared_base_instead_of_the_production_defaul
     assert re.search(rf"^BENCHMARK_BASE_IMAGE := {ref}@sha256:[0-9a-f]{{64}}$", source, re.M)
     assert '--build-arg BASE_IMAGE="$(BENCHMARK_BASE_IMAGE)"' in recipe("build")
     assert '--build-arg BASE_IMAGE="$(BENCHMARK_IMAGE)"' in recipe("build-vstrt")
+    assert '--build-arg PLUGIN_BASE_IMAGE="$(BENCHMARK_BASE_IMAGE)"' in recipe("build-vstrt")
 
 
 def test_tas_image_build_uses_separate_dockerfile() -> None:

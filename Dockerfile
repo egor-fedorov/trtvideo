@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 ARG BASE_IMAGE=nvcr.io/nvidia/tensorrt:26.11-py3@sha256:115a1b4a7c77fb72c019e57518601a047192b50d683bafb7cd16b38258d81039
-FROM ${BASE_IMAGE} AS runtime
+FROM ${BASE_IMAGE} AS runtime-deps
 
 ARG BASE_IMAGE
 
@@ -38,60 +38,75 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv pip install --python "${VIRTUAL_ENV}" -r /tmp/requirements.txt && \
     rm /tmp/requirements.txt
 
-ARG BUILD_DATE=unknown
-ARG VERSION=dev
-ARG VCS_REF=unknown
-ARG VCS_DIRTY=unknown
-ENV TRTVIDEO_BASE_IMAGE="${BASE_IMAGE}" \
-    TRTVIDEO_BUILD_REVISION="${VCS_REF}" \
-    TRTVIDEO_BUILD_DIRTY="${VCS_DIRTY}"
-LABEL org.opencontainers.image.created="${BUILD_DATE}" \
-      org.opencontainers.image.description="GPU-resident TensorRT video processing" \
+ENV TRTVIDEO_BASE_IMAGE="${BASE_IMAGE}"
+LABEL org.opencontainers.image.description="GPU-resident TensorRT video processing" \
       org.opencontainers.image.documentation="https://github.com/egor-fedorov/trtvideo#readme" \
-      org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.source="https://github.com/egor-fedorov/trtvideo" \
       org.opencontainers.image.title="trtvideo" \
-      org.opencontainers.image.url="https://github.com/egor-fedorov/trtvideo" \
-      org.opencontainers.image.version="${VERSION}"
-
-COPY README.md LICENSE ./
-COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/trtvideo/
-COPY docs/LICENSING.md /usr/share/doc/trtvideo/LICENSING.md
-COPY src/ src/
-RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    uv pip install --python "${VIRTUAL_ENV}" --no-deps .
+      org.opencontainers.image.url="https://github.com/egor-fedorov/trtvideo"
 
 ENTRYPOINT []
 
-FROM runtime AS model-tools
-
+FROM runtime-deps AS model-tools-deps
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --active --inexact --no-install-project \
         --extra docker --extra export
 
-# Target identity changes per release without invalidating the dependency layer.
-ARG IMAGE_REFERENCE=trtvideo:model-tools
-ENV TRTVIDEO_IMAGE_REF="${IMAGE_REFERENCE}" \
-    TRTVIDEO_IMAGE_VARIANT=model-tools
-
-FROM model-tools AS benchmark
-
-ENV TRTVIDEO_IMAGE_VARIANT=benchmark
-
+FROM model-tools-deps AS benchmark-deps
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --active --inexact --no-install-project \
         --extra docker --extra export --extra benchmark
 
+# Install just the project into a relocatable filesystem overlay, not another venv.
+FROM runtime-deps AS project
+COPY README.md LICENSE ./
+COPY src/ src/
+COPY LICENSE THIRD_PARTY_NOTICES.md /project/usr/share/doc/trtvideo/
+COPY docs/LICENSING.md /project/usr/share/doc/trtvideo/LICENSING.md
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    uv pip install --python "${VIRTUAL_ENV}" --prefix "/project${VIRTUAL_ENV}" --no-deps . && \
+    mkdir -p /project/app && mv README.md LICENSE src /project/app/
+
+FROM benchmark-deps AS benchmark
+COPY --from=project /project/ /
 COPY benchmarks/ benchmarks/
 COPY stubs/ stubs/
 COPY --chmod=755 benchmarks/bin/benchmark-trtvideo /usr/local/bin/benchmark-trtvideo
+ARG BUILD_DATE=unknown
+ARG VERSION=dev
+ARG VCS_REF=unknown
+ARG VCS_DIRTY=unknown
+ARG IMAGE_REFERENCE=trtvideo:model-tools
+ENV TRTVIDEO_BUILD_REVISION="${VCS_REF}" TRTVIDEO_BUILD_DIRTY="${VCS_DIRTY}" \
+    TRTVIDEO_IMAGE_REF="${IMAGE_REFERENCE}" TRTVIDEO_IMAGE_VARIANT=benchmark
+LABEL org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}"
 
-FROM runtime AS production
+FROM model-tools-deps AS model-tools
+COPY --from=project /project/ /
+ARG BUILD_DATE=unknown
+ARG VERSION=dev
+ARG VCS_REF=unknown
+ARG VCS_DIRTY=unknown
+ARG IMAGE_REFERENCE=trtvideo:model-tools
+ENV TRTVIDEO_BUILD_REVISION="${VCS_REF}" TRTVIDEO_BUILD_DIRTY="${VCS_DIRTY}" \
+    TRTVIDEO_IMAGE_REF="${IMAGE_REFERENCE}" TRTVIDEO_IMAGE_VARIANT=model-tools
+LABEL org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}"
 
-ARG IMAGE_REFERENCE=trtvideo:latest
-ENV TRTVIDEO_IMAGE_REF="${IMAGE_REFERENCE}" \
-    TRTVIDEO_IMAGE_VARIANT=production
-
+FROM runtime-deps AS production
+COPY --from=project /project/ /
 # PyTorch model export and ONNX rewriting are confined to model-tools.
-RUN rm -f "${VIRTUAL_ENV}/bin/export-onnx" \
-          "${VIRTUAL_ENV}/bin/prepare-onnx"
+RUN rm -f "${VIRTUAL_ENV}/bin/export-onnx" "${VIRTUAL_ENV}/bin/prepare-onnx"
+ARG BUILD_DATE=unknown
+ARG VERSION=dev
+ARG VCS_REF=unknown
+ARG VCS_DIRTY=unknown
+ARG IMAGE_REFERENCE=trtvideo:latest
+ENV TRTVIDEO_BUILD_REVISION="${VCS_REF}" TRTVIDEO_BUILD_DIRTY="${VCS_DIRTY}" \
+    TRTVIDEO_IMAGE_REF="${IMAGE_REFERENCE}" TRTVIDEO_IMAGE_VARIANT=production
+LABEL org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}"

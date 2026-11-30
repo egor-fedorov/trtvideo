@@ -341,6 +341,12 @@ make -C benchmarks build-vstrt
 make -C benchmarks build-tas
 ```
 
+`build-vstrt` compiles the pinned plugin against the same digest-pinned
+TensorRT base as the benchmark. Only the shared library is copied from that
+stage. Editing Python code or stamping a new benchmark image does not require
+another C++ build. If building the Dockerfile directly with a custom base,
+keep the builder and runtime TensorRT ABI aligned.
+
 TAS runs in its own pinned Python/PyTorch/neLux/TensorRT environment; these
 dependencies are not added to the trtvideo production image. The benchmark
 adapter selects a prebuilt engine and normalizes both output backends to the
