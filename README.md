@@ -727,6 +727,7 @@ checks the engine input shape and exits on a mismatch.
 
 ```bash
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   -v "$PWD/videos:/app/videos" \
   trtvideo:latest trtvideo \
@@ -754,7 +755,10 @@ inference. Use MKV in that case.
 Output is written to a same-directory temporary file and replaces the requested
 path atomically only after decode, encode, and mux complete successfully. A
 failed run returns a non-zero status, removes the partial temporary file, and
-leaves an existing output untouched. Allow room next to the output for one
+leaves an existing output untouched. A new video gets normal file permissions
+under the process umask; replacing a regular file preserves its read, write
+and execute permissions. On bind mounts, use the host UID/GID as above so
+the published file belongs to you. Allow room next to the output for one
 additional compressed video track while the final container is being written.
 
 Constant- and variable-frame-rate (VFR) video use the source presentation
@@ -788,6 +792,7 @@ versioned completion document with `--result-json PATH`; `-` writes JSON to
 ```bash
 mkdir -p artefacts
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   -v "$PWD/videos:/app/videos" \
   trtvideo:latest trtvideo \

@@ -1,3 +1,5 @@
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,6 +124,7 @@ def test_preflight_rejects_overwriting_input() -> None:
 def test_atomic_output_replaces_target_only_after_commit(tmp_path: Path) -> None:
     output = tmp_path / "output.mkv"
     output.write_text("old", encoding="utf-8")
+    output.chmod(0o640)
 
     temporary = create_staging_output(str(output))
     assert output.read_text(encoding="utf-8") == "old"
@@ -130,7 +133,26 @@ def test_atomic_output_replaces_target_only_after_commit(tmp_path: Path) -> None
     commit_atomic_output(temporary, str(output))
 
     assert output.read_text(encoding="utf-8") == "complete"
+    assert stat.S_IMODE(output.stat().st_mode) == 0o640
     assert not temporary.exists()
+
+
+@pytest.mark.parametrize("umask", [0o022, 0o027, 0o077])
+def test_new_output_has_normal_file_permissions_but_staging_is_private(
+    tmp_path: Path, umask: int
+) -> None:
+    previous = os.umask(umask)
+    try:
+        control = tmp_path / "control"
+        control.touch()
+        output = tmp_path / "video.mp4"
+        temporary = create_staging_output(str(output))
+        assert stat.S_IMODE(temporary.stat().st_mode) == 0o600
+        assert not output.exists()
+        commit_atomic_output(temporary, str(output))
+        assert stat.S_IMODE(output.stat().st_mode) == stat.S_IMODE(control.stat().st_mode)
+    finally:
+        os.umask(previous)
 
 
 def test_output_transaction_commits_only_after_success(
