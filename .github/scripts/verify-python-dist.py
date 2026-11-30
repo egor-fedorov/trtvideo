@@ -4,7 +4,16 @@ import sys
 import tarfile
 import tomllib
 import zipfile
+from email.parser import BytesHeaderParser
 from pathlib import Path, PurePosixPath
+
+
+def check_license(raw: bytes) -> None:
+    headers = BytesHeaderParser().parsebytes(raw)
+    if headers.get("License-Expression") != "Apache-2.0" or headers.get_all("License-File") != [
+        "LICENSE"
+    ]:
+        raise ValueError("expected Apache-2.0 License-Expression and LICENSE in package metadata")
 
 
 def verify(directory: Path) -> None:
@@ -23,6 +32,7 @@ def verify(directory: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         names = {info.filename for info in archive.infolist() if not info.is_dir()}
         metadata = f"{package}.dist-info/"
+        check_license(archive.read(metadata + "METADATA"))
         required = sources | {
             metadata + name
             for name in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE", "entry_points.txt")
@@ -40,6 +50,10 @@ def verify(directory: Path) -> None:
                 raise ValueError(f"unsafe sdist entry: {info.name}")
             if not info.isdir():
                 files.add(str(path))
+        pkg_info = archive.extractfile(f"{package}/PKG-INFO")
+        if pkg_info is None:
+            raise ValueError("missing sdist metadata")
+        check_license(pkg_info.read())
         expected = {"src/" + file for file in sources}
         expected.update({"LICENSE", "README.md", "PKG-INFO", "pyproject.toml"})
         allowed = expected | {"setup.cfg"}
