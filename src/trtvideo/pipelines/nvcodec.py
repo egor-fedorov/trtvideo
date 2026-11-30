@@ -165,9 +165,14 @@ class NvcodecPipeline:
                 self._lifecycle.mark_phase("preservation_preflight_completed")
                 try:
                     frame_loop_sec, active_pipeline_sec = self._execute_pipeline(frame_times)
-                finally:
+                except BaseException as error:
+                    try:
+                        self._cleanup()
+                    except Exception as cleanup_error:
+                        error.add_note(f"Pipeline cleanup also failed: {cleanup_error}")
+                    raise
+                else:
                     self._cleanup()
-                    self._lifecycle.mark_phase("cleanup_completed")
             self._lifecycle.mark_phase("output_committed")
         finally:
             self._working_output_path = None
@@ -539,14 +544,14 @@ class NvcodecPipeline:
             timeline.check_complete()
         self._lifecycle.mark_phase("encoder_drained")
         assert self._track is not None
-        self._track.close()
+        self._close_track()
         self._lifecycle.mark_phase("mux_input_closed")
 
         self._log("\nFinalizing output container...")
         with self._nvtx.range("trtvideo.nvcodec.mux_finalize"):
             base = self._video_info().time_base
             assert base is not None and timeline.first is not None and timeline.end is not None
-            track = self._track.path
+            track = self._track_path
             color_args = (
                 self._color_contract().ffmpeg_args()
                 + self._color_contract().bitstream_args(
@@ -621,12 +626,20 @@ class NvcodecPipeline:
                     raise PipelineError("Final mux did not produce limited-range 8-bit SDR BT.709")
         self._lifecycle.mark_phase("mux_completed")
 
+    def _close_track(self) -> None:
+        track, self._track = self._track, None
+        if track is not None:
+            track.close()
+
     def _cleanup(self) -> None:
-        if isinstance(self._frame_processor, HdrFrameProcessor):
-            self._frame_processor.close()
-        self._frame_processor = None
-        self._timeline = None
-        self._track = None
+        try:
+            self._close_track()
+        finally:
+            self._timeline = None
+            processor, self._frame_processor = self._frame_processor, None
+            if isinstance(processor, HdrFrameProcessor):
+                processor.close()
+        self._lifecycle.mark_phase("cleanup_completed")
 
     def _report_profile(self, frame_times: list[float], wall_total: float) -> None:
         profiler = self._profiler

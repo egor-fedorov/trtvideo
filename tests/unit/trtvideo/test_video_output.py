@@ -1,7 +1,10 @@
 import os
 import stat
+import sys
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -17,6 +20,23 @@ from trtvideo.video.output import (
     create_staging_output,
     preflight_output_container,
 )
+from trtvideo.video.output.timed_track import TimedVideoTrack
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_timed_track_finalizes_only_once_even_on_error(tmp_path, monkeypatch, fail):
+    mux = Mock()
+    nvc = SimpleNamespace(FFmpegMuxer=Mock(return_value=mux), MEDIA_FORMAT=SimpleNamespace(MP4=0))
+    monkeypatch.setitem(sys.modules, "PyNvVideoCodec", nvc)
+    track = TimedVideoTrack(tmp_path / "track.mp4", "h264", 320, 192, Fraction(24), Fraction(1, 24))
+    if fail:
+        mux.Finalize.side_effect = OSError("trailer failed")
+        with pytest.raises(OSError, match="trailer failed"):
+            track.close()
+    else:
+        track.close()
+    track.close()
+    mux.Finalize.assert_called_once_with()
 
 
 def test_stream_copy_args_include_every_non_video_stream() -> None:

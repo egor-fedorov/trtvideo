@@ -6,9 +6,14 @@ import unittest
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from check_binding_strides import _build_identity, trt
 from matroska_fixture import make_matroska_pair
+
+from trtvideo.pipelines.config import ProcessConfig
+from trtvideo.pipelines.nvcodec import NvcodecPipeline
+from trtvideo.video.output.timed_track import TimedVideoTrack
 
 
 def probe(path, stream, *, count_frames=False):
@@ -40,6 +45,46 @@ def probe(path, stream, *, count_frames=False):
 
 
 class VideoTimestampsTest(unittest.TestCase):
+    def test_packet_failure_closes_track_and_allows_retry(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, _ = make_matroska_pair(root)
+            engine, output = root / "identity.engine", root / "output.mp4"
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            config = ProcessConfig(engine, source, output, max_frames=7, bitrate_mbps=2, quiet=True)
+            output.write_bytes(b"previous output")
+            retained = []
+            write = TimedVideoTrack.write
+            close = TimedVideoTrack.close
+
+            def interrupt(track, packet, pts, duration):
+                write(track, packet, pts, duration)
+                raise RuntimeError("interrupted after muxing a packet")
+
+            def failing_close(track):
+                retained.append(track)
+                close(track)
+                raise OSError("injected trailer error")
+
+            with (
+                patch.object(TimedVideoTrack, "write", interrupt),
+                patch.object(TimedVideoTrack, "close", failing_close),
+                self.assertRaisesRegex(RuntimeError, "interrupted after muxing") as caught,
+            ):
+                NvcodecPipeline(config).run()
+            self.assertIn("injected trailer error", " ".join(caught.exception.__notes__))
+            self.assertEqual(output.read_bytes(), b"previous output")
+            self.assertFalse(list(root.glob(".*.partial.*")))
+            self.assertFalse(list(root.glob(".trtvideo-*")))
+            self.assertEqual(len(retained), 1)
+            self.assertIsNone(retained[0]._mux)
+
+            NvcodecPipeline(config).run()
+            info, packets, _ = probe(output, "v:0", count_frames=True)
+            self.assertEqual(int(info["nb_read_frames"]), 7)
+            _, original, _ = probe(source, "v:0")
+            self.assertEqual([t for t, _ in packets], [t for t, _ in original[:7]])
+
     def test_incomplete_matroska_timing(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
