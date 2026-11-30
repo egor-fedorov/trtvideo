@@ -13,7 +13,7 @@ ifeq ($(strip $(PROJECT_VERSION)),)
 $(error Could not read the project version from pyproject.toml)
 endif
 
-.PHONY: build build-model-tools build-dev build-typecheck-runtime demo demo-clean figures figures-check format format-check lint typecheck typecheck-mypy typecheck-ty typecheck-contracts typecheck-runtime compile test-unit test-media-integration test-export-integration test-release-gpu check cli-smoke shell
+.PHONY: build build-model-tools build-dev build-typecheck-runtime demo demo-clean figures figures-check format format-check lint typecheck typecheck-mypy typecheck-ty typecheck-contracts typecheck-runtime compile test test-unit test-media-integration test-export-integration test-release-gpu check cli-smoke shell
 
 build:
 	DOCKER_BUILDKIT=1 docker build \
@@ -90,7 +90,7 @@ typecheck-ty:
 	$(DOCKER_RUN) $(DEV_IMAGE) ty check
 
 typecheck-contracts:
-	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest -q tests/typing
+	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest tests/typing
 
 typecheck-runtime:
 	$(DOCKER_RUN) $(TYPECHECK_RUNTIME_IMAGE) python3 -c \
@@ -104,14 +104,17 @@ compile:
 	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m py_compile \
 		benchmarks/vstrt/upscale.vpy
 
+test:
+	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest tests/typing tests/unit tests/integration
+
 test-unit:
-	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest -q tests/unit
+	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest tests/unit
 
 test-media-integration:
-	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest -q -m docker tests/integration
+	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest -m docker tests/integration
 
 test-export-integration:
-	$(DOCKER_RUN) $(TYPECHECK_RUNTIME_IMAGE) python3 -m pytest -q tests/model_tools
+	$(DOCKER_RUN) $(TYPECHECK_RUNTIME_IMAGE) python3 -m pytest tests/model_tools
 
 test-release-gpu:
 	bash tests/gpu/release-smoke.sh "$(IMAGE)" "$(MODEL_TOOLS_IMAGE)"
@@ -139,7 +142,7 @@ cli-smoke:
 	$(call cli_help_check,prepare-compatibility-input)
 	$(call cli_help_check,build-engine)
 
-check: lint typecheck compile test-unit test-media-integration cli-smoke figures-check
+check: lint typecheck-mypy typecheck-ty compile test cli-smoke figures-check
 
 shell:
 	$(DOCKER_RUN) -it $(DEV_IMAGE) bash
