@@ -197,6 +197,7 @@ resolution.
 Canonical benchmark assets are prepared and verified without a GPU:
 
 ```bash
+make -C benchmarks build
 make -C benchmarks prepare
 make -C benchmarks verify
 ```
@@ -214,11 +215,21 @@ contracts are covered by unit tests.
 On a GPU host, first run a short runner and validation smoke test:
 
 ```bash
-make -C benchmarks build
-make -C benchmarks run-project \
-  VARIANT=720p \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine \
-  ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0"
+ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine
+make -C benchmarks build-project-engine VARIANT=720p ENGINE="$ENGINE"
+make -C benchmarks run-project VARIANT=720p ENGINE="$ENGINE" \
+  PROJECT_OUTPUT_DIR=artefacts/benchmarks/manual-smoke/realesrgan-720p \
+  ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0 --skip-bitrate-validation"
+```
+
+Only this short smoke skips average-bitrate validation. Canonical performance
+and product-output runs keep it enabled.
+
+To run just the HDR suite the same way as the release gate, from the checkout:
+
+```bash
+docker run --rm --gpus all --network none -v "$PWD/tests/gpu:/checks:ro" -w /checks \
+  trtvideo:latest python3 -B -m unittest -v check_hdr_color
 ```
 
 The release GPU smoke test generates tiny PQ/HLG Main10 clips rather than
