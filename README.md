@@ -604,11 +604,17 @@ in production.
 
 ### 1. Export `.pth` To ONNX
 
+Place the checkpoint at `models/pretrained/RealESRGAN_x2plus.pth` in your
+checkout. Run the examples from there with a writable `models/` directory;
+the container uses your UID/GID so you own the generated files on the host.
+
 ```bash
 docker run --rm \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools export-onnx \
   --model_path models/pretrained/RealESRGAN_x2plus.pth \
+  --name model \
   --size 1280x720
 ```
 
@@ -621,27 +627,15 @@ model-tools preflight is not part of video runtime or benchmark timing.
 
 ### 2. Prepare ONNX
 
-Use this step when an ONNX model has dynamic axes and TensorRT requires fixed
-input shapes. Without `--size`, the command creates default variants for
-1280x720 and 1920x1080.
+Step 1 produced the static FP32 graph `models/onnx/model_720p.onnx`.
+Convert it to mixed FP16 without resizing it:
 
 ```bash
 docker run --rm \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools prepare-onnx \
-  models/onnx/model.onnx \
-  --size 1280x720
-```
-
-With TensorRT 11, FP16 is defined by tensor types inside ONNX instead of a
-builder flag. Create the mixed-precision variant during this step:
-
-```bash
-docker run --rm \
-  -v "$PWD/models:/app/models" \
-  trtvideo:model-tools prepare-onnx \
-  models/onnx/model.onnx \
-  --size 1280x720 \
+  models/onnx/model_720p.onnx \
   --precision fp16
 ```
 
@@ -650,6 +644,8 @@ docker run --rm \
 while input/output tensors remain FP32. This is the preparation default,
 not a runtime restriction: static linear RGB engines can also use FP16 or
 mixed FP16/FP32 bindings. This step does not require a GPU.
+If you already have a dynamic ONNX graph instead, see
+[how to prepare a fixed-size variant](docs/MODEL_CONTRACT.md#start-from-existing-onnx).
 
 ### 3. Build A TensorRT Engine
 
@@ -665,9 +661,10 @@ and replaced only after a successful build.
 
 ```bash
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:latest build-engine \
-  models/onnx/model_720p.onnx \
+  models/onnx/model_720p_fp16.onnx \
   -o models/engines/model_720p.engine \
   --timing-cache models/cache/trt.cache
 ```
@@ -682,21 +679,8 @@ The sidecar stores the ONNX hash, engine hash, TensorRT version, precision,
 input/output shapes, profile, and builder flags. Use `--manifest PATH` to select
 another location, or `--no-manifest` to disable it.
 
-An FP16 engine is built from an FP16/mixed-precision ONNX without additional
-precision flags in `build-engine`:
-
-```bash
-docker run --rm --gpus all \
-  -v "$PWD/models:/app/models" \
-  trtvideo:latest build-engine \
-  models/onnx/model_720p_fp16.onnx \
-  -o models/engines/model_720p_fp16.engine \
-  --timing-cache models/cache/trt.cache
-```
-
-TensorRT 11 removed weak-typing flags such as `BuilderFlag.FP16`. To use FP16,
-first create an ONNX file with `prepare-onnx --precision fp16`, then pass that
-file to `build-engine`.
+For FP32, skip step 2 and build from `models/onnx/model_720p.onnx`.
+TensorRT 11 takes precision from the ONNX graph, not a builder flag.
 
 #### Dynamic Engine: Build Only
 
@@ -705,6 +689,7 @@ profile is provided:
 
 ```bash
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:latest build-engine \
   models/onnx/model.onnx \
@@ -818,6 +803,7 @@ every `--log-interval`, and the final frame:
 ```bash
 mkdir -p artefacts
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   -v "$PWD/videos:/app/videos" \
   -v "$PWD/artefacts:/app/artefacts" \
@@ -842,6 +828,7 @@ Select a specific CUDA device:
 
 ```bash
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   -v "$PWD/videos:/app/videos" \
   trtvideo:latest trtvideo \
@@ -912,7 +899,9 @@ files are deleted while invalid output is retained.
 input. It requires an explicit bitrate and a separate output directory:
 
 ```bash
+mkdir -p artefacts
 docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   -v "$PWD/videos:/app/videos" \
   -v "$PWD/artefacts:/app/artefacts" \
