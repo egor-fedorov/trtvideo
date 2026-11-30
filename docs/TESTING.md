@@ -314,6 +314,12 @@ changes to dependencies in `pyproject.toml`/`uv.lock` or to
 `docker/checks.Dockerfile`, run `make build-dev` first. A metadata-only project
 version change does not require an image rebuild.
 
+For production, model-tools and benchmark images, a change to `src/` should
+reinstall only the project, not the locked dependencies. To check this, build
+the same target twice with `docker build --progress=plain` and inspect the
+dependency `RUN` steps for `CACHED`. Changing only `BUILD_DATE` or `VCS_REF`
+should update image metadata without rerunning even the project installation.
+
 The development targets run as the invoking user's UID/GID with a writable
 container home. Tool caches and bytecode created in the checkout should be
 writable by that user and leave `git status --porcelain` unchanged. If older

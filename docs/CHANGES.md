@@ -80,6 +80,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Rebuilding production, model-tools and benchmark images after a source edit
+  reuses the locked dependency layers. Changing only revision or build date
+  updates the image metadata without reinstalling the project.
 - Docker development checks run as the invoking user rather than leaving
   root-owned caches and bytecode in the checkout.
 - Engine builds stop with an explicit error if TensorRT cannot create required
