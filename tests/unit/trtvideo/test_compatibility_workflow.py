@@ -178,7 +178,7 @@ def _fake_onnx_model(
     input_shape: tuple[int | None, ...],
     output_shape: tuple[int | None, ...],
     *,
-    scale: str | None = None,
+    metadata: dict[str, str] | None = None,
     input_type: int = 1,
     output_type: int = 1,
 ) -> SimpleNamespace:
@@ -197,13 +197,12 @@ def _fake_onnx_model(
             ),
         )
 
-    metadata = [] if scale is None else [SimpleNamespace(key="trtvideo.upscale_scale", value=scale)]
     return SimpleNamespace(
         graph=SimpleNamespace(
             input=[tensor("input", input_shape, input_type)],
             output=[tensor("output", output_shape, output_type)],
         ),
-        metadata_props=metadata,
+        metadata_props=[SimpleNamespace(key=k, value=v) for k, v in (metadata or {}).items()],
     )
 
 
@@ -226,15 +225,24 @@ def test_inspect_onnx_contract_infers_static_scale(
     assert contract.scale == 2
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"trtvideo.scale": "4"},
+        {"trtvideo.upscale_scale": "4"},
+        {"trtvideo.scale": "4", "trtvideo.upscale_scale": "4"},
+    ],
+)
 def test_inspect_onnx_contract_reads_dynamic_scale_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    metadata: dict[str, str],
 ) -> None:
     source = _source(tmp_path, ".onnx")
     model = _fake_onnx_model(
         (1, 3, None, None),
         (1, 3, None, None),
-        scale="4",
+        metadata=metadata,
     )
     monkeypatch.setitem(
         sys.modules,
@@ -248,19 +256,30 @@ def test_inspect_onnx_contract_reads_dynamic_scale_metadata(
     assert contract.scale == 4
 
 
-def test_inspect_onnx_contract_rejects_conflicting_scale_metadata(
+@pytest.mark.parametrize(
+    ("metadata", "error"),
+    [
+        ({"trtvideo.scale": "4"}, "shape and scale metadata disagree"),
+        ({"trtvideo.scale": "2", "trtvideo.upscale_scale": "4"}, "scale metadata keys disagree"),
+        ({"trtvideo.scale": "not-an-integer"}, "trtvideo.scale"),
+        ({"trtvideo.scale": "0"}, "positive"),
+    ],
+)
+def test_inspect_onnx_contract_rejects_invalid_scale_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    metadata: dict[str, str],
+    error: str,
 ) -> None:
     source = _source(tmp_path, ".onnx")
-    model = _fake_onnx_model((1, 3, 720, 1280), (1, 3, 1440, 2560), scale="4")
+    model = _fake_onnx_model((1, 3, 720, 1280), (1, 3, 1440, 2560), metadata=metadata)
     monkeypatch.setitem(
         sys.modules,
         "onnx",
         SimpleNamespace(load=lambda path, load_external_data: model),
     )
 
-    with pytest.raises(CompatibilityWorkflowError, match="disagree"):
+    with pytest.raises(CompatibilityWorkflowError, match=error):
         inspect_onnx_contract(source)
 
 

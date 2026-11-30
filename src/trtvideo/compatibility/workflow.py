@@ -33,6 +33,7 @@ from trtvideo.compatibility.input import (
     probe_video_size,
 )
 from trtvideo.diagnostics.doctor import DoctorReport, run_doctor
+from trtvideo.models.export_conformance import EXPORT_SCALE_METADATA_KEY
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
 from trtvideo.models.onnx_preparation import preparation_path
 from trtvideo.runtime.build_device import inspect_build_device
@@ -182,6 +183,26 @@ def _static_spatial(shape: tuple[int | None, ...]) -> tuple[int, int]:
     return height, width
 
 
+def _onnx_metadata_scale(metadata: dict[str, str]) -> int | None:
+    scale: int | None = None
+    for key in (EXPORT_SCALE_METADATA_KEY, "trtvideo.upscale_scale"):
+        if key not in metadata:
+            continue
+        try:
+            value = int(metadata[key])
+        except ValueError as exc:
+            raise CompatibilityWorkflowError(f"ONNX {key} metadata is invalid") from exc
+        if value <= 0:
+            raise CompatibilityWorkflowError(f"ONNX {key} metadata must be positive")
+        if scale is not None and value != scale:
+            raise CompatibilityWorkflowError(
+                f"ONNX scale metadata keys disagree: "
+                f"{EXPORT_SCALE_METADATA_KEY}={scale}, {key}={value}"
+            )
+        scale = value
+    return scale
+
+
 def inspect_onnx_contract(path: Path) -> OnnxContract:
     """Inspect one ONNX graph without initializing TensorRT or a GPU."""
     if not path.is_file():
@@ -221,18 +242,7 @@ def inspect_onnx_contract(path: Path) -> OnnxContract:
                 f"ONNX {label} must use batch 1 and three RGB channels, got {shape}"
             )
     fully_static = all(dimension is not None for dimension in (*input_shape, *output_shape))
-    metadata = {item.key: item.value for item in model.metadata_props}
-    metadata_scale: int | None = None
-    raw_scale = metadata.get("trtvideo.upscale_scale")
-    if raw_scale is not None:
-        try:
-            metadata_scale = int(raw_scale)
-        except ValueError as exc:
-            raise CompatibilityWorkflowError(
-                "ONNX trtvideo.upscale_scale metadata is invalid"
-            ) from exc
-        if metadata_scale <= 0:
-            raise CompatibilityWorkflowError("ONNX scale metadata must be positive")
+    metadata_scale = _onnx_metadata_scale({item.key: item.value for item in model.metadata_props})
     inferred_scale = metadata_scale
     if fully_static:
         input_h, input_w = _static_spatial(input_shape)

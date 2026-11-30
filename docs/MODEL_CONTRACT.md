@@ -126,8 +126,10 @@ a fresh directory.
 For an existing ONNX graph, replace `--checkpoint` with `--onnx`. A fully static
 graph supplies its own input resolution and is passed directly to
 `build-engine`, and this route works in the narrower production image. A dynamic
-graph is prepared as mixed FP16 in model-tools and requires `--scale N` unless
-scale metadata proves the value. A custom `--input` must be SDR BT.709, is
+graph is prepared as mixed FP16 in model-tools. Pass `--scale N` if it lacks
+scale metadata. The checker reads the exporter's `trtvideo.scale` property and
+also accepts the older `trtvideo.upscale_scale` spelling. If both are present,
+they must agree. A custom `--input` must be SDR BT.709, is
 normalized to the media contract at its native resolution, and must match a
 static ONNX input shape. HDR and non-BT.709 inputs are rejected rather than
 silently relabeled.
