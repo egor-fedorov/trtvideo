@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, TypedDict
 
@@ -26,21 +28,7 @@ class ProfileSummary(TypedDict):
 
 
 class ProfileCollector:
-    """Collects CUDA event timings for named pipeline stages.
-
-    GPU stages are measured via sequential CUDA events (N+1 events
-    for N stages). CPU stages use wall-clock time.perf_counter().
-
-    Usage:
-        collector = ProfileCollector(
-            ["decode", "preprocess", "trt", "postprocess", "encode"],
-            gpu_stages=["preprocess", "trt", "postprocess"],
-        )
-        # In the hot path - only a tuple of runtime-specific CUDA events:
-        e0, e1, e2, e3 = (runtime.create_timing_event() for _ in range(4))
-        e0.record(stream); ...; e1.record(stream); ...; e3.record(stream)
-        collector.commit((e0, e1, e2, e3))
-    """
+    """Aggregate stage timings using one set of events for the whole frame loop."""
 
     def __init__(
         self,
@@ -53,45 +41,71 @@ class ProfileCollector:
         self.gpu_stages = gpu_stages
         self._synchronize = synchronize
         self.skip_warmup = skip_warmup
-        self._events: list[tuple[CudaEvent, ...]] = []
+        self.events: tuple[CudaEvent, ...] = ()
+        self._frames = 0
+        self._gpu_ms = dict.fromkeys(gpu_stages, 0.0)
         self._wall_times: dict[str, list[float]] = {
             name: [] for name in stage_names if name not in gpu_stages
         }
         self._summary_cache: ProfileSummary | None = None
+
+    @contextmanager
+    def capture(self, create_event: Callable[[], CudaEvent]) -> Generator[None, None, None]:
+        """Own the stage boundaries only while the frame loop is running."""
+        cleanup = ExitStack()
+        events = []
+        try:
+            for _ in range(len(self.gpu_stages) + 1):
+                event = create_event()
+                cleanup.callback(event.close)
+                events.append(event)
+            self.events = tuple(events)
+            yield
+        except BaseException as error:
+            try:
+                cleanup.close()
+            except Exception as close_error:
+                error.add_note(f"Closing CUDA timing events also failed: {close_error}")
+            raise
+        else:
+            cleanup.close()
+        finally:
+            self.events = ()
 
     def record_wall_time(self, stage_name: str, duration_s: float) -> None:
         """Record a wall-clock measurement for a CPU-bound stage (in seconds)."""
         self._wall_times[stage_name].append(duration_s)
         self._summary_cache = None
 
-    def commit(self, events: tuple[CudaEvent, ...]) -> None:
-        """Store sequential CUDA events for one frame."""
-        self._events.append(events)
+    def commit(self) -> None:
+        """Read this frame's GPU intervals before recording over the events."""
+        self._synchronize()
+        intervals = [start.elapsed_time(end) for start, end in pairwise(self.events)]
+        # Keep the warmup samples until we actually have a post-warmup frame.
+        if self._frames == self.skip_warmup:
+            self._gpu_ms = dict.fromkeys(self.gpu_stages, 0.0)
+        for name, duration in zip(self.gpu_stages, intervals, strict=True):
+            self._gpu_ms[name] += duration
+        self._frames += 1
         self._summary_cache = None
 
     @property
     def committed_count(self) -> int:
-        return len(self._events)
+        return self._frames
 
     def summary(self, frame_times: list[float]) -> ProfileSummary:
         """Return machine-readable profiling summary."""
         if self._summary_cache is not None:
             return self._summary_cache
 
-        self._synchronize()
-
-        n_total = len(self._events)
-        skip = self.skip_warmup if n_total > self.skip_warmup else 0
-        events = self._events[skip:]
-        n = len(events)
+        skip = self.skip_warmup if self._frames > self.skip_warmup else 0
+        n = self._frames - skip
 
         stage_ms: dict[str, float] = {}
         if n > 0:
             for name in self.stage_names:
-                if name in self.gpu_stages:
-                    idx = self.gpu_stages.index(name)
-                    total_ms = sum(ev[idx].elapsed_time(ev[idx + 1]) for ev in events)
-                    stage_ms[name] = total_ms / n
+                if name in self._gpu_ms:
+                    stage_ms[name] = self._gpu_ms[name] / n
                 else:
                     wall_vals = self._wall_times.get(name, [])
                     if len(wall_vals) > skip:
@@ -115,10 +129,6 @@ class ProfileCollector:
             "max_frame_ms": max_frame_sec * 1000,
             "stage_ms": stage_ms,
         }
-        for frame_events in self._events:
-            for event in frame_events:
-                event.close()
-        self._events.clear()
         self._summary_cache = result
         return result
 

@@ -68,7 +68,9 @@ VALID = """\
     if serialized_cache is not None:
         assert_type(bytes(serialized_cache), bytes)
     load_timing_cache(config, None, device, fresh=False)
-    collector.commit((event, event))
+    with collector.capture(runtime.create_timing_event):
+        assert_type(collector.events, tuple[CudaEvent, ...])
+        collector.commit()
     assert_type(collector.summary([]), ProfileSummary)
     assert_type(_copy_gpu_tensor_to_host(tensor), NDArray[np.float16 | np.float32])
 """
@@ -85,7 +87,7 @@ INVALID = """\
     profile.set_shape("input", (1, "three", 8, 8), (1, 3, 8, 8), (1, 3, 8, 8))
     network.get_input(0).name
     parser.parse_from_file(123)
-    collector.commit((1, 2))
+    collector.capture(lambda: 1)
     _copy_gpu_tensor_to_host(123)
     processor._convertto_into(runtime.gpu_input, runtime.gpu_output, stream="not a stream")
 """

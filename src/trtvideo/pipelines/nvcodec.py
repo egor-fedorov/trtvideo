@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Iterator
+from contextlib import nullcontext
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -234,7 +235,12 @@ class NvcodecPipeline:
             )
 
         wall_start = time.perf_counter()
-        with self._nvtx.range("trtvideo.frame_loop"):
+        with (
+            self._nvtx.range("trtvideo.frame_loop"),
+            self._profiler.capture(runtime.create_timing_event)
+            if self._profiler
+            else nullcontext(),
+        ):
             self._run_frame_loop(frame_times, frame_loop_started=wall_start)
         frame_loop_sec = time.perf_counter() - wall_start
         self._lifecycle.mark_phase("frame_loop_completed")
@@ -511,8 +517,7 @@ class NvcodecPipeline:
         runtime = self._runtime()
         processor = self._processor()
         profiler = self._profile_collector()
-        events = tuple(runtime.create_timing_event() for _ in range(5))
-        e0, e1, e2, e3, e4 = events
+        e0, e1, e2, e3, e4 = profiler.events
         nv12_input = processor.wrap_surface(raw_frame)
 
         e0.record(runtime.stream)
@@ -525,8 +530,7 @@ class NvcodecPipeline:
         self._encode_frame(nv12_output)
         e4.record(runtime.stream)
 
-        runtime.synchronize()
-        profiler.commit(events)
+        profiler.commit()
 
     def _finalize(self) -> None:
         timeline = self._packet_timeline()

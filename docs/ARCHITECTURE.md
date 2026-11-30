@@ -324,8 +324,9 @@ does not overwrite an existing output.
 - RGB -> NV12 through CV-CUDA;
 - the NVENC encode call.
 
-GPU stages are measured with CUDA events. After every profiled frame, the
-runtime synchronizes its CUDA stream before committing the event intervals.
+GPU stages share five CUDA timing events for the lifetime of the frame loop.
+After every profiled frame, the runtime synchronizes its CUDA stream and adds
+the four elapsed intervals to the stage totals before reusing the events.
 This deliberate frame-boundary barrier serializes the profiled path and
 collapses the production path's cross-frame overlap between decode, CUDA work,
 and encode.
