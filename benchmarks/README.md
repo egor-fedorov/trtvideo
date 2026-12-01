@@ -84,8 +84,9 @@ clean environment, a valid Nsight output contract, and retained trace/SQLite
 evidence; overlap and copy findings are recomputed from SQLite.
 
 New sweep figures separate the vs-mlrt stream curve from TAS's categorical
-CPU/NVDEC x FFmpeg/neLux grid. Missing or disqualified configurations are not
-drawn as zero-FPS measurements. Throughput/resource figures select the fastest
+CPU/NVDEC x FFmpeg/neLux grid. Lines connect adjacent measured stream counts
+only, including in the CPU/VRAM panels. Missing or disqualified configurations
+are not drawn as zero-FPS measurements. Throughput/resource figures select the fastest
 external result from that dataset, with its name next to the bars. Historical
 VSGAN snapshots still render with their original stream-curve layout.
 

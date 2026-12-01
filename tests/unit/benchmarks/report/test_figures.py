@@ -3,11 +3,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from matplotlib.lines import Line2D
+from matplotlib.path import Path as PlotPath
 
 from benchmarks.scripts.report.figures import (
     TAS_IO_ORDER,
     FigureDataError,
     _candidate_resources_from_json,
+    _stream_series,
     _tas_grid_from_json,
     check_figures,
     generate_figures,
@@ -15,6 +18,16 @@ from benchmarks.scripts.report.figures import (
 )
 
 TUNED_RESULTS = tuple(sorted(Path("benchmarks/results").glob("*/tuned.json")))
+
+
+def test_stream_curve_restarts_at_an_isolated_sentinel_instead_of_interpolating():
+    curve = Line2D(*_stream_series([(8, 21), (4, 20), (3, 19)]), marker="o")
+    segments = [(code, tuple(xy)) for xy, code in curve.get_path().iter_segments()]
+    assert segments == [
+        (PlotPath.MOVETO, (3, 19)),
+        (PlotPath.LINETO, (4, 20)),
+        (PlotPath.MOVETO, (8, 21)),
+    ]
 
 
 @pytest.mark.parametrize("tuned_path", TUNED_RESULTS, ids=lambda path: path.parent.name)

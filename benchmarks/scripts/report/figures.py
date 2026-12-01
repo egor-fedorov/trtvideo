@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -527,6 +528,19 @@ def _save_figure(figure: Figure, path: Path, theme: Theme) -> None:
     )
 
 
+def _stream_series(points: Iterable[tuple[int, float]]) -> tuple[list[int], list[float]]:
+    """Keep isolated measurements as markers; NaN breaks the line across a gap."""
+    xs: list[int] = []
+    ys: list[float] = []
+    for count, value in sorted(points):
+        if xs and count > xs[-1] + 1:
+            xs.append(xs[-1] + 1)
+            ys.append(math.nan)
+        xs.append(count)
+        ys.append(value)
+    return xs, ys
+
+
 def render_tuned_sweep(
     data: PublishedFigureData,
     output_path: Path,
@@ -545,13 +559,10 @@ def render_tuned_sweep(
             if not any(result.implementation == implementation for result in panel.results):
                 continue
             points = [point for point in panel.sweep if point.implementation == implementation]
-            streams = [point.streams for point in points]
-            fps = [point.fps for point in points]
-            observed_fps.extend(fps)
+            observed_fps.extend(point.fps for point in points)
             color = theme.implementation_color(implementation)
             ax.plot(
-                streams,
-                fps,
+                *_stream_series((p.streams, p.fps) for p in points),
                 color=color,
                 linewidth=2.0,
                 marker="o",
@@ -706,8 +717,7 @@ def _render_tas_tuned_sweep(
             va="bottom",
         )
         stream_ax.plot(
-            [p.streams for p in points],
-            [p.fps for p in points],
+            *_stream_series((p.streams, p.fps) for p in points),
             color=theme.vstrt,
             marker="o",
             linewidth=2,
@@ -1019,13 +1029,12 @@ def render_tuning_resources(
                 ax.set_xticks(range(1, maximum + 1))
                 ax.set_xlabel("TensorRT streams", color=theme.text)
                 for graph in (False, True):
-                    group = sorted(
-                        [p for p in measured if p.profile["cuda_graph"] is graph],
-                        key=lambda point: point.profile["num_streams"],
-                    )
                     ax.plot(
-                        [p.profile["num_streams"] for p in group],
-                        [getattr(p, metric) / divisor for p in group],
+                        *_stream_series(
+                            (p.profile["num_streams"], getattr(p, metric) / divisor)
+                            for p in measured
+                            if p.profile["cuda_graph"] is graph
+                        ),
                         color=color,
                         marker="D" if graph else "o",
                         linestyle="none" if graph else "-",
