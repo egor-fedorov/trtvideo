@@ -272,9 +272,9 @@ class NvcodecPipeline:
             raise PipelineError(f"Video not found: {self.config.input_path}")
 
     def _validate_video_input(self, info: VideoMetadata) -> None:
-        if not self._hdr and info.pix_fmt not in {"nv12", "yuv420p"}:
+        if not self._hdr and info.pix_fmt not in {"nv12", "yuv420p", "yuvj420p"}:
             raise PipelineError(
-                "trtvideo currently supports only 8-bit SDR NV12/yuv420p input, "
+                "trtvideo currently supports only 8-bit SDR NV12/yuv420p/yuvj420p input, "
                 f"got pix_fmt={info.pix_fmt or 'unknown'}. "
                 "Transcode or tonemap the input to SDR yuv420p first."
             )

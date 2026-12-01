@@ -988,7 +988,9 @@ explicit `--bitrate-mbps` and exits with an error.
 
 ## Media Contract
 
-The default path handles 8-bit SDR `yuv420p`/`nv12`. NV12/RGB
+The default path handles 8-bit SDR `yuv420p`/`nv12`, including full-range
+4:2:0 reported by FFmpeg as `yuvj420p`. No range conversion is needed before
+passing such a source to trtvideo. NV12/RGB
 conversion uses an explicit CV-CUDA color specification, and the output receives
 explicit color tags instead of `unknown`.
 

@@ -498,6 +498,57 @@ class HdrColorTest(unittest.TestCase):
                     NvcodecPipeline(config).run()
                 self.assertEqual(out.read_bytes(), b"previous output")
 
+    def test_chroma_location_and_sar_in_hevc_bitstream(self) -> None:
+        clip = self.root / "topleft.mp4"
+        command(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            self.root / "pq.mp4",
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+            "-bsf:v",
+            "hevc_metadata=chroma_sample_loc_type=2:sample_aspect_ratio=4/3",
+            "-aspect",
+            "20:9",
+            clip,
+        )
+        source = probe_video(clip)
+        self.assertEqual((source.chroma_location, source.geometry.sar), ("topleft", Fraction(4, 3)))
+        for mode, location in (("preserve", "topleft"), ("tonemap", "left")):
+            with self.subTest(mode=mode):
+                out = self.root / f"{mode}-chroma.mp4"
+                raw = out.with_suffix(".hevc")
+                command(
+                    "trtvideo",
+                    "--engine",
+                    self.root / "pq.engine",
+                    "--input",
+                    clip,
+                    "--output",
+                    out,
+                    "--hdr-mode",
+                    mode,
+                    "--codec",
+                    "hevc",
+                    "--max-frames",
+                    "3",
+                    "--bitrate-mbps",
+                    "10",
+                    "--quiet",
+                )
+                command("ffmpeg", "-v", "error", "-i", out, "-map", "0:v:0", "-c:v", "copy", raw)
+                for path in (out, raw):
+                    observed = probe_video(path)
+                    self.assertEqual(
+                        (observed.chroma_location, observed.geometry.sar),
+                        (location, source.geometry.sar),
+                    )
+                self.assertEqual(timeline(out), timeline(clip)[:3])
+
     def test_frame_limit_does_not_hide_late_static_hdr(self) -> None:
         original = self.root / "pq.mp4"
         clean = command(
