@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import math
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,7 +11,7 @@ from typing import TYPE_CHECKING
 from trtvideo.video.color import ColorContractError
 from trtvideo.video.hdr import HLG, HdrContract
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
-from trtvideo.video.nvcodec.hdr_kernels import HdrKernels, _ok
+from trtvideo.video.nvcodec.hdr_kernels import HdrKernels, _checked, release_after
 
 if TYPE_CHECKING:
     import cvcuda
@@ -66,13 +67,12 @@ class HdrFrameProcessor:
         gpu: int,
         *,
         source_peak: float = 1000,
-    ):
+    ) -> None:
         import cvcuda
 
         self.runtime = runtime
         self.contract = contract
         self.gpu = gpu
-        self.kernels = HdrKernels(runtime.stream_handle, gpu)
         self.half_in = int(runtime.input_specs[0].dtype == "fp16")
         self.half_out = int(runtime.output_specs[0].dtype == "fp16")
         self.full = int(not contract.source.limited_range)
@@ -82,8 +82,8 @@ class HdrFrameProcessor:
         if self.tonemap:
 
             def pq(nits: float) -> float:
-                p = (nits / 10000) ** (2610 / 16384)
-                return ((3424 / 4096 + 2413 / 128 * p) / (1 + 2392 / 128 * p)) ** (2523 / 32)
+                p = math.pow(nits / 10000, 2610 / 16384)
+                return math.pow((3424 / 4096 + 2413 / 128 * p) / (1 + 2392 / 128 * p), 2523 / 32)
 
             source = pq(max(100, source_peak))
             self.tone_args = (
@@ -102,6 +102,8 @@ class HdrFrameProcessor:
         self.out_ptr, self.out_pitch = surface_layout(
             self.surface, runtime.output_w, runtime.output_h, 1 if self.tonemap else 2
         )
+        # Acquire the CUDA module last, when no fallible surface setup remains.
+        self.kernels = HdrKernels(runtime.stream_handle, gpu)
 
     def wrap_surface(self, raw: nvc.DecodedFrame) -> cvcuda.Tensor:
         import cvcuda
@@ -157,13 +159,15 @@ class HdrFrameProcessor:
         )
 
     def measure_light(self, path: Path, expected: int) -> tuple[int, int]:
+        from cuda.bindings import driver
+
         # Decode the actual lossy output. Only two scalar totals ever leave the GPU.
         k = self.kernels
-        ptr = ct.c_uint64()
         w, h = self.runtime.output_w, self.runtime.output_h
-        _ok(k.driver.cuMemAlloc_v2(ct.byref(ptr), ct.c_size_t(32)), "light allocation")
-        try:
-            _ok(k.driver.cuMemsetD8Async(ptr, 0, ct.c_size_t(32), k.stream), "light reset")
+        (ptr,) = _checked(driver.cuMemAlloc(32), "light allocation")
+        with release_after(lambda: _checked(driver.cuMemFree(ptr), "cuMemFree (light totals)")):
+            _checked(driver.cuMemsetD8Async(ptr, 0, 32, k.stream), "light reset")
+            totals = ct.c_void_p(int(ptr))
             count = 0
             for raw in self._finished_frames(path):
                 surface = self.wrap_surface(raw)
@@ -173,7 +177,7 @@ class HdrFrameProcessor:
                     w,
                     h,
                     ct.c_void_p(addr),
-                    ct.c_void_p(ptr.value),
+                    totals,
                     *(
                         ct.c_int(i)
                         for i in (
@@ -186,7 +190,7 @@ class HdrFrameProcessor:
                         )
                     ),
                 )
-                k.launch("light_frame", 1, 1, ct.c_void_p(ptr.value), ct.c_int(w * h))
+                k.launch("light_frame", 1, 1, totals, ct.c_int(w * h))
                 count += 1
             self.runtime.synchronize()
             if count != expected:
@@ -194,14 +198,12 @@ class HdrFrameProcessor:
                     f"Content-light measurement decoded {count}/{expected} frames"
                 )
             host = (ct.c_uint64 * 2)()
-            _ok(
-                k.driver.cuMemcpyDtoH_v2(host, ct.c_uint64(ptr.value + 16), ct.c_size_t(16)),
+            _checked(
+                driver.cuMemcpyDtoH(ct.addressof(host), int(ptr) + 16, ct.sizeof(host)),
                 "light result",
             )
             return int(host[0]), int(host[1])
-        finally:
-            k.driver.cuMemFree_v2(ptr)
 
     def close(self) -> None:
-        self.runtime.synchronize()
-        self.kernels.close()
+        with release_after(self.kernels.close):
+            self.runtime.synchronize()

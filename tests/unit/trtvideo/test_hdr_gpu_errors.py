@@ -1,0 +1,102 @@
+"""HDR resource ownership and diagnostics without loading any native libraries."""
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+
+from trtvideo.video.color import ColorContractError
+from trtvideo.video.nvcodec import hdr_kernels, hdr_processor
+
+
+def test_compile_failure_preserves_diagnostics_and_destroy_error(monkeypatch):
+    log = b"bad \xff token\0"
+    nv = Mock()
+    nv.nvrtcVersion.return_value = (0, 14, 2)
+    nv.nvrtcCreateProgram.return_value = (0, "prog")
+    nv.nvrtcCompileProgram.return_value = (6,)
+    nv.nvrtcGetProgramLogSize.return_value = (0, len(log))
+
+    def write_log(_, buffer):
+        buffer[:] = log
+        return (0,)
+
+    nv.nvrtcGetProgramLog.side_effect = write_log
+    nv.nvrtcDestroyProgram.return_value = (9,)
+    monkeypatch.setitem(sys.modules, "cuda.bindings", SimpleNamespace(nvrtc=nv))
+    with pytest.raises(
+        ColorContractError, match=r"NVRTC 14.2.*compute_89.*status 6.*bad . token"
+    ) as exc:
+        hdr_kernels._ptx(8, 9)
+    assert "\ufffd" in str(exc.value)
+    assert "nvrtcDestroyProgram" in exc.value.__notes__[0]
+    nv.nvrtcDestroyProgram.assert_called_once_with("prog")
+    nv.nvrtcGetPTX.assert_not_called()
+
+    nv.nvrtcGetProgramLogSize.return_value = (2, 0)
+    error = hdr_kernels._compile_error("prog", 6, "compute_89")
+    assert "status 6" in str(error) and "compiler log unavailable" in str(error)
+
+
+@pytest.mark.parametrize("fail_alloc,fail_reset", [(True, False), (False, True), (False, False)])
+def test_light_buffer_ownership(monkeypatch, fail_alloc, fail_reset):
+    driver = Mock()
+    ptr = 2**40 + 256
+    driver.cuMemAlloc.return_value = (2 if fail_alloc else 0, ptr)
+    driver.cuMemsetD8Async.return_value = (4 if fail_reset else 0,)
+    driver.cuMemcpyDtoH.return_value = (0,)
+    driver.cuMemFree.return_value = (7,)
+    monkeypatch.setitem(sys.modules, "cuda.bindings", SimpleNamespace(driver=driver))
+    proc = object.__new__(hdr_processor.HdrFrameProcessor)
+    proc.runtime = Mock(output_w=16, output_h=16)
+    proc.kernels = Mock(stream=13)
+    with (
+        patch.object(proc, "_finished_frames", return_value=iter(())),
+        pytest.raises(ColorContractError) as exc,
+    ):
+        proc.measure_light(Path("unused"), 0)
+    if fail_alloc:
+        assert "light allocation" in str(exc.value)
+        driver.cuMemFree.assert_not_called()
+        return
+    driver.cuMemFree.assert_called_once_with(ptr)
+    if fail_reset:
+        assert "light reset" in str(exc.value)
+        assert "cuMemFree" in exc.value.__notes__[0]
+    else:
+        assert "cuMemFree" in str(exc.value)
+        assert driver.cuMemcpyDtoH.call_args.args[1:] == (ptr + 16, 16)
+
+
+def test_unload_attempted_once_after_sync_failure(monkeypatch):
+    driver = Mock()
+    driver.cuModuleUnload.return_value = (0,)
+    monkeypatch.setitem(sys.modules, "cuda.bindings", SimpleNamespace(driver=driver))
+    kernels = object.__new__(hdr_kernels.HdrKernels)
+    kernels.module = object()
+    kernels.functions = {}
+    proc = object.__new__(hdr_processor.HdrFrameProcessor)
+    proc.runtime = Mock()
+    proc.runtime.synchronize.side_effect = RuntimeError("sync failed")
+    proc.kernels = kernels
+    with pytest.raises(RuntimeError, match="sync failed"):
+        proc.close()
+    kernels.close()
+    driver.cuModuleUnload.assert_called_once()
+
+
+def test_no_module_acquired_when_surface_setup_fails(monkeypatch):
+    cvcuda = Mock()
+    cvcuda.Tensor.side_effect = RuntimeError("surface failed")
+    monkeypatch.setitem(sys.modules, "cvcuda", cvcuda)
+    model = Mock(input_specs=[Mock()], output_specs=[Mock()], output_h=16, output_w=16)
+    model.gpu_input.cuda.return_value.__cuda_array_interface__ = {"data": (1, False)}
+    model.gpu_output.cuda.return_value.__cuda_array_interface__ = {"data": (2, False)}
+    with (
+        patch.object(hdr_processor, "HdrKernels") as acquire,
+        pytest.raises(RuntimeError, match="surface failed"),
+    ):
+        hdr_processor.HdrFrameProcessor(model, Mock(mode="preserve"), 0)
+    acquire.assert_not_called()

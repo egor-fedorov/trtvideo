@@ -77,8 +77,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   and `make typecheck-runtime`) and CPU ONNX export integration tests
   (`make test-export-integration`). Partial native API declarations cover the
   production CUDA/TensorRT/CV-CUDA/NVCodec frame path and TensorRT engine builder.
-  Core runtime, builder, and profiler modules enforce stricter typing; positive
-  and negative type-contract tests run in both environments and lightweight CI.
+  Core runtime, HDR driver calls, builder, and profiler modules enforce stricter
+  typing; positive and negative type-contract tests run in both environments and
+  lightweight CI.
 
 ### Changed
 
