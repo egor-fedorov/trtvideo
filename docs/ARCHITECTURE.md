@@ -254,7 +254,10 @@ file size is required.
 
 ## Media And Color Contract
 
-SDR accepts 8-bit `yuv420p`/`nv12`. For explicitly tagged PQ or HLG HEVC
+SDR accepts 8-bit `yuv420p`/`nv12` and the full-range alias `yuvj420p`.
+The latter implies `pc` when the range tag is absent; a conflicting explicit
+range is rejected rather than silently rescaling the samples.
+For explicitly tagged PQ or HLG HEVC
 Main10, the user must select an HDR policy. In preserve mode, pitch-aware
 CUDA kernels unpack and pack MSB-aligned P010 directly on the TensorRT stream.
 The HDR processor loads NVRTC-compiled PTX and launches it through the existing

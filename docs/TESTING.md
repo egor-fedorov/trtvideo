@@ -151,6 +151,8 @@ and averages output chroma over each 2×2 block before quantization. It checks
 rounded 8-bit codes within two levels for BT.601, BT.709 and BT.2020 NCL, full
 and limited range, with both FP16 and FP32 bindings. It does not measure codec
 loss or claim a bound for values outside the tested input range.
+A separate full-range H.264 round trip checks native luma levels (0, 16, 128,
+235 and 255) after encoding, alongside the output tags and packet timestamps.
 
 The self-contained manual GPU smoke test is:
 
@@ -259,6 +261,8 @@ one code value). It checks that preserve keeps the source's full/limited range
 and left/top-left chroma position, while tonemap always writes limited-range
 left-sited BT.709. End-to-end assertions cover Main10 signalling, static
 SEI, content-light levels from the decoded output, audio and VFR truncation.
+A non-square-pixel fixture checks chroma location and SAR in both the final
+MP4 and the extracted HEVC stream so container tags cannot mask a wrong SPS.
 For both transfers the suite also compares the pre-model SDR tensor against
 an independent double-precision reference and checks that H.264 and 8-bit HEVC
 outputs do not retain HDR signalling. To check for host staging, capture

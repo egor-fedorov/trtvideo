@@ -125,8 +125,15 @@ class SdrColorContract(ColorTags):
     @classmethod
     def from_video_info(cls, info: VideoMetadata) -> SdrColorContract:
         default_space = "bt709" if info.width >= 1280 or info.height >= 720 else "smpte170m"
+        color_range = _value_or_default(
+            info.color_range, "pc" if info.pix_fmt == "yuvj420p" else "tv"
+        )
+        if info.pix_fmt == "yuvj420p" and color_range != "pc":
+            raise ColorContractError(
+                f"Full-range yuvj420p conflicts with color_range={color_range!r}"
+            )
         return cls(
-            color_range=_value_or_default(info.color_range, "tv"),
+            color_range=color_range,
             color_space=_value_or_default(info.color_space, default_space),
             color_transfer=_value_or_default(info.color_transfer, default_space),
             color_primaries=_value_or_default(info.color_primaries, default_space),

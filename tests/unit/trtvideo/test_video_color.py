@@ -46,6 +46,18 @@ def test_sdr_contract_maps_sd_and_full_range() -> None:
     ]
 
 
+@pytest.mark.parametrize("tag", [None, "", "unknown", "unspecified", "pc"])
+def test_yuvj420p_implies_full_range(tag):
+    color = SdrColorContract.from_video_info(_video_info(pix_fmt="yuvj420p", color_range=tag))
+    assert color.color_range == "pc"
+    assert not color.limited_range
+
+
+def test_yuvj420p_rejects_contradictory_limited_range():
+    with pytest.raises(ColorContractError, match="yuvj420p conflicts with color_range='tv'"):
+        SdrColorContract.from_video_info(_video_info(pix_fmt="yuvj420p", color_range="tv"))
+
+
 @pytest.mark.parametrize("transfer", ["smpte2084", "arib-std-b67"])
 def test_sdr_contract_rejects_hdr_transfer(transfer: str) -> None:
     with pytest.raises(ColorContractError, match="HDR input is not supported"):

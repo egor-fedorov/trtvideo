@@ -3,6 +3,7 @@
 import json
 import subprocess
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,9 +17,118 @@ from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.color import SdrColorContract
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
+from trtvideo.video.probe import probe_video
 
 
 class SdrColorTest(unittest.TestCase):
+    def test_full_range_h264_round_trip(self):
+        width, height = 320, 192
+        levels = [0, 16, 128, 235, 255]
+        frame = np.full((height * 3 // 2, width), 128, np.uint8)
+        frame[:height] = np.repeat(levels, width // len(levels))
+
+        def verify(path, count):
+            info = probe_video(path)
+            self.assertEqual((info.pix_fmt, info.color_range), ("yuvj420p", "pc"))
+            self.assertEqual(
+                (info.color_space, info.color_transfer, info.color_primaries), ("bt709",) * 3
+            )
+            self.assertGreater(info.video_bit_rate, 0)
+            self.assertEqual(info.nb_frames, count)
+            self.assertEqual(info.duration_ts * info.time_base, Fraction(count, 24))
+            # Read native luma; converting to limited YUV here would hide clipping.
+            raw = subprocess.check_output(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    path,
+                    "-vf",
+                    "extractplanes=y",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ]
+            )
+            y = np.frombuffer(raw, np.uint8).reshape(count, height, width)
+            centers = y[:, height // 2, width // 10 :: width // 5]
+            np.testing.assert_allclose(centers, np.tile(levels, (count, 1)), atol=2, rtol=0)
+            return subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "packet=pts_time,duration_time",
+                    "-of",
+                    "csv=p=0",
+                    path,
+                ]
+            ).splitlines()
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, out, engine = root / "source.mp4", root / "out.mp4", root / "identity.engine"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "rawvideo",
+                    "-pixel_format",
+                    "yuvj420p",
+                    "-video_size",
+                    f"{width}x{height}",
+                    "-framerate",
+                    "24",
+                    "-i",
+                    "pipe:0",
+                    "-c:v",
+                    "libx264",
+                    "-qp",
+                    "0",
+                    "-bf",
+                    "0",
+                    "-color_range",
+                    "pc",
+                    "-colorspace",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    source,
+                ],
+                input=frame.tobytes() * 6,
+                check=True,
+            )
+            source_times = verify(source, 6)
+            _build_identity(engine, (1, 3, height, width), trt.float32)
+            subprocess.run(
+                [
+                    "trtvideo",
+                    "--engine",
+                    engine,
+                    "--input",
+                    source,
+                    "--output",
+                    out,
+                    "--codec",
+                    "h264",
+                    "--bitrate-mbps",
+                    "8",
+                    "--max-frames",
+                    "4",
+                    "--quiet",
+                ],
+                check=True,
+            )
+            self.assertEqual(verify(out, 4), source_times[:4])
+
     def test_sdr_boundaries(self):
         shape = (1, 3, 94, 130)
         with TemporaryDirectory() as directory:
