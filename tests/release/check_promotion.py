@@ -1,14 +1,17 @@
 """Local promotion rehearsal: a real loopback registry, tiny indexes and a simulated GPU gate."""
 
 import hashlib
+import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -77,6 +80,78 @@ def read_tag(repo, tag):
             raise
         exc.close()
         return None
+
+
+class LookupTest(unittest.TestCase):
+    def test_only_a_structured_manifest_404_means_absent(self):
+        unknown = b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}'
+        cases = [
+            (404, unknown, True),
+            (404, b'{"errors":[{"code":"NAME_UNKNOWN"}]}', True),
+            (404, b'{"errors":[]}', False),
+            (404, b'{"errors":[{"code":"MANIFEST_UNKNOWN"},{"code":"DENIED"}]}', False),
+            (404, b"404 page not found", False),
+            (401, unknown, False),
+            (403, unknown, False),
+            (429, unknown, False),
+            (503, unknown, False),
+        ]
+        with patch("urllib.request.build_opener") as build:
+            resolve = runpy.run_path(str(SCRIPT.with_name("registry-digest.py")))["resolve"]
+            for status, body, missing in cases:
+                with self.subTest(status=status, body=body):
+                    build().open.side_effect = HTTPError(
+                        "url", status, "lookup", {}, io.BytesIO(body)
+                    )
+                    if missing:
+                        self.assertEqual(resolve("127.0.0.1:5000/example:v1"), "")
+                    else:
+                        with self.assertRaises((HTTPError, ValueError)):
+                            resolve("127.0.0.1:5000/example:v1")
+            build().open.side_effect = URLError("unavailable")
+            with self.assertRaises(URLError):
+                resolve("127.0.0.1:5000/example:v1")
+
+    def test_token_errors_are_not_missing_tags(self):
+        with (
+            patch.dict(os.environ, GITHUB_ACTOR="runner", GH_TOKEN="test-only"),
+            patch("urllib.request.build_opener") as build,
+        ):
+            resolve = runpy.run_path(str(SCRIPT.with_name("registry-digest.py")))["resolve"]
+            build().open.side_effect = HTTPError(
+                "url", 404, "token service", {}, io.BytesIO(b'{"errors":[{"code":"NAME_UNKNOWN"}]}')
+            )
+            with self.assertRaises(HTTPError):
+                resolve("ghcr.io/owner/example:v1")
+            self.assertEqual(build().open.call_count, 1)
+
+    def test_scoped_ghcr_read_verifies_returned_bytes(self):
+        body = b'{"schemaVersion":2}'
+        digest = "sha256:" + hashlib.sha256(body).hexdigest()
+        with (
+            patch.dict(os.environ, GITHUB_ACTOR="runner", GH_TOKEN="test-only"),
+            patch("urllib.request.build_opener") as build,
+        ):
+            resolve = runpy.run_path(str(SCRIPT.with_name("registry-digest.py")))["resolve"]
+            for expected in (digest, "sha256:" + "0" * 64, None):
+                with self.subTest(header=expected):
+                    response = io.BytesIO(body)
+                    response.headers = {"Docker-Content-Digest": expected}
+                    response.status = 200
+                    build().open.side_effect = [io.BytesIO(b'{"token":"pull-token"}'), response]
+                    if expected == digest:
+                        self.assertEqual(resolve("ghcr.io/owner/example:v1"), digest)
+                    else:
+                        with self.assertRaises(ValueError):
+                            resolve("ghcr.io/owner/example:v1")
+                    token, manifest = (call.args[0] for call in build().open.call_args_list[-2:])
+                    self.assertTrue(token.full_url.startswith("https://ghcr.io/token?"))
+                    self.assertIn("scope=repository%3Aowner%2Fexample%3Apull", token.full_url)
+                    self.assertTrue(token.get_header("Authorization").startswith("Basic "))
+                    self.assertEqual(
+                        manifest.full_url, "https://ghcr.io/v2/owner/example/manifests/v1"
+                    )
+                    self.assertEqual(manifest.get_header("Authorization"), "Bearer pull-token")
 
 
 class PromotionTest(unittest.TestCase):

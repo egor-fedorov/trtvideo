@@ -6,15 +6,7 @@ export LC_ALL=C
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 resolve() {
-    local ref=$1 output digest
-    if output=$(docker buildx imagetools inspect "$ref" 2>&1); then
-        # The top-level digest includes the SBOM/provenance manifests, unlike a local image ID.
-        digest=$(awk '/^Digest:[[:space:]]/ {print $2; exit}' <<<"$output")
-        [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "No registry digest for $ref: $output"
-        echo "$digest"
-    elif [[ $output != "ERROR: $ref: not found" ]]; then
-        die "Cannot resolve $ref: $output"
-    fi
+    python3 "$(dirname "${BASH_SOURCE[0]}")/registry-digest.py" "$1"
 }
 
 check_source() {

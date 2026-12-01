@@ -487,7 +487,11 @@ The two registry packages cannot be updated atomically. If publication is
 interrupted, rerun the **same** Actions run on a trusted GPU runner. It rechecks
 signed candidates, reruns the gate and finishes missing tags without rebuilding
 the verified images. A conflicting version/commit tag is an error, not an
-instruction to overwrite it. To exercise failure and retry without a GitHub
+instruction to overwrite it. Lookup uses a repository-scoped GHCR pull token
+and verifies the top-level manifest bytes against the registry digest.
+Only a manifest endpoint's OCI `MANIFEST_UNKNOWN` or `NAME_UNKNOWN` 404 means
+"absent"; a token error, proxy 404, timeout or rate limit stops the release.
+To exercise failure and retry without a GitHub
 release or GHCR access, run `python3 tests/release/check_promotion.py -v` on a
 Linux Docker host with Buildx and Make. CI runs this same command on the host
 so the checks container does not need the Docker socket. It uses a disposable
