@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -59,6 +60,7 @@ def test_summarize_samples_integrates_power_and_peak_memory() -> None:
 def test_summarize_samples_allows_fixed_power_cap() -> None:
     samples = [
         sample(0.0, 100, compute_processes=0),
+        sample(0.5, 200),
         sample(1.0, 200, throttle_reasons=("sw_power_cap",)),
     ]
 
@@ -99,14 +101,58 @@ def test_integration_endpoints_cannot_supply_missing_measurements(times):
     assert result["sample_interval_observed_ms"] is None
 
 
-def test_sample_interval_uses_raw_clock_not_clamped_endpoints():
+def test_outside_samples_establish_cadence_but_not_in_process_power():
     result = summarize_samples(
         [sample(-0.1, 100, compute_processes=0), sample(1.1, 100)], wall_time_sec=1, frames=10
     )
-    assert result["valid"]
+    assert not result["valid"]
     assert result["sample_count"] == 2
     assert result["sample_interval_observed_ms"] == pytest.approx(1200)
-    assert result["power"]["energy_j"] == pytest.approx(100)
+    assert result["power"]["energy_j"] is None
+    assert result["power"]["average_w"] is None
+    assert result["power"]["joules_per_frame"] is None
+
+
+@pytest.mark.parametrize("baseline", [[], [replace(sample(-0.1, 100), compute_process_count=None)]])
+def test_unverified_baseline_is_not_attributed_to_a_foreign_process(baseline):
+    result = summarize_samples(
+        [*baseline, sample(0.1, 150), sample(0.7, 180)], wall_time_sec=1, frames=30
+    )
+    assert not result["valid"]
+    assert "NVML pre-start process isolation is unverified" in result["errors"]
+    assert not any("Another compute process" in error for error in result["errors"])
+    if not baseline:
+        assert result["memory"]["peak_delta_mib"] is None
+
+
+def test_utilization_is_time_weighted_with_no_out_of_window_idle():
+    readings = [
+        replace(sample(t, 100, compute_processes=0), gpu_utilization_percent=u)
+        for t, u in [(-3, 0), (1, 20), (2, 80), (8, 80), (15, 100)]
+    ]
+    result = summarize_samples(readings, wall_time_sec=10, frames=30)
+    assert result["valid"]
+    assert result["utilization"] == {"average_gpu_percent": 71, "peak_gpu_percent": 80}
+
+
+def test_sampler_does_not_read_or_shutdown_while_driver_call_is_active(monkeypatch):
+    sampler = NvmlSampler(gpu_id=0)
+    worker = Mock()
+    worker.is_alive.side_effect = [True, True, False]
+    sampler._thread = worker
+    driver = Mock()
+    sampler._nvml = driver
+    sample_now = Mock()
+    monkeypatch.setattr(sampler, "sample_now", sample_now)
+    with pytest.raises(NvmlError, match="still in progress"):
+        sampler.stop()
+    with pytest.raises(NvmlError, match="still in progress"):
+        sampler.shutdown()
+    sample_now.assert_not_called()
+    driver.nvmlShutdown.assert_not_called()
+    assert sampler._thread is worker
+    sampler.shutdown()
+    driver.nvmlShutdown.assert_called_once()
 
 
 def test_summarize_samples_rejects_thermal_throttle() -> None:

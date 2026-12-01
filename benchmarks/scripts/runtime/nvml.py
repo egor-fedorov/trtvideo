@@ -102,7 +102,6 @@ def summarize_samples(
     interior = [sample for sample in ordered if 0 < sample.relative_sec < wall_time_sec]
     observed = before_start[-1:] + interior + after_end[:1]
     observed_times = sorted({sample.relative_sec for sample in observed})
-    sufficient_power = len({s.relative_sec for s in observed if s.power_w is not None}) >= 2
     bounded = list(interior)
     if before_start:
         bounded.insert(0, replace(before_start[-1], relative_sec=0.0))
@@ -117,8 +116,15 @@ def summarize_samples(
 
     power_samples = [sample for sample in bounded if sample.power_w is not None]
     memory_samples = [sample for sample in bounded if sample.memory_used_mib is not None]
+    sufficient_power = len({s.relative_sec for s in observed if s.power_w is not None}) >= 2
     if not sufficient_power:
         errors.append("NVML power sampling requires at least two distinct observed power samples")
+    if not any(s.power_w is not None for s in interior):
+        errors.append("No NVML power reading inside the measured process")
+        sufficient_power = False
+    if bounded[0].power_w is None or bounded[-1].power_w is None:
+        errors.append("NVML power readings do not cover the measurement boundaries")
+        sufficient_power = False
     if not memory_samples:
         errors.append("NVML memory usage is unavailable")
 
@@ -128,7 +134,10 @@ def summarize_samples(
         if elapsed > 0 and previous.power_w is not None and current.power_w is not None:
             energy_j += elapsed * (previous.power_w + current.power_w) / 2
 
-    baseline_memory = memory_samples[0].memory_used_mib if memory_samples else None
+    baseline = before_start[-1] if before_start else None
+    baseline_memory = baseline.memory_used_mib if baseline else None
+    if baseline_memory is None:
+        errors.append("NVML pre-start memory baseline is unavailable")
     peak_memory = (
         max(
             sample.memory_used_mib
@@ -152,10 +161,14 @@ def summarize_samples(
     if invalid_throttle:
         errors.append(f"Invalid throttle reasons observed: {', '.join(invalid_throttle)}")
 
-    baseline = bounded[0]
-    if baseline.compute_process_count not in {None, 0}:
+    if baseline is None or None in (
+        baseline.compute_process_count,
+        baseline.graphics_process_count,
+    ):
+        errors.append("NVML pre-start process isolation is unverified")
+    if baseline and baseline.compute_process_count not in {None, 0}:
         errors.append("Another compute process was active before the measured process")
-    if baseline.graphics_process_count not in {None, 0}:
+    if baseline and baseline.graphics_process_count not in {None, 0}:
         errors.append("A graphics process was active on the benchmark GPU")
     compute_counts = [
         sample.compute_process_count
@@ -200,10 +213,24 @@ def summarize_samples(
     powers = [sample.power_w for sample in power_samples if sample.power_w is not None]
     temperatures = [sample.temperature_c for sample in bounded if sample.temperature_c is not None]
     gpu_utilizations = [
-        sample.gpu_utilization_percent
-        for sample in bounded
-        if sample.gpu_utilization_percent is not None
+        (s.relative_sec, s.gpu_utilization_percent)
+        for s in observed
+        if 0 <= s.relative_sec <= wall_time_sec and s.gpu_utilization_percent is not None
     ]
+    average_utilization = None
+    if gpu_utilizations and wall_time_sec > 0:
+        points = [
+            (0.0, gpu_utilizations[0][1]),
+            *gpu_utilizations,
+            (wall_time_sec, gpu_utilizations[-1][1]),
+        ]
+        average_utilization = (
+            sum(
+                (t1 - t0) * (u0 + u1) / 2
+                for (t0, u0), (t1, u1) in zip(points, points[1:], strict=False)
+            )
+            / wall_time_sec
+        )
     graphics_clocks = [
         sample.graphics_clock_mhz for sample in bounded if sample.graphics_clock_mhz is not None
     ]
@@ -241,10 +268,8 @@ def summarize_samples(
             "peak_delta_mib": peak_delta,
         },
         "utilization": {
-            "average_gpu_percent": (
-                sum(gpu_utilizations) / len(gpu_utilizations) if gpu_utilizations else None
-            ),
-            "peak_gpu_percent": max(gpu_utilizations, default=None),
+            "average_gpu_percent": average_utilization,
+            "peak_gpu_percent": max((u for _, u in gpu_utilizations), default=None),
         },
         "temperature": {
             "start_c": temperatures[0] if temperatures else None,
@@ -407,12 +432,17 @@ class NvmlSampler:
         self._thread = threading.Thread(target=self._sample_loop, name="nvml-sampler", daemon=True)
         self._thread.start()
 
-    def stop(self) -> list[NvmlSample]:
-        """Stop the background sampler and include one final sample."""
+    def _stop_worker(self) -> None:
         self._stop_event.set()
         if self._thread is not None:
             self._thread.join(timeout=max(1.0, self.interval_sec * 2))
+            if self._thread.is_alive():
+                raise NvmlError("NVML worker did not stop; a driver call is still in progress")
             self._thread = None
+
+    def stop(self) -> list[NvmlSample]:
+        """Stop the background sampler and include one final sample."""
+        self._stop_worker()
         self.sample_now()
         with self._samples_lock:
             return list(self._samples)
@@ -424,6 +454,7 @@ class NvmlSampler:
 
     def shutdown(self) -> None:
         """Release NVML state."""
+        self._stop_worker()
         if self._nvml is not None:
             _safe_call(self._nvml.nvmlShutdown)
         self._nvml = None

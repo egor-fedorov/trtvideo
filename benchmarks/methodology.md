@@ -659,7 +659,12 @@ session rather than reusing preflight or search results.
 ## Validity And Success
 
 Power integration requires at least two actual power readings at distinct
-times. Extending a reading to a process boundary does not create a sample.
+times, including at least one strictly inside the measured process. Extending
+a reading to a process boundary does not create a sample. GPU utilization is
+the time-weighted trapezoidal mean of readings within the process lifetime,
+holding the nearest in-process value to each edge; post-exit idle readings
+are not utilization measurements for the process. Isolation and baseline VRAM
+require a pre-start reading, not the benchmark's own first active sample.
 A missing throttle mask is recorded as JSON `null` and invalidates the run;
 an empty list means NVML reported no active reasons. These rules do not
 retroactively change previously published evidence.
