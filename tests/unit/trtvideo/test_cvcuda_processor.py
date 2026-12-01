@@ -36,12 +36,13 @@ class FakeTensor:
             }
         )
 
-    def reshape(self, shape, layout):
+    def reshape(self, shape, layout=None):
         return FakeTensor(shape, self.dtype, layout, pointer=self.pointer)
 
 
 class FakeCvcuda:
     Type = SimpleNamespace(U8="u8")
+    Round = SimpleNamespace(NEAREST="nearest")
     ColorSpec = SimpleNamespace(BT709="bt709")
     ColorConversion = SimpleNamespace(
         YUV2RGB_NV12="nv12-to-rgb",
@@ -52,12 +53,15 @@ class FakeCvcuda:
         self.calls: list[tuple] = []
         self.allocated_shapes: list[tuple] = []
 
-    def Tensor(self, shape, dtype, layout):
+    def Tensor(self, shape, dtype, layout=None, rowalign=0):
+        # Test storage is packed. Pitched decoder views supply explicit strides.
+        if rowalign not in (0, 1):
+            raise NotImplementedError("Explicit padded allocations require the native allocator")
         self.allocated_shapes.append(shape)
         return FakeTensor(shape, dtype, layout)
 
-    def as_tensor(self, value, layout=None):
-        interface = value.__cuda_array_interface__
+    def as_tensor(self, buffer, layout=None):
+        interface = buffer.__cuda_array_interface__
         return FakeTensor(
             interface["shape"],
             "u8",
@@ -66,14 +70,17 @@ class FakeCvcuda:
             strides=interface["strides"],
         )
 
-    def advcvtcolor_into(self, destination, source, conversion, spec, *, stream):
-        self.calls.append(("advcvtcolor", destination, source, conversion, spec, stream))
+    def advcvtcolor_into(self, dst, src, code, spec, *, stream=None):
+        self.calls.append(("advcvtcolor", dst, src, code, spec, stream))
+        return dst
 
-    def convertto_into(self, destination, source, *, scale, offset=0.0, stream):
-        self.calls.append(("convertto", destination, source, scale, offset, stream))
+    def convertto_into(self, dst, src, scale=1, offset=0, *, round=Round.NEAREST, stream=None):
+        self.calls.append(("convertto", dst, src, scale, offset, round, stream))
+        return dst
 
-    def reformat_into(self, destination, source, *, stream):
-        self.calls.append(("reformat", destination, source, stream))
+    def reformat_into(self, dst, src, *, stream=None):
+        self.calls.append(("reformat", dst, src, stream))
+        return dst
 
 
 class FakeRuntime:
@@ -143,6 +150,7 @@ def test_frame_processor_shares_production_preprocess_and_inference(runtime) -> 
     assert model_input is runtime.gpu_input
     assert model_output is runtime.gpu_output
     assert runtime.executions == 1
+    assert all(call[-1] is runtime.stream for call in runtime.cvcuda.calls)
     assert encoder_input.shape == (6, 8, 1)
     assert sorted(shape for shape in runtime.cvcuda.allocated_shapes if shape[-1] == 1) == [
         (1, 3, 4, 1),

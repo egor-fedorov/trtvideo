@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import ctypes as ct
-from collections.abc import Callable, Generator
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from functools import cache
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
 from trtvideo.video.color import ColorContractError
+from trtvideo.video.hdr import release_after
 
 if TYPE_CHECKING:
     from cuda.bindings import driver, nvrtc
@@ -20,21 +20,6 @@ def _checked[*Values](result: tuple[int, *Values], what: str) -> tuple[*Values]:
     if code:
         raise ColorContractError(f"HDR GPU operation {what} failed (status {code})")
     return result[1:]
-
-
-@contextmanager
-def release_after(release: Callable[[], object]) -> Generator[None, None, None]:
-    """Report cleanup errors without hiding an earlier GPU or compiler failure."""
-    try:
-        yield
-    except BaseException as error:
-        try:
-            release()
-        except Exception as cleanup_error:
-            error.add_note(f"HDR cleanup also failed: {cleanup_error}")
-        raise
-    else:
-        release()
 
 
 def _compile_error(program: nvrtc.nvrtcProgram, status: int, arch: str) -> ColorContractError:

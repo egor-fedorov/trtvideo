@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from trtvideo.video.color import ColorContractError
-from trtvideo.video.hdr import HLG, HdrContract
+from trtvideo.video.hdr import HLG, HdrContract, release_after
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
-from trtvideo.video.nvcodec.hdr_kernels import HdrKernels, _checked, release_after
+from trtvideo.video.nvcodec.hdr_kernels import HdrKernels, _checked
 
 if TYPE_CHECKING:
     import cvcuda

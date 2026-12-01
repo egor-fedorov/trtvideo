@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -100,3 +100,76 @@ def test_no_module_acquired_when_surface_setup_fails(monkeypatch):
     ):
         hdr_processor.HdrFrameProcessor(model, Mock(mode="preserve"), 0)
     acquire.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "event, status, format_ok, expected_error",
+    [
+        (41, 0, True, None),
+        (0, 0, True, None),
+        (41, 7, True, "NVDEC event"),
+        (0, 7, True, "NVDEC readiness"),
+        (41, 0, False, "native P016/P010"),
+    ],
+)
+def test_wrap_hdr_surface_waits_before_exposing_device_memory(
+    monkeypatch, event, status, format_ok, expected_error
+):
+    api = Mock()
+    driver = api.driver
+    driver.CUevent.side_effect = int
+    driver.cuStreamWaitEvent.return_value = driver.cuCtxSynchronize.return_value = (status,)
+    monkeypatch.setitem(sys.modules, "cuda.bindings", SimpleNamespace(driver=driver))
+    monkeypatch.setitem(sys.modules, "cvcuda", api.cvcuda)
+    monkeypatch.setitem(sys.modules, "PyNvVideoCodec", SimpleNamespace(Pixel_Format=Mock(P016=1)))
+    raw = SimpleNamespace(format=1 if format_ok else 2, decoder_stream_event=event)
+    processor = object.__new__(hdr_processor.HdrFrameProcessor)
+    processor.kernels = object.__new__(hdr_kernels.HdrKernels)
+    processor.kernels.stream = 11
+
+    if expected_error:
+        with pytest.raises(ColorContractError, match=expected_error):
+            processor.wrap_surface(raw)
+    else:
+        assert processor.wrap_surface(raw) is api.cvcuda.as_tensor.return_value
+    calls = []
+    if format_ok:
+        if event:
+            calls.extend([call.driver.CUevent(event), call.driver.cuStreamWaitEvent(11, event, 0)])
+        else:
+            calls.append(call.driver.cuCtxSynchronize())
+    if not expected_error:
+        calls.append(call.cvcuda.as_tensor(raw))
+    assert api.mock_calls == calls
+
+
+@pytest.mark.parametrize(
+    "shape, strides, dtype, word, pitch",
+    [
+        ((6, 8), None, "<u2", 2, 16),
+        ((6, 8, 1), (64, 2, 2), "<u2", 2, 64),
+        ((6, 8, 1), (32, 1, 1), "|u1", 1, 32),
+        ((6, 8), (17, 2), "<u2", 2, None),
+        ((6, 8), (14, 2), "<u2", 2, None),
+        ((6, 8), (32, 4), "<u2", 2, None),
+        ((4, 8), None, "<u2", 2, None),
+        ((6, 8, 2), None, "<u2", 2, None),
+        ((6, 8), None, "|u1", 2, None),
+    ],
+)
+def test_hdr_surface_uses_byte_pitch_or_rejects_incompatible_layout(
+    shape, strides, dtype, word, pitch
+):
+    tensor = Mock()
+    address = 2**40 + 64
+    tensor.cuda.return_value.__cuda_array_interface__ = {
+        "shape": shape,
+        "strides": strides,
+        "typestr": dtype,
+        "data": (address, False),
+    }
+    if pitch is None:
+        with pytest.raises(ColorContractError, match="native"):
+            hdr_processor.surface_layout(tensor, 8, 4, word)
+    else:
+        assert hdr_processor.surface_layout(tensor, 8, 4, word) == (address, pitch)
