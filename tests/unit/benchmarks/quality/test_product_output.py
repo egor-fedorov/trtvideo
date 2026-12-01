@@ -106,12 +106,11 @@ def test_parse_ffmpeg_metric_summaries() -> None:
     assert parse_metric_log("psnr", "average:inf")["exact"] is True
 
 
-def test_metric_command_decodes_both_complete_outputs(tmp_path: Path) -> None:
+def test_metric_command_decodes_both_complete_outputs() -> None:
     command = build_metric_command(
         Path("/app/reference.mp4"),
         Path("/app/candidate.mp4"),
         metric="psnr",
-        stats_path=tmp_path / "psnr.log",
     )
 
     assert command.count("-i") == 2

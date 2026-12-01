@@ -100,6 +100,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   than continuing with incomplete build settings.
 - Host benchmark entrypoints resolve pure-Python helpers from the checkout's
   `src/` directory without requiring a host installation of `trtvideo`.
+- Product-output quality checks write per-frame PSNR and SSIM statistics to
+  the requested directory even when its name contains FFmpeg filter characters.
 - Benchmark preparation verifies each cached FP16 model against its FP32
   export, conversion settings and tool versions. Rerun asset preparation once
   for older caches; an unchanged verified resolution is not reconverted.

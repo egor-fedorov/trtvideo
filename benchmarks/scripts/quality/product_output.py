@@ -156,7 +156,6 @@ def build_metric_command(
     candidate: Path,
     *,
     metric: str,
-    stats_path: Path,
 ) -> list[str]:
     """Build one complete two-input FFmpeg quality decode."""
     if metric not in {"psnr", "ssim"}:
@@ -164,7 +163,7 @@ def build_metric_command(
     filter_graph = (
         "[0:v]settb=AVTB,setpts=PTS-STARTPTS[reference];"
         "[1:v]settb=AVTB,setpts=PTS-STARTPTS[candidate];"
-        f"[reference][candidate]{metric}=stats_file={stats_path}"
+        f"[reference][candidate]{metric}=stats_file={metric}.stats.log"
     )
     return [
         "ffmpeg",
@@ -173,9 +172,9 @@ def build_metric_command(
         "-loglevel",
         "info",
         "-i",
-        str(reference),
+        str(reference.resolve()),
         "-i",
-        str(candidate),
+        str(candidate.resolve()),
         "-filter_complex",
         filter_graph,
         "-an",
@@ -219,12 +218,12 @@ def run_metric(
         reference,
         candidate,
         metric=metric,
-        stats_path=stats_path,
     )
     with log_path.open("w", encoding="utf-8") as log:
         try:
             result = subprocess.run(
                 command,
+                cwd=output_dir,
                 stdout=subprocess.DEVNULL,
                 stderr=log,
                 text=True,
