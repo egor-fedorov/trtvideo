@@ -56,7 +56,6 @@ def build_vstrt_command(
     *,
     output_path: Path,
     frames: int,
-    source: str | None = None,
     profile: VapourSynthExecutionProfile | None = None,
 ) -> CommandSpec:
     """Build the vspipe-to-NVENC full video pipeline."""
@@ -72,7 +71,7 @@ def build_vstrt_command(
     )
     return VspipeNvencConfig(
         script=VSTRt_SCRIPT,
-        source=source or args.input,
+        source=str(Path("/app") / variant["path"]),
         engine=args.engine,
         gpu_id=args.gpu_id,
         requests=profile.requests,
@@ -109,7 +108,6 @@ def build_plan(
         manifest,
         output_path=output_dir / "dry-run-warmup.mp4",
         frames=parameters["warmup_frames"],
-        source=input_path,
         profile=profile,
     )
     measured = build_vstrt_command(
@@ -117,7 +115,6 @@ def build_plan(
         manifest,
         output_path=output_dir / "dry-run-output.mp4",
         frames=parameters["frames"],
-        source=input_path,
         profile=profile,
     )
     fps_num, fps_den = (int(part) for part in manifest["clip"]["fps"].split("/", 1))
@@ -234,7 +231,6 @@ def main() -> None:
                 manifest,
                 output_path=path,
                 frames=frames,
-                source=str(input_path),
                 profile=profile,
             ),
             measured_command=lambda path, frames: build_vstrt_command(
@@ -242,7 +238,6 @@ def main() -> None:
                 manifest,
                 output_path=path,
                 frames=frames,
-                source=str(input_path),
                 profile=profile,
             ),
             keep_outputs=args.keep_outputs,
