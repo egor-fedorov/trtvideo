@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build once from the checkout, test the base wheel from an unrelated directory.
+# Test the exact release artifacts outside the checkout, without optional extras.
 set -euo pipefail
 out=$(realpath -m "${1:?output directory required}")
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -13,13 +13,27 @@ rm -f -- "$out/.gitignore" # uv adds this marker; it is not a release artifact.
 python3 .github/scripts/verify-python-dist.py "$out"
 cd "$work"
 unset PYTHONPATH TRTVIDEO_IMAGE_VARIANT
-uv venv --python 3.12 venv
-uv pip install --python venv/bin/python --no-index --no-deps "$out"/*.whl
-uv pip check --python venv/bin/python
-venv/bin/trtvideo --help >/dev/null
-venv/bin/build-engine --help >/dev/null
-if venv/bin/trtvideo demo 2>error; then
-    echo "Base install unexpectedly ran the demo" >&2; exit 1
-fi
-grep -Fq 'trtvideo[demo]' error
-test ! -e .demo
+
+check_artifact() (
+    local name=$1 site
+    shift
+    mkdir "$name"
+    cd "$name"
+    uv venv --python 3.12 venv
+    uv pip install --python venv/bin/python --no-deps "$@"
+    uv pip check --python venv/bin/python
+    site=$(venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+    cmp "$root/LICENSE" "$site"/trtvideo-*.dist-info/licenses/LICENSE
+    cmp "$root/src/trtvideo/video/nvcodec/p010.cu" "$site/trtvideo/video/nvcodec/p010.cu"
+    venv/bin/trtvideo --help >/dev/null
+    venv/bin/build-engine --help >/dev/null
+    if venv/bin/trtvideo demo 2>error; then
+        echo "$name base install unexpectedly ran the demo" >&2; exit 1
+    fi
+    grep -Fq 'trtvideo[demo]' error
+    test ! -e .demo
+)
+
+check_artifact wheel --no-index "$out"/*.whl
+# The source install needs an isolated build backend, not runtime dependencies.
+check_artifact sdist --no-cache "$out"/*.tar.gz

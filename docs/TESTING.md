@@ -382,7 +382,10 @@ On pull requests and pushes to `main`, the `checks` job builds the same image
 and runs Ruff, ShellCheck, mypy, ty, the native API typing contracts, compileall, unit and
 GPU-free integration tests, CLI smoke and benchmark-figure checks. It also
 rehearses release promotion on the runner host, without GHCR credentials.
-The `python-package` job builds and tests the lightweight wheel and sdist.
+The `python-package` job installs the wheel and the source tarball separately
+in fresh Python 3.12 environments outside the checkout. Both base installs
+must expose the CLIs, report the missing demo extra, and include the license
+and the CUDA kernel source. Only the sdist needs a build backend.
 A separate workflow
 runs BuildKit static validation for the production Dockerfile without
 downloading the 26 GB runtime image. PR checks do not require a GPU.
