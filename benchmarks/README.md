@@ -249,6 +249,14 @@ make -C benchmarks run-tuned-campaign \
   TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
 ```
 
+To retry an interrupted TAS preflight, archive only the unfinished profile
+directory and rerun the same preflight command. Keep completed profiles in
+place: later profiles' `control_sources` point to the original hashed
+`result.json` for their tensor and retained-video controls. If an owner's
+evidence is lost or changed, restore it byte-for-byte or start a fresh session;
+do not patch report paths or hashes. The subsequent winner gate still captures
+all three implementations independently.
+
 The canonical workflow matrix selects a predeclared adaptive tuning contract
 for each workload. RealESRGAN uses `benchmarks/tuning/candidates.json`; SPAN
 uses `benchmarks/tuning/span_candidates.json`. A one-run vs-mlrt reconnaissance
