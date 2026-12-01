@@ -61,13 +61,22 @@ make build-dev
 make check
 ```
 
-`make check` covers Ruff, formatting, mypy, ty, compileall, unit tests, GPU-free
-media integration, CLI smoke tests, and generated benchmark-figure drift. Test
+`make check` covers Ruff, formatting, ShellCheck, mypy, ty, compileall, unit
+and GPU-free integration tests, CLI smoke tests, and generated benchmark-figure drift. Test
 layers and GPU acceptance criteria are documented in
 [`docs/TESTING.md`](docs/TESTING.md).
 
 Use `make format` to apply repository formatting. Unit tests must remain pure
 Python and must not import TensorRT, CV-CUDA, or PyNvVideoCodec.
+
+To run a single test from the checkout, pass its pytest node ID inside the
+same checks image. For example:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONPATH=/app/src \
+  -v "$PWD:/app" trtvideo:dev python3 -m pytest \
+  tests/integration/test_engine_precision.py::test_non_tensor_and_unset_onnx_values_have_no_tensor_element_type
+```
 
 ## GPU And Benchmark Changes
 

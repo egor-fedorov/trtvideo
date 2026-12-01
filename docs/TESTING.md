@@ -5,7 +5,7 @@ The main development checks run through the lightweight Docker image defined in
 PyNvVideoCodec, CV-CUDA, or a compatible Python runtime for `make check`.
 Native package acceptance is a separate test on a Linux GPU host.
 
-`make test` runs the typing contracts, unit tests and GPU-free media integration
+`make test` runs the typing contracts, unit tests and GPU-free integration
 tests in one pytest session. It prints a line per test file and a final count
 and elapsed time. `make check` uses that same session; use `time make check` to
 also time lint, type checking, compilation and the remaining checks.
@@ -48,7 +48,9 @@ mask undeclared host dependencies.
 
 ### Media Integration
 
-The checks image also runs a GPU-free FFmpeg integration test:
+Run all GPU-free integration tests with `make test-integration`. This includes
+reading precision metadata from real ONNX files (including FP32 bindings with
+FP16 weights and non-tensor value info). To run only the FFmpeg tests:
 
 ```bash
 make test-media-integration
@@ -78,9 +80,7 @@ make test-export-integration
 and through the registered PyTorch ONNX exporter. Channel-distinct inputs must
 match PyTorch exactly, and the exported graph must not use the incompatible
 `SpaceToDepth` lowering. No GPU, model weights, or TensorRT engines are needed.
-The same layer checks engine-build precision metadata against real ONNX
-protobufs, including FP32 bindings with FP16 weights and non-tensor value info.
-These tests are not part of `make check` or its media integration layer.
+The exporter tests are not part of `make check`; the ONNX metadata tests are.
 
 ### CLI/Docker Smoke
 
@@ -113,6 +113,8 @@ command, so changes cannot silently diverge from `make demo`.
 
 ### GPU Smoke
 
+#### Native package
+
 For the native path, build the sdist and wheel with
 `bash .github/scripts/build-python-dist.sh /tmp/trtvideo-dist` (empty destination).
 Run `bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist` on the native
@@ -126,6 +128,8 @@ Separately install the wheel's `demo` extra with CPU PyTorch and run the full de
 twice in the same clean workspace. Both reports must be valid; the second run
 must reuse the engine and work without downloads. Never reuse a Docker engine
 or timing cache for this check.
+
+#### Runtime regression tests
 
 To test the TensorRT memory layout without video codecs or model downloads,
 use the production image on a GPU host:
@@ -153,6 +157,55 @@ and limited range, with both FP16 and FP32 bindings. It does not measure codec
 loss or claim a bound for values outside the tested input range.
 A separate full-range H.264 round trip checks native luma levels (0, 16, 128,
 235 and 255) after encoding, alongside the output tags and packet timestamps.
+
+To run just the HDR suite the same way as the release gate, from the checkout:
+
+```bash
+docker run --rm --gpus all --network none -v "$PWD/tests/gpu:/checks:ro" -w /checks \
+  trtvideo:latest python3 -B -m unittest -v check_hdr_color
+```
+
+The release GPU smoke test generates tiny PQ/HLG Main10 clips rather than
+downloading HDR media. Identity FP32 and nearest-neighbour x2 FP16 engines
+check native P010 against a CPU RGB reference before encoding, including
+adjacent 10-bit values. A separate test injects nonuniform RGB directly into the
+model output and compares every encoder sample against an FP64 reference (within
+one code value). It checks that preserve keeps the source's full/limited range
+and left/top-left chroma position, while tonemap always writes limited-range
+left-sited BT.709. End-to-end assertions cover Main10 signalling, static
+SEI, content-light levels from the decoded output, audio and VFR truncation.
+A non-square-pixel fixture checks chroma location and SAR in both the final
+MP4 and the extracted HEVC stream so container tags cannot mask a wrong SPS.
+For both transfers the suite also compares the pre-model SDR tensor against
+an independent double-precision reference and checks that H.264 and 8-bit HEVC
+outputs do not retain HDR signalling. To check for host staging, capture
+`nsys profile --trace=cuda,nvtx` with `TRTVIDEO_NVTX=1`: inspect the
+`trtvideo.frame_loop` range, not initialization or the post-encode light readback.
+
+The opt-in end-to-end timestamp regression builds a small TensorRT engine and
+generates its own inputs. It checks every video PTS and copied audio packet,
+H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode.
+Two finite Matroska fixtures omit the video frame count and stream duration;
+one also omits the container duration. The GPU test checks both EOF (including
+the longer audio track) and a frame limit immediately before a VFR gap:
+
+```bash
+docker run --rm --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:latest \
+  python3 -B /checks/check_video_timestamps.py -v
+```
+
+To check ONNX provenance on a GPU, use a clean model-tools build. The test
+generates a 120-frame clip and models locally, checks direct and prepared
+external-weight builds, and verifies that changing just the weights blocks
+resume. No network or downloaded weights are needed:
+
+```bash
+docker run --rm --network none --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:model-tools \
+  python3 -B /checks/check_onnx_provenance.py -v
+```
+
+#### Demo and compatibility workflow
+
 
 The self-contained manual GPU smoke test is:
 
@@ -245,30 +298,6 @@ make -C benchmarks run-project VARIANT=720p ENGINE="$ENGINE" \
 Only this short smoke skips average-bitrate validation. Canonical performance
 and product-output runs keep it enabled.
 
-To run just the HDR suite the same way as the release gate, from the checkout:
-
-```bash
-docker run --rm --gpus all --network none -v "$PWD/tests/gpu:/checks:ro" -w /checks \
-  trtvideo:latest python3 -B -m unittest -v check_hdr_color
-```
-
-The release GPU smoke test generates tiny PQ/HLG Main10 clips rather than
-downloading HDR media. Identity FP32 and nearest-neighbour x2 FP16 engines
-check native P010 against a CPU RGB reference before encoding, including
-adjacent 10-bit values. A separate test injects nonuniform RGB directly into the
-model output and compares every encoder sample against an FP64 reference (within
-one code value). It checks that preserve keeps the source's full/limited range
-and left/top-left chroma position, while tonemap always writes limited-range
-left-sited BT.709. End-to-end assertions cover Main10 signalling, static
-SEI, content-light levels from the decoded output, audio and VFR truncation.
-A non-square-pixel fixture checks chroma location and SAR in both the final
-MP4 and the extracted HEVC stream so container tags cannot mask a wrong SPS.
-For both transfers the suite also compares the pre-model SDR tensor against
-an independent double-precision reference and checks that H.264 and 8-bit HEVC
-outputs do not retain HDR signalling. To check for host staging, capture
-`nsys profile --trace=cuda,nvtx` with `TRTVIDEO_NVTX=1`: inspect the
-`trtvideo.frame_loop` range, not initialization or the post-encode light readback.
-
 Competitor Docker images, dry runs, and GPU acceptance commands are documented
 in `benchmarks/GPU_RUNBOOK.md`. The normal GPU entrypoint is
 `benchmarks/bin/run-benchmark.sh <goal>`; unit tests validate complete matrix
@@ -297,27 +326,8 @@ make check
 
 `make format` applies Ruff import sorting and Black-compatible formatting.
 `make lint` checks both formatting and Ruff lint rules without changing files.
-The opt-in end-to-end timestamp regression builds a small TensorRT engine and
-generates its own inputs. It checks every video PTS and copied audio packet,
-H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode.
-Two finite Matroska fixtures omit the video frame count and stream duration;
-one also omits the container duration. The GPU test checks both EOF (including
-the longer audio track) and a frame limit immediately before a VFR gap:
-
-```bash
-docker run --rm --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:latest \
-  python3 -B /checks/check_video_timestamps.py -v
-```
-
-To check ONNX provenance on a GPU, use a clean model-tools build. The test
-generates a 120-frame clip and models locally, checks direct and prepared
-external-weight builds, and verifies that changing just the weights blocks
-resume. No network or downloaded weights are needed:
-
-```bash
-docker run --rm --network none --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:model-tools \
-  python3 -B /checks/check_onnx_provenance.py -v
-```
+`make lint-shell` runs ShellCheck from the checks image on tracked shell
+scripts, including the extensionless benchmark entry point.
 
 `make typecheck` runs both mypy and [ty](https://docs.astral.sh/ty/) over
 `src/trtvideo` and `benchmarks`. Use `make typecheck-mypy` or
@@ -364,9 +374,12 @@ Docker runs left root-owned caches, fix ownership of the affected cache
 directories (including affected `__pycache__` directories) or use a fresh
 checkout. Do not run `sudo make check` or change permissions on the whole repository.
 
-GitHub Actions builds the same checks image for pull requests and pushes to
-`main`, then reports Ruff, mypy, ty, compileall, unit tests, media integration tests,
-CLI smoke, and benchmark-figure drift as separate steps. A separate workflow
+On pull requests and pushes to `main`, the `checks` job builds the same image
+and runs Ruff, ShellCheck, mypy, ty, the native API typing contracts, compileall, unit and
+GPU-free integration tests, CLI smoke and benchmark-figure checks. It also
+rehearses release promotion on the runner host, without GHCR credentials.
+The `python-package` job builds and tests the lightweight wheel and sdist.
+A separate workflow
 runs BuildKit static validation for the production Dockerfile without
 downloading the 26 GB runtime image. PR checks do not require a GPU.
 
@@ -447,8 +460,10 @@ signed candidates, reruns the gate and finishes missing tags without rebuilding
 the verified images. A conflicting version/commit tag is an error, not an
 instruction to overwrite it. To exercise failure and retry without a GitHub
 release or GHCR access, run `python3 tests/release/check_promotion.py -v` on a
-Linux Docker host with Buildx and Make. This uses a disposable loopback registry
-and tiny image indexes; it does not replace the GPU check.
+Linux Docker host with Buildx and Make. CI runs this same command on the host
+so the checks container does not need the Docker socket. It uses a disposable
+loopback registry and tiny image indexes. The GPU gate and GitHub latest-release
+lookup are simulated; no release images or public tags are written.
 
 ### PyPI Publication
 

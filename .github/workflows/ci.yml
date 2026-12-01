@@ -53,6 +53,9 @@ jobs:
       - name: Run Ruff
         run: make lint
 
+      - name: Run ShellCheck
+        run: make lint-shell
+
       - name: Run mypy
         run: make typecheck-mypy
 
@@ -68,11 +71,14 @@ jobs:
       - name: Run unit tests
         run: make test-unit
 
-      - name: Run media integration tests
-        run: make test-media-integration
+      - name: Run GPU-free integration tests
+        run: make test-integration
 
       - name: Run CLI smoke tests
         run: make cli-smoke
 
       - name: Check benchmark figures
         run: make figures-check
+
+      - name: Rehearse release promotion against a loopback registry
+        run: python3 tests/release/check_promotion.py -v

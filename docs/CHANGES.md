@@ -123,11 +123,13 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - CLI smoke checks print compact success lines instead of full help text;
   failed commands retain their captured output and stop the check.
 - `make test` and the test stage of `make check` show GPU-free test progress
-  by file and report one total duration for the pytest session.
+  by file and report one total duration for the pytest session. The lightweight
+  gate also tests ONNX precision detection and lints shell scripts with ShellCheck.
 - GHCR release tags now point to production and model-tools images only after
   both candidates pass GPU checks by digest and the production codec-package
   record is ready. Rehearse the GPU checks locally
-  with `make test-release-gpu`.
+  with `make test-release-gpu`. PR checks rehearse tag conflicts, failure and
+  retry against a disposable local registry without publishing images.
 - Updated production and model-tools to digest-pinned TensorRT `26.11-py3`
   (TensorRT 11.5, CUDA 13.5), CV-CUDA 0.19 with true FP16 I/O, and
   PyNvVideoCodec 2.2.4. Model-tools uses CPU-only PyTorch 2.15. Rebuild
