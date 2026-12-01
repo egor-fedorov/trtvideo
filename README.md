@@ -286,8 +286,9 @@ graph implementing the canonical model and media contract.
 [FFmpeg with NVDEC, CUDA filters, and NVENC](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/index.html)
 can keep conventional decode, resize, colorspace conversion, and encode work on
 the GPU. Use it directly when learned inference is not required. `trtvideo`
-adds an explicit full-frame TensorRT model between decode and encode, while
-still delegating concurrent muxing and media preservation to FFmpeg.
+adds a full-frame TensorRT model between decode and encode. Once NVENC has
+finished, FFmpeg combines the timestamped video track with the source's
+non-video streams without re-encoding them.
 
 **Benchmark status:** not included because the documented NVDEC/CUDA/NVENC path
 has no equivalent learned-model stage; its FPS would measure transcoding rather
@@ -746,10 +747,11 @@ distinct handler name. MP4/MOV use the handler name for a single track name;
 if two distinct names or a flag would be lost, the preflight stops before
 inference. Use MKV in that case.
 
-Output is written to a same-directory temporary file and replaces the requested
-path atomically only after decode, encode, and mux complete successfully. A
-failed run returns a non-zero status, removes the partial temporary file, and
-leaves an existing output untouched. A new video gets normal file permissions
+FFmpeg writes the final container to a temporary file next to the destination.
+Only after the staged media passes its checks does it atomically replace the
+requested path. A failure before that point leaves an existing output untouched.
+Optional completion and profile reports are written afterwards; a reporting
+error does not roll back a finished video. A new video gets normal file permissions
 under the process umask; replacing a regular file preserves its read, write
 and execute permissions. On bind mounts, use the host UID/GID as above so
 the published file belongs to you. Allow room next to the output for one
