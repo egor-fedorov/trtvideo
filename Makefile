@@ -40,6 +40,12 @@ build-dev:
 		-f docker/checks.Dockerfile \
 		-t $(DEV_IMAGE) .
 
+.PHONY: check-dockerfiles
+check-dockerfiles:
+	docker buildx build --check .
+	docker buildx build --check -f docker/checks.Dockerfile .
+	$(MAKE) -C benchmarks check-dockerfiles
+
 build-typecheck-runtime:
 	DOCKER_BUILDKIT=1 docker build \
 		--build-arg INSTALL_DEV=1 \

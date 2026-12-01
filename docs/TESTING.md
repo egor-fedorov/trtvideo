@@ -359,7 +359,11 @@ requires byte-for-byte equality with the committed figures.
 `make check` does not rebuild the development image automatically. After
 changes to dependencies in `pyproject.toml`/`uv.lock` or to
 `docker/checks.Dockerfile`, run `make build-dev` first. A metadata-only project
-version change does not require an image rebuild.
+version change does not require an image rebuild. The checks image pins its
+Python and uv bases by registry index digest. When refreshing either base,
+verify the tag and its index digest with `docker buildx imagetools inspect`
+and rebuild. Edits to tests, stubs or benchmark scripts should leave its
+project installation layer cached.
 
 For production, model-tools and benchmark images, a change to `src/` should
 reinstall only the project, not the locked dependencies. To check this, build
@@ -378,10 +382,15 @@ On pull requests and pushes to `main`, the `checks` job builds the same image
 and runs Ruff, ShellCheck, mypy, ty, the native API typing contracts, compileall, unit and
 GPU-free integration tests, CLI smoke and benchmark-figure checks. It also
 rehearses release promotion on the runner host, without GHCR credentials.
-The `python-package` job builds and tests the lightweight wheel and sdist.
-A separate workflow
-runs BuildKit static validation for the production Dockerfile without
-downloading the 26 GB runtime image. PR checks do not require a GPU.
+The `python-package` job installs the wheel and the source tarball separately
+in fresh Python 3.12 environments outside the checkout. Both base installs
+must expose the CLIs, report the missing demo extra, and include the license
+and the CUDA kernel source. Only the sdist needs a build backend.
+A separate workflow runs `make check-dockerfiles`: BuildKit checks the root,
+development, TAS and vs-mlrt Dockerfiles using image metadata, without
+building GPU images. For vs-mlrt, the static check substitutes the pinned
+benchmark TensorRT base for the locally built benchmark image. It does not
+test the plugin ABI or run the pipeline. PR checks do not require a GPU.
 
 ### Full-Dependency Type Audit
 
