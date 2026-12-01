@@ -76,3 +76,6 @@ jobs:
 
       - name: Check benchmark figures
         run: make figures-check
+
+      - name: Rehearse release promotion against a loopback registry
+        run: python3 tests/release/check_promotion.py -v
