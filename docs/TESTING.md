@@ -371,8 +371,9 @@ nonzero exit code for the whole file. These tests live in `tests/typing/`, never
 execute native libraries, and run as part of `make typecheck`, `make check`, the
 full-dependency audit, and CI.
 
-The runtime, production frame processor/pipeline, engine builder, and profiler
-also enable stricter mypy rules: missing function annotations, bare generics,
+The runtime, production frame processor/pipeline (including HDR kernels), HDR
+and timestamped output tracks, engine builder, and profiler also enable stricter
+mypy rules: missing function annotations, bare generics,
 explicit `Any`, and returning `Any` from typed functions are errors. The builder
 keeps native imports lazy, so CLI help and pure-Python tests still work without
 TensorRT. The profiler's reusable event tuple and summary fields retain their types;

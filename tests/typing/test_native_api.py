@@ -12,7 +12,7 @@ HEADER = """\
 from typing import assert_type
 import cvcuda
 import cuda.bindings.runtime as cudart
-from cuda.bindings import driver
+from cuda.bindings import driver, nvrtc
 import PyNvVideoCodec as nvc
 import tensorrt as trt
 from trtvideo.runtime.cuda import CudaEvent, _checked
@@ -25,14 +25,20 @@ from numpy.typing import NDArray
 import numpy as np
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
+from trtvideo.video.nvcodec.hdr_kernels import _checked as checked_hdr
+from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor, surface_layout
 from trtvideo.video.nvcodec.surface import nv12_plane_views
+from trtvideo.video.hevc_hdr import StaticHdr
+from trtvideo.video.output.hdr_track import write_hdr_packet
+from trtvideo.video.output.timed_track import TimedVideoTrack
 
 def probe(runtime: CvcudaTensorRTRuntime, processor: NvcodecFrameProcessor,
           decoder: nvc.ThreadedDecoder, encoder: nvc.PyNvEncoder,
           context: trt.IExecutionContext, frame: nvc.DecodedFrame,
           builder: trt.Builder, config: trt.IBuilderConfig, network: trt.INetworkDefinition,
           profile: trt.IOptimizationProfile, parser: trt.OnnxParser,
-          device: BuildDevice, cache: trt.ITimingCache, collector: ProfileCollector) -> None:
+          device: BuildDevice, cache: trt.ITimingCache, collector: ProfileCollector,
+          hdr: HdrFrameProcessor, track: TimedVideoTrack, mux: nvc.FFmpegMuxer) -> None:
 """
 VALID = """\
     tensor = runtime.gpu_input
@@ -64,6 +70,12 @@ VALID = """\
     _, scratch = driver.cuMemAlloc(32)
     assert_type(scratch, driver.CUdeviceptr)
     assert_type(driver.cuMemFree(scratch), tuple[driver.CUresult])
+    assert_type(checked_hdr(nvrtc.nvrtcVersion(), "version"), tuple[int, int])
+    hdr.kernels.wait_for_decoder(frame.decoder_stream_event)
+    assert_type(surface_layout(hdr.wrap_surface(frame), 8, 8, 2), tuple[int, int])
+    packet = encoder.EndEncode()[0]
+    write_hdr_packet(track, StaticHdr(), packet, 0, 1)
+    assert_type(mux.Mux(packet["data"], 0, 0, 1, 0, 1, packet["timestamp"]), bool)
     assert_type(builder.create_network(), trt.INetworkDefinition | None)
     assert_type(builder.build_serialized_network(network, config), trt.IHostMemory | None)
     assert_type(config.set_timing_cache(cache, False), bool)
@@ -99,6 +111,11 @@ INVALID = """\
     _copy_gpu_tensor_to_host(123)
     processor._convertto_into(runtime.gpu_input, runtime.gpu_output, stream="not a stream")
     processor._convertto_into(runtime.gpu_input, runtime.gpu_output, 1.0, 0.0, runtime.stream)
+    hdr.wrap_surface(runtime.gpu_input)
+    hdr.kernels.wait_for_decoder(driver.CUevent(0))
+    nvrtc.nvrtcGetPTX(hdr.kernels.stream, bytearray(32))
+    write_hdr_packet(track, StaticHdr(), {"data": b"missing timing"}, 0, 1)
+    mux.Mux(encoder.EndEncode()[0], 0, 0, 1, 0, 1, 0)
 """
 
 
@@ -161,6 +178,8 @@ def test_type_only_imports_do_not_require_gpu_libraries() -> None:
             import trtvideo.video.nvcodec.surface
             import trtvideo.video.nvcodec.frame_processor
             import trtvideo.video.nvcodec.hdr_processor
+            from trtvideo.video.nvcodec.encoder import NvencPacket
+            import trtvideo.video.output.hdr_track
             import trtvideo.cli.build_engine
             import trtvideo.diagnostics.profiling
             import benchmarks.scripts.quality.capture_trtvideo

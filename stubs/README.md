@@ -25,6 +25,12 @@ The baseline declarations were checked against the packages in
 | cvcuda-cu13 | 0.19.0 | Installed pybind signatures and [tensor API](https://cvcuda.github.io/CV-CUDA/_python_api/nvcv/tensor.html) |
 | PyNvVideoCodec | 2.2.4 | Installed `ThreadedDecoder.py`, `CreateEncoder`, and encoder pybind signatures |
 
+TensorRT 11.5.0.61 is the Docker baseline, not the native install pin. A
+spot check against the locked 11.5.0.63 Linux wheel found matching Python
+signatures for deserialization, shape/dtype/stride queries, address binding,
+enqueue and optimization-profile setup. This does not establish engine
+portability between the two runtimes.
+
 CV-CUDA and codec extensions cannot be imported without NVIDIA driver libraries.
 Their embedded pybind signatures can also be inspected in the installed `.so`
 files; this does not verify GPU execution. Prefer live API inspection and a short
