@@ -98,6 +98,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   updates the image metadata without reinstalling the project.
 - Docker development checks run as the invoking user rather than leaving
   root-owned caches and bytecode in the checkout.
+- GHCR releases stop on ambiguous manifest lookups and use lowercase package
+  names for forks. A read-only report identifies old candidate-only versions
+  for manual review without removing published images.
 - `make check-dockerfiles` runs the same static checks as CI for the
   production, development and benchmark Dockerfiles without building GPU images.
 - Engine builds stop with an explicit error if TensorRT cannot create required

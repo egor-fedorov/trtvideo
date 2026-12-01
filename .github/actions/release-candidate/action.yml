@@ -28,6 +28,7 @@ runs:
       shell: bash
       env:
         IMAGE: ${{ inputs.image }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         digest=$(bash .github/scripts/release-images.sh resolve "$IMAGE:candidate-$GITHUB_RUN_ID")
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -81,6 +82,7 @@ runs:
         REVISION: ${{ inputs.revision }}
         VERSION: ${{ inputs.version }}
         TARGET: ${{ inputs.target }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         ref="$IMAGE@$DIGEST"
         docker pull "$ref"
