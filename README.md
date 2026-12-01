@@ -726,7 +726,9 @@ When `--output` is omitted, the command writes next to the input using the
 `_processed` suffix, for example `input_processed.mp4`.
 
 The pipeline replaces the source video with the enhanced stream and copies every
-source audio, subtitle, data, and attachment stream without transcoding. Global
+source audio, subtitle, data, and attachment stream without transcoding. A cover
+reported as a video stream with `attached_pic` is neither processed nor copied;
+an audio file with only cover art is not a video input. Global
 metadata and chapters are retained. Before TensorRT is initialized, a short
 FFmpeg preflight verifies that all copied streams are supported by the selected
 output container. For example, an MP4 output is rejected when an SRT subtitle or

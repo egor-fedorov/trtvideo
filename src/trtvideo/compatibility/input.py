@@ -90,7 +90,7 @@ def _probe_custom_input(path: Path) -> tuple[int, int, DisplayGeometry]:
             "-v",
             "error",
             "-select_streams",
-            "v:0",
+            "V:0",
             "-show_streams",
             "-of",
             "json",

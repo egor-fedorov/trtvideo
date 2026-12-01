@@ -302,13 +302,14 @@ clip boundary when available. The copied streams use the same timeline.
 
 The pipeline uses one media-preservation contract:
 
-- the enhanced stream replaces all source video streams;
+- the enhanced stream replaces all source video streams. Attached pictures
+  are skipped when probing source metadata, timestamps and HDR headers;
 - quarter-turn display rotation is attached to the replacement track; pixel
   aspect ratio is signalled in both the H.264/HEVC stream and the container.
   Non-default geometry is checked on the staged output before publication;
 - every source audio, subtitle, data, and attachment stream is stream-copied;
 - global metadata and chapters are retained. The replacement video carries
-  the first video stream's language, title, handler name and the dispositions
+  the first non-cover video stream's language, title, handler name and the dispositions
   `default`, `original`, `dub`, `comment`, `forced`, `hearing_impaired` and
   `visual_impaired`. Stale technical tags are not copied from that stream;
 - no incompatible stream is silently transcoded or dropped.

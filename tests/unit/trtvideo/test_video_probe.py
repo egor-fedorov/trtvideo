@@ -110,7 +110,6 @@ def test_probe_video_keeps_container_bitrate_fallback(
         ({"codec_type": "video"}, [], {}, {}, "in.mp4", False),
         (None, [{"id": 0}], {}, {}, "in.mp4", False),
         (None, None, {}, {}, "in.mp4", False),
-        (None, [], {"disposition": {"attached_pic": 1}}, {}, "in.mp4", False),
         (None, [], {"sample_aspect_ratio": "4:3"}, {}, "in.mp4", False),
         (None, [], {"codec_name": "hevc"}, {}, "in.mp4", False),
         (None, [], {"tags": {"timecode": "00:00:00:00"}}, {}, "in.mp4", False),
@@ -160,13 +159,42 @@ def test_probe_video_rejects_invalid_json(monkeypatch: pytest.MonkeyPatch) -> No
         video_probe.probe_video("input.mp4")
 
 
-def test_probe_video_requires_a_video_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("cover_first", [False, True])
+def test_probe_skips_attached_picture_and_keeps_real_stream_metadata(monkeypatch, cover_first):
+    payload = json.loads(_ffprobe_payload(stream_bit_rate="4100000", format_bit_rate=None))
+    payload["streams"].insert(
+        0 if cover_first else 1,
+        {
+            "codec_type": "video",
+            "disposition": {"attached_pic": 1},
+            "r_frame_rate": "0/0",
+            "width": 64,
+            "height": 64,
+        },
+    )
+    monkeypatch.setattr(
+        video_probe.subprocess, "run", lambda *a, **kw: FakeCompletedProcess(0, json.dumps(payload))
+    )
+    info = video_probe.probe_video("movie.mp4")
+    assert (info.width, info.height, info.nb_frames, info.video_bit_rate) == (
+        1280,
+        720,
+        120,
+        4100000,
+    )
+    assert not info.mp4_copy_candidate
+
+
+@pytest.mark.parametrize(
+    "extra", [[], [{"codec_type": "video", "disposition": {"attached_pic": 1}}]]
+)
+def test_probe_video_requires_a_video_stream(monkeypatch: pytest.MonkeyPatch, extra) -> None:
     monkeypatch.setattr(
         video_probe.subprocess,
         "run",
         lambda *_args, **_kwargs: FakeCompletedProcess(
             returncode=0,
-            stdout=json.dumps({"streams": [{"codec_type": "audio"}]}),
+            stdout=json.dumps({"streams": [{"codec_type": "audio"}, *extra]}),
         ),
     )
 

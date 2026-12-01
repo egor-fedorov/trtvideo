@@ -78,7 +78,7 @@ def build_live_action_input_command(
     if sample_aspect_ratio is not None:
         command.append("-noautorotate")
     command += ["-i", str(source)]
-    command += ["-map", "0:v:0", "-map", "0:a:0" if require_audio else "0:a:0?"]
+    command += ["-map", "0:V:0", "-map", "0:a:0" if require_audio else "0:a:0?"]
     command += [
         "-vf",
         video_filter,
