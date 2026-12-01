@@ -17,6 +17,8 @@ def native(monkeypatch, tmp_path, make_weighted_onnx):
     input_tensor = SimpleNamespace(name="input", shape=(1, 3, 8, 8), dtype="float32")
     output_tensor = SimpleNamespace(name="output", shape=(1, 3, 16, 16), dtype="float32")
     network = SimpleNamespace(
+        num_inputs=1,
+        num_outputs=1,
         get_input=Mock(return_value=input_tensor),
         get_output=Mock(return_value=output_tensor),
     )
@@ -177,6 +179,18 @@ def test_builder_reports_native_failures_without_publishing_a_manifest(
     assert native.builder.build_serialized_network.called is compiled
     if not compiled:
         assert not native.engine_path.exists()
+
+
+@pytest.mark.parametrize(("inputs", "outputs"), [(0, 1), (2, 1), (1, 0), (1, 2)])
+def test_unsupported_io_count_stops_before_builder_config(native, capsys, inputs, outputs):
+    native.network.num_inputs, native.network.num_outputs = inputs, outputs
+    assert not run_build(native)
+    assert f"inputs={inputs}, outputs={outputs}" in capsys.readouterr().out
+    native.builder.create_builder_config.assert_not_called()
+    native.builder.build_serialized_network.assert_not_called()
+    assert native.cache_path.read_bytes() == b"previous cache"
+    assert not native.engine_path.exists()
+    assert not native.manifest_path.exists()
 
 
 def test_builder_reports_native_profile_shape_rejection(native, capsys) -> None:
