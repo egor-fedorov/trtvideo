@@ -21,7 +21,7 @@ The production runtime accepts a TensorRT engine with this contract:
 
 | Property | Requirement |
 |---|---|
-| Task | Per-frame spatial super-resolution; no temporal state |
+| Task | Per-frame spatial processing, including super-resolution or same-size restoration; no temporal state |
 | I/O count | Exactly one runtime input and one output. `build-engine` checks this after ONNX parsing, before compilation. Constant weights do not count as runtime inputs. |
 | Layout | RGB NCHW with linear TensorRT I/O |
 | Shape | `[1, 3, H, W] -> [1, 3, scale*H, scale*W]` |
@@ -32,9 +32,12 @@ The production runtime accepts a TensorRT engine with this contract:
 | Value range | Normalized RGB in `[0, 1]` |
 | Execution | Full-frame only; no tiling |
 
-The runtime, exporter, and conformance contract recognize a uniform integer
-scale from tensor shapes. The demo and published evidence currently cover only
-2x models. Other scales are therefore `untested`, not supported claims.
+The runtime infers scale from the tensor shapes, but compatibility status
+belongs to a **model**, not to a scale. The demo and the two benchmark-validated
+models use 2x. The 1x H.264 artifact-removal model `1xDeH264_realplksr` has an
+accepted [community report (#24)](https://github.com/egor-fedorov/trtvideo/issues/24),
+not a benchmark validation. See the [matrix](../README.md#compatibility-matrix)
+for the evidence behind each model.
 
 One static engine is required for each input resolution. `build-engine` can
 compile a dynamic ONNX graph with an optimization profile, but the production
@@ -54,11 +57,25 @@ FP32 RGB input -> mixed-FP16 ONNX graph -> FP32 RGB output
 `build-engine` compiles the types encoded in ONNX; it does not apply a separate
 FP16 builder flag.
 
-The model never receives YUV code values. The production pipeline decodes
+The model never receives YUV code values. The SDR pipeline decodes
 NV12, expands limited-range input when required, converts it to RGB, normalizes
 it to `[0, 1]`, and writes NCHW tensors. Output is converted back through the
 declared video color contract. A model should not implement its own limited-
 range expansion or YUV conversion.
+
+### Engine Color Declaration
+
+`--engine` always selects the engine. Before loading it, `trtvideo` reads
+`<engine>.json` if present. If the builder wrote it elsewhere with
+`build-engine --manifest PATH`, pass `trtvideo --engine-manifest PATH`.
+An explicitly selected file must exist and be readable; there is no fallback.
+
+With no default sidecar, or with a legacy manifest without `model_color_domains`,
+the runtime assumes `sdr`: ordinary SDR and HDR-to-SDR tonemapping can use
+that engine. HDR preservation requires a declaration matching the source
+transfer (`bt2020-pq` or `bt2020-hlg`). Whenever domains are declared, the
+runtime verifies `engine_sha256` against the actual engine bytes and rejects a
+mismatch, even for SDR. Moving or renaming the manifest does not change this check.
 
 ## One-Command Compatibility Check
 
@@ -274,8 +291,7 @@ publication error does not invalidate a previously successful build.
 Use the same visible `--gpu-id` for building and processing. The engine
 sidecar records the builder's GPU UUID, name, compute capability and CUDA
 runtime version in addition to TensorRT. These identify the local build;
-the UUID is not included in community report summaries. Running a manually
-selected engine still does not require a sidecar. A requested timing cache
+the UUID is not included in community report summaries. A requested timing cache
 has its own `<cache>.json` receipt binding its bytes to this GPU and stack,
 not to a single model. Missing or mismatched receipts start a fresh cache;
 `--fresh-timing-cache` explicitly ignores an existing cache on rebuild.
@@ -355,7 +371,9 @@ docker run --rm --gpus all \
   trtvideo:latest trtvideo doctor --disk-path .
 ```
 
-Then process a short sample whose resolution matches the engine:
+Then process a short sample whose resolution matches the engine. This example
+uses the builder's default sidecar explicitly; omit the `--engine-manifest`
+line for automatic lookup, or change its path if you used `build-engine --manifest`:
 
 ```bash
 docker run --rm --gpus all \
@@ -364,6 +382,7 @@ docker run --rm --gpus all \
   --workdir /work \
   trtvideo:latest trtvideo \
   --engine models/engines/model_720p.engine \
+  --engine-manifest models/engines/model_720p.engine.json \
   --input videos/input-720p.mp4 \
   --output videos/output-1440p.mp4 \
   --max-frames 120
@@ -455,16 +474,18 @@ these statuses:
   successful run, but the publication protocol has not been completed;
 - `untested`: no accepted evidence exists.
 
-Submit successful and failed experiments through the
+For a new model, run [`trtvideo compatibility-check`](#one-command-compatibility-check)
+and file the generated issue body. Use the low-level `compatibility-report`
+when you [already have the artifacts](#build-a-submission-bundle-manually).
+For an unsuccessful experiment, you can describe the failed step in the
 [model compatibility form](https://github.com/egor-fedorov/trtvideo/issues/new?template=model_compatibility.yml).
 An issue must not contain proprietary weights, private media, credentials,
 hostnames, absolute host paths, or GPU UUIDs. A maintainer reviews the evidence
 before changing the matrix; opening an issue does not assign a status
 automatically.
 
-The reporter does not need to open a second pull request. The recommended
-`compatibility-report` command produces the complete issue body without manual
-JSON reformatting. After a successful review, the maintainer applies the
+The reporter does not need to open a second pull request. After a successful
+review, the maintainer applies the
 `community-reported` label and opens the focused matrix update with the issue as
 its evidence link. Failed or incomplete reports remain useful compatibility
 evidence but do not create a matrix row. The complete triage procedure is

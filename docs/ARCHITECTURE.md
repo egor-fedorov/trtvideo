@@ -17,15 +17,20 @@ The main component boundaries are:
 
 ```text
 src/trtvideo/
-  cli/          argument parsing and command entry points
-  demo/         pinned quick-demo assets, orchestration, and media validation
-  diagnostics/  opt-in stage timing and external profiler markers
-  pipelines/    typed process configuration, orchestration, and reporting
-  runtime/      TensorRT execution, CUDA device identity, and tensor bindings
-  video/        generic video metadata, frame iteration, and output contracts
-    nvcodec/     NVDEC surfaces, CV-CUDA processing, and NVENC policy
-    output/      preservation policy, FFmpeg muxing, and atomic publication
-  models/       model runtime contract (ModelSpec)
+  artifacts.py    staged writes and checks for conflicting artifact paths
+  benchmarking/   lifecycle markers and media output validation
+  cli/            argument parsing and command entry points
+  compatibility/  model check workflow, evidence collection, and issue reports
+  demo/           pinned demo assets, orchestration, and media validation
+  diagnostics/    environment checks, stage timing, and profiler markers
+  models/         ModelSpec, color domains, ONNX bundles, and export conformance
+  pipelines/      typed process configuration, orchestration, and reporting
+  runtime/        TensorRT execution, CUDA device identity, and tensor bindings
+  video/          metadata, frame iteration, and SDR/HDR media contracts
+    hdr.py         HDR input policy and required model domain
+    hevc_hdr.py    static HDR metadata in compressed HEVC headers
+    nvcodec/       decode, SDR frame processing, P010 CUDA kernels, and encode
+    output/        timed tracks, HDR signalling, remux, and atomic publication
 ```
 
 The CLI does not discover models or engines automatically. The user explicitly
@@ -47,12 +52,14 @@ creates the only production orchestrator, `NvcodecPipeline`:
 6. Validate the model contract and ensure that the video size matches the
    engine input shape.
 7. Initialize NVDEC, NVENC, and reusable CV-CUDA buffers.
-8. Process frames sequentially and collect statistics.
-9. Flush the encoder, mux the result when required, and release resources.
-10. Atomically replace the requested output only after every subprocess has
-    completed successfully.
-11. Write human reporting to `stderr` and, when requested, versioned completion
-    JSON and interval progress JSONL to independent destinations.
+8. Process frames, emit interval progress, and write timestamped NVENC packets
+   to a private video-only MP4 (`TimedVideoTrack`).
+9. Drain NVENC, check packet accounting, and close that track. FFmpeg then
+   stream-copies it with the source's non-video streams into the staged container.
+10. Probe the staged output and verify track properties and any applicable
+    geometry or HDR contract. After cleanup, atomically replace the destination.
+11. Emit the final summary and any requested profile or completion report.
+    These run after publication, not as prerequisites for it.
 
 There is intentionally no abstract base pipeline. After removal of the former
 CPU-frame backend, inheritance only hid the order of one concrete workflow and
@@ -104,8 +111,11 @@ and Nsight collection is never part of a measured benchmark campaign.
 
 A TensorRT engine depends on the TensorRT version and GPU architecture. Rebuild
 the engine after changing to an incompatible TensorRT container or GPU class.
-The `<engine>.json` sidecar stores build metadata but does not participate in
-runtime discovery.
+Engine selection is explicit. Before TensorRT initialization,
+`models/color_domain.py:require_model_domain` reads the selected engine's
+sidecar, checks any declared domains against the requested processing path,
+and verifies the engine hash when domains are declared. See the
+[fallback and override rules](MODEL_CONTRACT.md#engine-color-declaration).
 
 ## GPU-Resident Video Pipeline
 
@@ -129,53 +139,8 @@ flowchart LR
   nvenc --> project_output
 ```
 
-### VapourSynth Benchmark Path (As Measured)
-
-```mermaid
-flowchart LR
-  subgraph measured_source["Host memory: source and preprocess"]
-    direction LR
-    bestsource["BestSource"] --> zimg_in["zimg / RGBS"]
-  end
-  subgraph measured_inference["VRAM: inference"]
-    vstrt["TensorRT / libvstrt"]
-  end
-  subgraph measured_output["Host memory: postprocess and pipe"]
-    direction LR
-    zimg_out["zimg / YUV420"] --> y4m["Y4M pipe"] --> ffmpeg["FFmpeg"]
-  end
-  subgraph measured_encode["VRAM: encode"]
-    external_nvenc["NVENC"]
-  end
-  zimg_in -->|"H2D 24.9 MB/frame"| vstrt
-  vstrt -->|"D2H 99.5 MB/frame"| zimg_out
-  ffmpeg -->|"H2D 12.4 MB/frame"| external_nvenc
-```
-
-The transfer labels are computed payload sizes for the declared FP32 RGBS and
-YUV420 contracts at 1080p -> 4K. A measured SPAN 1080p Nsight trace found no
-H2D or D2H copy in the `trtvideo` frame loop. Only compressed input and output
-cross its host/device boundary.
-
-This external lane describes the vs-mlrt benchmark path, not TAS. The active
-TheAnimeScripter comparison uses its own CPU/NVDEC and FFmpeg/neLux I/O paths,
-as specified in the [benchmark methodology](../benchmarks/methodology.md).
-
-> The source filter is configurable. NVDEC decoding is available to VapourSynth
-> through DGDecNV, a closed-source AviSynth plugin made free on 2021-04-26 and
-> distributed only for Windows as `DGIndexNV.exe` and `DGDecodeNV.dll`. It has no
-> native VapourSynth integration and is loaded through an AviSynth compatibility
-> layer. DGDecNV is absent from the historically measured VSGAN image and the documented
-> vs-mlrt workflow, and it cannot run in this benchmark's Linux containers. It
-> would not remove the H2D and D2H transfers around inference: frames in a
-> VapourSynth graph live in host memory regardless of where decode occurs.
-
-```text
-NVDEC -> NV12 GPU surface -> CV-CUDA RGB -> TensorRT
--> CV-CUDA NV12 -> NVENC -> H.264/HEVC pipe -> FFmpeg mux
-```
-
-Per-frame processing order:
+On the SDR path, frames stay in device memory through NVENC. Only the
+compressed packets are written to the private track:
 
 1. `PyNvVideoCodec.ThreadedDecoder` decodes the compressed stream through NVDEC
    and returns an NV12 surface in device memory.
@@ -200,8 +165,9 @@ Per-frame processing order:
    or, at EOF, from the end of the video stream or the final packet duration.
    The header frame count is only a progress hint. Neither the container duration
    nor the length of a copied audio track determines the final video frame's end.
-9. FFmpeg restores the original video start offset and stream-copies the video
-   and source non-video tracks into the final container, with MP4 faststart.
+9. Once the track is closed, FFmpeg aligns the enhanced video and the source
+   non-video streams on the same timeline and stream-copies them into the
+   staged container, with faststart for MP4/MOV.
 
 The production pipeline and trtvideo tensor-quality reference share
 `NvcodecFrameProcessor` for surface wrapping, preprocess, TensorRT enqueue, and
@@ -251,6 +217,47 @@ source_bitrate * (pixel_ratio * fps_ratio) ** 0.6
 
 Automatic bitrate is a heuristic. Pass an explicit bitrate when reproducible
 file size is required.
+
+### VapourSynth Benchmark Path (As Measured)
+
+```mermaid
+flowchart LR
+  subgraph measured_source["Host memory: source and preprocess"]
+    direction LR
+    bestsource["BestSource"] --> zimg_in["zimg / RGBS"]
+  end
+  subgraph measured_inference["VRAM: inference"]
+    vstrt["TensorRT / libvstrt"]
+  end
+  subgraph measured_output["Host memory: postprocess and pipe"]
+    direction LR
+    zimg_out["zimg / YUV420"] --> y4m["Y4M pipe"] --> ffmpeg["FFmpeg"]
+  end
+  subgraph measured_encode["VRAM: encode"]
+    external_nvenc["NVENC"]
+  end
+  zimg_in -->|"H2D 24.9 MB/frame"| vstrt
+  vstrt -->|"D2H 99.5 MB/frame"| zimg_out
+  ffmpeg -->|"H2D 12.4 MB/frame"| external_nvenc
+```
+
+The transfer labels are computed payload sizes for the declared FP32 RGBS and
+YUV420 contracts at 1080p -> 4K. A measured SPAN 1080p Nsight trace found no
+H2D or D2H copy in the `trtvideo` frame loop. Only compressed input and output
+cross its host/device boundary.
+
+This external lane describes the vs-mlrt benchmark path, not TAS. The active
+TheAnimeScripter comparison uses its own CPU/NVDEC and FFmpeg/neLux I/O paths,
+as specified in the [benchmark methodology](../benchmarks/methodology.md).
+
+> The source filter is configurable. NVDEC decoding is available to VapourSynth
+> through DGDecNV, a closed-source AviSynth plugin made free on 2021-04-26 and
+> distributed only for Windows as `DGIndexNV.exe` and `DGDecodeNV.dll`. It has no
+> native VapourSynth integration and is loaded through an AviSynth compatibility
+> layer. DGDecNV is absent from the historically measured VSGAN image and the documented
+> vs-mlrt workflow, and it cannot run in this benchmark's Linux containers. It
+> would not remove the H2D and D2H transfers around inference: frames in a
+> VapourSynth graph live in host memory regardless of where decode occurs.
 
 ## Media And Color Contract
 
@@ -330,19 +337,25 @@ absent handler name and the muxer's generic `VideoHandler`.
 When `--max-frames` is used, chapters are omitted because their original
 timestamps can exceed the shortened output.
 
-The final container is built at a same-directory temporary path. Successful
-decode, encode, mux, and subprocess exit are required before `os.replace`
-exposes it at the requested output path. Failure removes the temporary file and
-does not overwrite an existing output.
+The final container is built at a same-directory temporary path. A successful
+FFmpeg exit alone does not publish it: verification and pipeline cleanup must
+also succeed before `os.replace` exposes it. An error inside this transaction
+removes the staging file and leaves any previous destination untouched.
 
 ## Profiling And Benchmarking
 
-`--profile` enables `ProfileCollector` and measures:
+`--profile` prints isolated per-stage timings. `--profile-json PATH` enables
+the same collector and writes mean milliseconds per frame under `stage_ms`.
+The four JSON keys, in execution order, depend on the processing path:
 
-- NV12 -> RGB through CV-CUDA;
-- TensorRT inference;
-- RGB -> NV12 through CV-CUDA;
-- the NVENC encode call.
+| Processing path | Convert input | Inference | Convert output | NVENC call |
+|---|---|---|---|---|
+| SDR | `nv12_to_rgb` | `trt` | `rgb_to_nv12` | `encode` |
+| `--hdr-mode preserve` | `p010_to_rgb` | `trt` | `rgb_to_p010` | `encode` |
+| `--hdr-mode tonemap` | `p010_tonemap` | `trt` | `rgb_to_nv12` | `encode` |
+
+Tonemapping is part of the input stage, not a fifth stage. Decoder waits,
+encoder drain, and final remux are outside these four intervals.
 
 GPU stages share five CUDA timing events for the lifetime of the frame loop.
 After every profiled frame, the runtime synchronizes its CUDA stream and adds
