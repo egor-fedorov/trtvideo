@@ -27,6 +27,9 @@ from benchmarks.scripts.runners.vapoursynth_suite import (
     suite_implementation_parameters,
 )
 from benchmarks.scripts.runners.vstrt import (
+    build_parser as build_vstrt_parser,
+)
+from benchmarks.scripts.runners.vstrt import (
     build_plan as build_vstrt_plan,
 )
 from benchmarks.scripts.runners.vstrt import (
@@ -61,7 +64,6 @@ def common_args(**overrides) -> argparse.Namespace:
         "implementations": IMPLEMENTATIONS_PATH,
         "variant": "1080p",
         "engine": "/app/models/model.engine",
-        "input": "/app/videos/benchmarks/madrid_2021_05_06_1080p24_h264.mp4",
         "output_dir": "/app/artefacts/results",
         "json": None,
         "gpu_id": 0,
@@ -174,8 +176,19 @@ def test_parse_trtexec_output() -> None:
 
 
 def test_vstrt_plan_uses_absolute_container_input() -> None:
-    args = common_args()
-    original_input = args.input
+    args = build_vstrt_parser().parse_args(
+        [
+            "--manifest",
+            MANIFEST_PATH,
+            "--implementations",
+            IMPLEMENTATIONS_PATH,
+            "--engine",
+            "/app/models/model.engine",
+            "--output-dir",
+            "/app/artefacts/results",
+            "--dry-run",
+        ]
+    )
 
     plan, _ = build_vstrt_plan(args)
     spec = plan["commands"]["measured"]
@@ -183,7 +196,9 @@ def test_vstrt_plan_uses_absolute_container_input() -> None:
     assert len(spec) == 2
     assert spec[0][0] == "vspipe"
     assert spec[0][spec[0].index("--end") + 1] == "999"
-    assert "source=/app/videos/benchmarks/madrid_2021_05_06_1080p24_h264.mp4" in spec[0]
+    source = "source=/app/videos/benchmarks/madrid_2021_05_06_1080p24_h264.mp4"
+    assert source in spec[0]
+    assert source in plan["commands"]["warmup"][0]
     assert spec[1][0] == "ffmpeg"
     assert spec[1][spec[1].index("-b:v") + 1] == "60000000"
     assert spec[1][spec[1].index("-rc_init_occupancy") + 1] == "60000000"
@@ -197,7 +212,6 @@ def test_vstrt_plan_uses_absolute_container_input() -> None:
     assert plan["parameters"]["num_streams"] == 1
     assert plan["parameters"]["batch_size"] == 1
     assert plan["parameters"]["tiling"] is False
-    assert args.input == original_input
 
 
 def test_vapoursynth_script_accepts_runtime_default_threads() -> None:
