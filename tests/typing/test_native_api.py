@@ -45,6 +45,8 @@ VALID = """\
     assert_type(processor.postprocess(), cvcuda.Tensor)
     # A stored ModuleType must not silently turn native callables into Any.
     assert_type(processor._convertto_into(tensor, tensor, stream=runtime.stream), cvcuda.Tensor)
+    packed = cvcuda.Tensor((1, 3, 8, 8), cvcuda.Type.F32, layout="NCHW", rowalign=1)
+    assert_type(processor._convertto_into(packed, tensor, 1.0, 0.0), cvcuda.Tensor)
     assert_type(processor.buffers.rgb_in_u8, cvcuda.Tensor)
     assert_type(decoder.get_batch_frames(1), list[nvc.DecodedFrame])
     assert_type(frame.getPTS(), int)
@@ -96,6 +98,7 @@ INVALID = """\
     collector.capture(lambda: 1)
     _copy_gpu_tensor_to_host(123)
     processor._convertto_into(runtime.gpu_input, runtime.gpu_output, stream="not a stream")
+    processor._convertto_into(runtime.gpu_input, runtime.gpu_output, 1.0, 0.0, runtime.stream)
 """
 
 
