@@ -11,6 +11,49 @@ from benchmarks.scripts.tuning.contract import load_tuning_contract
 from benchmarks.scripts.tuning.resource_limit import ResourceLimitEvidence
 
 
+def test_quality_resume_reuses_only_verified_successful_stage(tmp_path):
+    calls = []
+    tensor = tmp_path / "tensor" / "inference-parity.json"
+    product = tmp_path / "product" / "product-output-parity.json"
+
+    class Runner:
+        def run(self, target, variables, *, accepted_artifact):
+            calls.append(target)
+            accepted_artifact.parent.mkdir(parents=True)
+            if target == "product" and calls.count("product") == 1:
+                (accepted_artifact.parent / "log").write_text("interrupted")
+                raise workflow.TuningWorkflowError("interrupted")
+            accepted_artifact.write_text(
+                json.dumps({"document_type": accepted_artifact.stem, "status": "valid"})
+            )
+            return 0
+
+    def stage(report, resume=False, selection="pair-A"):
+        return workflow._quality_stage(
+            Runner(),
+            report.parent.name,
+            {},
+            directory=report.parent,
+            report=report,
+            selection_sha=selection,
+            resume=resume,
+            verify=lambda: json.loads(report.read_text()),
+        )
+
+    assert stage(tensor) == 0
+    with pytest.raises(workflow.TuningWorkflowError, match="interrupted"):
+        stage(product)
+    assert stage(tensor, resume=True) == stage(product, resume=True) == 0
+    assert calls == ["tensor", "product", "product"]
+    assert next((tmp_path / ".retries").glob("product-*/log")).read_text() == "interrupted"
+    with pytest.raises(workflow.TuningWorkflowError, match="selection changed"):
+        stage(tensor, resume=True, selection="pair-B")
+    tensor.write_text(tensor.read_text() + "\n")
+    with pytest.raises(workflow.TuningWorkflowError, match="evidence or selection changed"):
+        stage(tensor, resume=True)
+    assert calls == ["tensor", "product", "product"]
+
+
 def test_campaign_resume_starts_untouched_later_stage(tmp_path: Path) -> None:
     campaign_dir = tmp_path / "winner-campaign"
 
@@ -183,6 +226,40 @@ def _preflight(contract):
     }
 
 
+def test_graph_probes_only_stable_candidates_and_can_return_oom(tmp_path, monkeypatch):
+    contract = load_tuning_contract(Path("benchmarks/tuning/candidates.json"))
+    points = [
+        CandidatePoint(contract.make_candidate("vstrt", n), 10 + n, 0, "suite.json")
+        for n in (1, 2, 3)
+    ]
+
+    def measure(*, candidate, allow_resource_limit=False, **_):
+        if candidate.cuda_graph:
+            assert allow_resource_limit and candidate.num_streams == 2
+            return ResourceLimitEvidence("cuda-out-of-memory", "suite", "manifest", "log", "a" * 64)
+        return CandidatePoint(
+            candidate,
+            10 + candidate.num_streams,
+            0.1 if candidate.num_streams == 3 else 0,
+            "suite.json",
+        )
+
+    monkeypatch.setattr(workflow, "_measure_search_candidate", measure)
+    paths = _paths(tmp_path)
+    confirmed, graph, limit = workflow._run_confirmation(
+        implementation="vstrt",
+        reconnaissance=points,
+        contract=contract,
+        base={},
+        paths=paths,
+        runner=workflow.MakeRunner(paths),
+        resume=True,
+    )
+    assert len(confirmed) == 3
+    assert graph.candidate_id == limit["candidate_id"] == "vstrt-s2-g1"
+    assert limit["kind"] == "cuda-out-of-memory"
+
+
 def test_tas_search_exhausts_grid_then_confirms_best_three(tmp_path, monkeypatch) -> None:
     contract = load_tuning_contract(Path("benchmarks/tuning/candidates.json"))
     paths = _paths(tmp_path)
@@ -208,7 +285,7 @@ def test_tas_search_exhausts_grid_then_confirms_best_three(tmp_path, monkeypatch
         runner=workflow.MakeRunner(paths),
         resume=False,
     )
-    confirmed, graph = workflow._run_confirmation(
+    confirmed, graph, graph_limit = workflow._run_confirmation(
         implementation="tas",
         reconnaissance=points,
         contract=contract,
@@ -219,6 +296,7 @@ def test_tas_search_exhausts_grid_then_confirms_best_three(tmp_path, monkeypatch
     )
     assert not limits
     assert graph is None
+    assert graph_limit is None
     assert len(points) == 4
     assert [point.candidate.candidate_id for point in confirmed] == list(speeds)[:3]
     assert [count for _, stage, count in calls if stage == "reconnaissance"] == [1] * 4
@@ -335,7 +413,7 @@ def test_sweep_starts_with_only_preflight_then_rejects_changed_resume(
         workflow, "_run_reconnaissance", lambda **k: ([], "range-exhausted", None, None)
     )
     monkeypatch.setattr(workflow, "_run_tas_reconnaissance", lambda **k: ([], []))
-    monkeypatch.setattr(workflow, "_run_confirmation", lambda **k: ([], None))
+    monkeypatch.setattr(workflow, "_run_confirmation", lambda **k: ([], None, None))
     monkeypatch.setattr(
         workflow,
         "_write_selection",

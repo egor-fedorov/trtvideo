@@ -714,6 +714,11 @@ def _compact_workload(
                 "state_sha256": _digest(search_state_path),
                 "completion": search["completion"],
                 "resource_limits": search["resource_limits"],
+                **(
+                    {"cuda_graph_resource_limit": search["cuda_graph_resource_limit"]}
+                    if "cuda_graph_resource_limit" in search
+                    else {}
+                ),
             },
             "winners": selection["winners"],
             "tas_preflight": _compact_tas_preflight(source, selection["tas_preflight"]),

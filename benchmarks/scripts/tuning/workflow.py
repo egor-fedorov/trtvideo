@@ -8,12 +8,19 @@ import json
 import math
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast, overload
 
 from benchmarks.scripts.campaign.core import CONFIG_NAME
 from benchmarks.scripts.contracts.manifest import artifact_path, execution_profile
+from benchmarks.scripts.quality.preflight_tas import (
+    PreflightError,
+    build_preflight_identity,
+    verify_winner_stage,
+)
 from benchmarks.scripts.tuning.adaptive import (
     CandidatePoint,
     has_confirmed_decline,
@@ -42,12 +49,15 @@ from benchmarks.scripts.tuning.rank import (
     load_disqualifications,
     load_tas_preflight,
     rank_tuned_candidates,
+    verify_unstable_confirmation,
 )
 from benchmarks.scripts.tuning.resource_limit import (
     ResourceLimitEvidence,
     detect_cuda_oom,
 )
+from benchmarks.scripts.workflow.retry import archive_attempt
 from benchmarks.scripts.workloads.manifest import load_manifest
+from trtvideo.artifacts import write_atomic_text
 
 
 class TuningWorkflowError(RuntimeError):
@@ -405,6 +415,17 @@ def _measure_search_candidate(
             suite_path=suite_path,
         )
         evidence = None
+        if stage == "confirmation" and suite.get("status") == "unstable":
+            point = verify_unstable_confirmation(
+                candidate,
+                suite_path=suite_path,
+                root=paths.root,
+                policy=policy,
+                workload=load_manifest(paths.manifest),
+                variant=base["VARIANT"],
+            )
+            _progress(f"[tuned confirmation] {candidate.candidate_id}: excluded for spread")
+            return point
         if allow_resource_limit and suite.get("status") == "invalid":
             evidence = detect_cuda_oom(root=paths.root, suite_path=suite_path)
         if evidence is None:
@@ -601,7 +622,7 @@ def _run_confirmation(
     paths: WorkflowPaths,
     runner: MakeRunner,
     resume: bool,
-) -> tuple[list[CandidatePoint], Candidate | None]:
+) -> tuple[list[CandidatePoint], Candidate | None, dict[str, Any] | None]:
     selected = shortlist(
         reconnaissance,
         size=contract.search.shortlist_size,
@@ -619,15 +640,19 @@ def _run_confirmation(
         for candidate in selected
     ]
     provisional = select_peak_equivalent(
-        confirmed,
+        [
+            point
+            for point in confirmed
+            if point.relative_spread <= contract.search.confirmation.max_relative_spread
+        ],
         equivalence_margin=contract.selection.equivalence_margin,
     )
-    if provisional is None:
-        raise TuningWorkflowError(f"No confirmed {implementation} candidate remains")
     graph_candidate = None
+    graph_limit = None
     profile = contract.implementation(implementation)
     if (
-        isinstance(profile, ImplementationProfile)
+        provisional is not None
+        and isinstance(profile, ImplementationProfile)
         and profile.probe_cuda_graph
         and isinstance(provisional.candidate, TunedCandidate)
     ):
@@ -636,18 +661,21 @@ def _run_confirmation(
             stream_count(provisional.candidate),
             cuda_graph=True,
         )
-        confirmed.append(
-            _measure_search_candidate(
-                candidate=graph_candidate,
-                stage="confirmation",
-                policy=contract.search.confirmation,
-                base=base,
-                paths=paths,
-                runner=runner,
-                resume=resume,
-            )
+        probe = _measure_search_candidate(
+            candidate=graph_candidate,
+            stage="confirmation",
+            policy=contract.search.confirmation,
+            base=base,
+            paths=paths,
+            runner=runner,
+            resume=resume,
+            allow_resource_limit=True,
         )
-    return confirmed, graph_candidate
+        if isinstance(probe, ResourceLimitEvidence):
+            graph_limit = _resource_limit_record(graph_candidate, probe)
+        else:
+            confirmed.append(probe)
+    return confirmed, graph_candidate, graph_limit
 
 
 def _write_or_verify_search_state(
@@ -779,7 +807,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
                 "resource_limit": resource_limit,
             }
         _progress(f"[tuned search] {implementation}: confirmation")
-        confirmation, graph_candidate = _run_confirmation(
+        confirmation, graph_candidate, graph_limit = _run_confirmation(
             implementation=implementation_name,
             reconnaissance=reconnaissance,
             contract=contract,
@@ -799,6 +827,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
                 )
             ],
             "confirmation": [point.as_dict() for point in confirmation],
+            **({"cuda_graph_resource_limit": graph_limit} if graph_limit else {}),
             **(
                 {"cuda_graph_probe": graph_candidate.candidate_id if graph_candidate else None}
                 if implementation_name == "vstrt"
@@ -986,6 +1015,49 @@ def _record_disqualifications(
     _write_json(path, value)
 
 
+def _quality_stage(
+    runner: MakeRunner,
+    target: str,
+    variables: dict[str, str],
+    *,
+    directory: Path,
+    report: Path,
+    selection_sha: str,
+    resume: bool,
+    verify: Callable[[], None],
+) -> int:
+    """Reuse a successful stage, not a directory that merely contains a report."""
+    receipt = directory / "stage-complete.json"
+    cached = resume and receipt.is_file()
+    if not cached:
+        if resume:
+            archive_attempt(directory)
+        code = runner.run(target, variables, accepted_artifact=report)
+        if code:
+            return code
+        verify()
+    files = {}
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            raise TuningWorkflowError(f"Unexpected symlink in winner quality evidence: {path}")
+        if path != receipt and path.is_file():
+            files[path.relative_to(directory).as_posix()] = _sha256(path)
+    record = {
+        "schema_version": 1,
+        "target": target,
+        "selection_sha256": selection_sha,
+        "files": files,
+    }
+    if cached:
+        if _load_json(receipt) != record:
+            raise TuningWorkflowError(f"Winner quality evidence or selection changed: {directory}")
+        verify()
+        _progress(f"  SKIP verified {target}")
+    else:
+        write_atomic_text(receipt, json.dumps(record, sort_keys=True, indent=2) + "\n")
+    return 0
+
+
 def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
     """Run full quality gates, promoting the next candidate after a failure."""
     paths = _workflow_paths(args)
@@ -1001,6 +1073,16 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
     )
     runner = MakeRunner(paths, executable=args.make)
     disqualifications_path = paths.sweep_dir / "disqualifications.json"
+    identity = build_preflight_identity(
+        root=paths.root,
+        manifest=paths.manifest,
+        variant=args.variant,
+        engine=engine,
+        tas_engine=tas_engine,
+        gpu_id=args.gpu_id,
+    )
+    if _load_json(paths.sweep_dir / "tas-preflight/preflight.json").get("identity") != identity:
+        raise TuningWorkflowError("Winner quality environment differs from the tuning preflight")
 
     for attempt in range(1, len(contract.candidates) + 1):
         selection = _write_selection(
@@ -1025,7 +1107,7 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
         inference_report = tensor_quality_dir / "inference-parity.json"
         preprocessing_report = tensor_quality_dir / "preprocessing-diagnostic.json"
         product_report = product_output_dir / "product-output-parity.json"
-        if attempt_root.exists() and any(attempt_root.iterdir()):
+        if not args.resume and attempt_root.exists() and any(attempt_root.iterdir()):
             raise TuningWorkflowError(
                 "Winner quality attempt already exists; remove only this partial "
                 f"attempt before retrying: {attempt_root}"
@@ -1044,11 +1126,27 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
             "MODEL_SPACE_DIR": paths.relative(tensor_quality_dir),
             "PRODUCT_OUTPUT_DIR": paths.relative(product_output_dir),
         }
+        selection_sha = _sha256(paths.sweep_dir / "selection.json")
+
+        verify = partial(
+            verify_winner_stage,
+            root=paths.root,
+            workload=workload,
+            identity=identity,
+            vstrt_profile=winners["vstrt"].execution_profile(),
+            tas_profile=winners["tas"].execution_profile(),
+        )
+
         _progress(f"[tuned quality attempt {attempt}] Tensor-space quality")
-        inference_result = runner.run(
+        inference_result = _quality_stage(
+            runner,
             "tensor-quality",
             variables,
-            accepted_artifact=inference_report,
+            directory=tensor_quality_dir,
+            report=inference_report,
+            selection_sha=selection_sha,
+            resume=args.resume,
+            verify=partial(verify, tensor_quality_dir, tensor=True),
         )
         if inference_result != 0:
             failures = _failed_inference_implementations(inference_report)
@@ -1067,10 +1165,15 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
             continue
 
         _progress(f"[tuned quality attempt {attempt}] Product-output gate")
-        product_result = runner.run(
+        product_result = _quality_stage(
+            runner,
             "product-output-parity",
             variables,
-            accepted_artifact=product_report,
+            directory=product_output_dir,
+            report=product_report,
+            selection_sha=selection_sha,
+            resume=args.resume,
+            verify=partial(verify, product_output_dir, tensor=False),
         )
         if product_result != 0:
             common_failure = _common_product_output_failure(product_report)
@@ -1270,6 +1373,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     quality = subparsers.add_parser("quality")
     _add_common_arguments(quality)
+    quality.add_argument("--resume", action="store_true")
     quality.set_defaults(handler=run_winner_quality)
 
     campaign = subparsers.add_parser("campaign")
@@ -1284,6 +1388,7 @@ def main() -> None:
     try:
         report = args.handler(args)
     except (
+        PreflightError,
         TuningContractError,
         TuningEvidenceError,
         TuningWorkflowError,

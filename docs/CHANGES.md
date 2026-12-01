@@ -154,6 +154,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Fixed
 
+- Tuned confirmation excludes a candidate with verified excessive spread
+  without aborting healthy alternatives. A proven OOM in the CUDA Graph
+  probe is retained without an FPS point. Resume preserves unrecorded smoke
+  attempts and reuses verified winner-quality stages.
 - Ignore embedded cover art when selecting the source video for inference
   or preparing a custom compatibility input.
 - Publish model sidecars, compatibility documents, and process result/profile

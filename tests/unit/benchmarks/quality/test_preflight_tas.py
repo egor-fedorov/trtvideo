@@ -411,6 +411,33 @@ def _report_path(args: argparse.Namespace) -> Path:
     )
 
 
+@pytest.mark.parametrize("tensor", [False, True])
+def test_winner_gate_checks_the_selected_vstrt_profile(context, monkeypatch, tensor):
+    args, identity = context
+    root = Path(args.root)
+    tas = next(iter(preflight.PROFILES.values()))
+    winner = {**preflight.VSTRT_PROFILE, "num_streams": 3}
+    expected_profile = preflight._expected_profile
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            preflight,
+            "_expected_profile",
+            lambda impl, profile: expected_profile(impl, profile, winner),
+        )
+        assert _gate_files(root / "pair", root, identity, tas) == 0
+    directory = root / "pair" / ("tensor-quality" if tensor else "product-output")
+    kwargs = dict(
+        root=root,
+        tensor=tensor,
+        workload=json.loads(Path(args.manifest).read_text()),
+        identity=identity,
+        tas_profile=tas,
+    )
+    preflight.verify_winner_stage(directory, **kwargs, vstrt_profile=winner)
+    with pytest.raises(preflight.PreflightError, match="profile changed"):
+        preflight.verify_winner_stage(directory, **kwargs, vstrt_profile=preflight.VSTRT_PROFILE)
+
+
 def test_all_four_profiles_have_immutable_hashed_evidence(
     context: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:
