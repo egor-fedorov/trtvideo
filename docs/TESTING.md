@@ -493,10 +493,39 @@ Only a manifest endpoint's OCI `MANIFEST_UNKNOWN` or `NAME_UNKNOWN` 404 means
 "absent"; a token error, proxy 404, timeout or rate limit stops the release.
 To exercise failure and retry without a GitHub
 release or GHCR access, run `python3 tests/release/check_promotion.py -v` on a
-Linux Docker host with Buildx and Make. CI runs this same command on the host
+Linux Docker host with Buildx, Make and jq. CI runs this same command on the host
 so the checks container does not need the Docker socket. It uses a disposable
 loopback registry and tiny image indexes. The GPU gate and GitHub latest-release
 lookup are simulated; no release images or public tags are written.
+
+### Release Candidate Retention
+
+Keep a promoted candidate alias: it points at the **same digest** as the
+release, not another copy of the image. Never delete that package version
+to remove the candidate tag. Failed or cancelled runs retain their candidates
+for at least 30 days so that the [same Actions run can be retried](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+
+For manual review, list versions of each package without modifying it:
+
+```bash
+set -o pipefail
+for package in trtvideo trtvideo-model-tools; do
+  echo "$package"
+  gh api --paginate "/users/egor-fedorov/packages/container/$package/versions?per_page=100" |
+    jq -cf .github/scripts/review-release-candidates.jq
+done
+```
+
+For an organization use `/orgs/OWNER/...`. The report lists only versions
+last updated more than 30 days ago with at least one tag and **only**
+`candidate-<run_id>` tags. It omits untagged platform manifests, attestations,
+and any digest with a release, SHA, latest or unrecognized tag.
+It is not a deletion list. With no publication in progress, confirm all
+listed run IDs are abandoned and outside the retry window; check the digest
+against release records and image references. Immediately before manually
+[deleting a package version](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package),
+recheck its ID, digest and full tag set. If anything is unknown, keep it.
+There is no scheduled cleanup or delete step in the release job.
 
 ### PyPI Publication
 

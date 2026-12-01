@@ -176,7 +176,18 @@ class PromotionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         container = subprocess.check_output(
-            ["docker", "run", "--rm", "-d", "-p", "127.0.0.1::5000", REGISTRY], text=True
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-d",
+                "-e",
+                "REGISTRY_STORAGE_DELETE_ENABLED=true",
+                "-p",
+                "127.0.0.1::5000",
+                REGISTRY,
+            ],
+            text=True,
         ).strip()
         cls.addClassCleanup(subprocess.run, ["docker", "stop", container], check=True)
         cls.host = subprocess.check_output(
@@ -261,6 +272,44 @@ class PromotionTest(unittest.TestCase):
         self.assertEqual(self.tags("latest"), self.old)
         for tag in (VERSION, f"v{VERSION}", f"sha-{REVISION}"):
             self.assertEqual(self.tags(tag), [None, None])
+
+    def test_candidate_retention_does_not_remove_promoted_digest(self):
+        self.publish()
+        repo = self.repos[0]
+        abandoned = seed(repo, "candidate-456", "abandoned")
+
+        # Registry v2 has no GHCR version IDs/timestamps; supply example API metadata.
+        def version(digest, tags, updated_at="2000-01-01T00:00:00Z"):
+            return {
+                "id": 123,
+                "name": digest,
+                "updated_at": updated_at,
+                "metadata": {"package_type": "container", "container": {"tags": tags}},
+            }
+
+        old = version(abandoned, ["candidate-456"])
+        versions = [old, version(self.new[0], ["candidate-123", VERSION, "latest"])]
+        for alias in (VERSION, f"v{VERSION}", f"sha-{REVISION}", "latest", "custom", "candidate-x"):
+            versions.append(version(self.new[0], ["candidate-123", alias]))
+        versions.extend(
+            [
+                version(self.new[0], []),
+                version(abandoned, ["candidate-456"], "2099-01-01T00:00:00Z"),
+            ]
+        )
+        output = subprocess.check_output(
+            ["jq", "-cf", SCRIPT.with_name("review-release-candidates.jq")],
+            input=json.dumps(versions),
+            text=True,
+        )
+        self.assertEqual([json.loads(line)["digest"] for line in output.splitlines()], [abandoned])
+        # Rehearse version-by-digest removal only in this test's disposable registry.
+        self.assertEqual(read_tag(repo, "candidate-456"), abandoned)
+        path = repo.split("/", 1)[1]
+        request(f"http://{self.host}/v2/{path}/manifests/{abandoned}", "DELETE")
+        self.assertIsNone(read_tag(repo, "candidate-456"))
+        for tag in ("candidate-123", VERSION, f"v{VERSION}", f"sha-{REVISION}", "latest"):
+            self.assertEqual(self.tags(tag), self.new)
 
     def test_conflict_in_second_package(self):
         conflict = seed(self.repos[1], f"v{VERSION}", "different")
