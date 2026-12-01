@@ -7,8 +7,10 @@ import subprocess
 import unittest
 from dataclasses import replace
 from fractions import Fraction
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import cvcuda
 import numpy as np
@@ -17,10 +19,12 @@ from check_binding_strides import _copy_planes
 from cuda.bindings import runtime as cudart
 from hdr_fixtures import HEIGHT, WIDTH, make_clip, make_model, planes
 
+from trtvideo.pipelines.config import PipelineError, ProcessConfig
+from trtvideo.pipelines.nvcodec import NvcodecPipeline
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.color import ColorContractError
 from trtvideo.video.hdr import HLG, PQ, hdr_contract
-from trtvideo.video.hevc_hdr import inspect_hdr
+from trtvideo.video.hevc_hdr import StaticHdr, inspect_hdr, with_static_sei
 from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor, surface_layout
 from trtvideo.video.probe import probe_video
 
@@ -62,6 +66,29 @@ def pq_light(v: np.ndarray) -> np.ndarray:
     return 10000 * (np.maximum(p - 3424 / 4096, 0) / (2413 / 128 - 2392 / 128 * p)) ** (
         16384 / 2610
     )
+
+
+def encoder_reference(rgb: np.ndarray, *, sdr: bool, full: bool, top: bool) -> np.ndarray:
+    """Separable, edge-replicated chroma filter at the output's signalled centre."""
+    r, g, b = np.clip(rgb[0].astype(np.float64), 0, 1)
+    kr, kb = (0.2126, 0.0722) if sdr else (0.2627, 0.0593)
+    luma = kr * r + (1 - kr - kb) * g + kb * b
+    cspan, centre = (224, 128) if sdr else (1023 if full else 896, 512)
+    yspan, black = (219, 16) if sdr else (1023 if full else 876, 0 if full else 64)
+
+    def subsample(c):
+        x = np.pad(c, ((0, 0), (1, 1)), mode="edge")
+        x = (x[:, :-2:2] + 2 * x[:, 1:-1:2] + x[:, 2::2]) / 4
+        if top:
+            y = np.pad(x, ((1, 1), (0, 0)), mode="edge")
+            return (y[:-2:2] + 2 * y[1:-1:2] + y[2::2]) / 4
+        return (x[::2] + x[1::2]) / 2
+
+    uv = np.stack(
+        [subsample((b - luma) / (2 * (1 - kb))), subsample((r - luma) / (2 * (1 - kr)))], axis=-1
+    )
+    codes = np.vstack([black + yspan * luma, (centre + cspan * uv).reshape(-1, luma.shape[1])])
+    return np.rint(np.clip(codes, 0, 255 if sdr else 1023))
 
 
 def light_reference(path: Path) -> tuple[int, int]:
@@ -170,6 +197,51 @@ class HdrColorTest(unittest.TestCase):
                 "sdr",
                 "--quiet",
             )
+
+    def test_encoder_chroma_siting(self) -> None:
+        for name, dtype in (("pq", np.float32), ("hlg", np.float16)):
+            clip = self.root / f"{name}.mp4"
+            info = probe_video(str(clip))
+            model = CvcudaTensorRTRuntime(str(self.root / f"{name}.engine"), quiet=True)
+            w, h = model.output_w, model.output_h
+            rgb = np.random.default_rng(5152).uniform(-0.1, 1.1, (1, 3, h, w)).astype(dtype)
+            _copy_planes(model.gpu_output, rgb, upload=True)
+            for mode, location, color_range in product(
+                ("preserve", "tonemap"), ("left", "topleft"), ("tv", "pc")
+            ):
+                with self.subTest(name=name, mode=mode, location=location, range=color_range):
+                    source = replace(info, color_range=color_range, chroma_location=location)
+                    contract = hdr_contract(source, mode, "hevc", clip)
+                    assert contract
+                    proc = HdrFrameProcessor(model, contract, 0)
+                    sdr = mode == "tonemap"
+                    try:
+                        proc.postprocess()
+                        model.synchronize()
+                        host = np.empty((h * 3 // 2, w), np.uint8 if sdr else np.uint16)
+                        row = host.strides[0]
+                        (status,) = cudart.cudaMemcpy2D(
+                            host.ctypes.data,
+                            row,
+                            proc.out_ptr,
+                            proc.out_pitch,
+                            row,
+                            len(host),
+                            cudart.cudaMemcpyKind.cudaMemcpyDeviceToHost,
+                        )
+                        self.assertEqual(status, cudart.cudaError_t.cudaSuccess)
+                    finally:
+                        proc.close()
+                    if not sdr:
+                        self.assertTrue(np.all(host % 64 == 0))
+                        host >>= 6
+                    expected = encoder_reference(
+                        rgb,
+                        sdr=sdr,
+                        full=not sdr and color_range == "pc",
+                        top=not sdr and location == "topleft",
+                    )
+                    np.testing.assert_allclose(host, expected, rtol=0, atol=1)
 
     def test_native_p010_model_boundary(self) -> None:
         for name, dtype in (("pq", np.float32), ("hlg", np.float16)):
@@ -396,6 +468,108 @@ class HdrColorTest(unittest.TestCase):
                 )
                 self.assertNotIn(b"Mastering display metadata", probe)
                 self.assertNotIn(b"Content light level metadata", probe)
+
+    def test_missing_final_color_tags_do_not_replace_output(self) -> None:
+        out = self.root / "guarded.mp4"
+        out.write_bytes(b"previous output")
+
+        def missing_primaries(path):
+            return replace(probe_video(path), color_primaries=None)
+
+        for mode, codec, error in (
+            ("preserve", "hevc", "explicit BT.2020"),
+            ("tonemap", "h264", "limited-range 8-bit SDR"),
+        ):
+            with self.subTest(mode=mode):
+                config = ProcessConfig(
+                    self.root / "pq.engine",
+                    self.root / "pq.mp4",
+                    out,
+                    hdr_mode=mode,
+                    codec=codec,
+                    bitrate_mbps=10,
+                    max_frames=3,
+                    quiet=True,
+                )
+                with (
+                    patch("trtvideo.video.output.timed_track.probe_video", missing_primaries),
+                    self.assertRaisesRegex(PipelineError, error),
+                ):
+                    NvcodecPipeline(config).run()
+                self.assertEqual(out.read_bytes(), b"previous output")
+
+    def test_frame_limit_does_not_hide_late_static_hdr(self) -> None:
+        original = self.root / "pq.mp4"
+        clean = command(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            original,
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+            "-bsf:v",
+            "hevc_mp4toannexb,filter_units=remove_types=39|40",
+            "-f",
+            "hevc",
+            "-",
+        )
+        master = inspect_hdr(original).mastering
+        self.assertIsNotNone(master)
+        expected = StaticHdr(master)
+        out = self.root / "prefix.mp4"
+        config = ProcessConfig(
+            self.root / "pq.engine",
+            self.root / "late.mp4",
+            out,
+            hdr_mode="preserve",
+            codec="hevc",
+            max_frames=3,
+            bitrate_mbps=10,
+            quiet=True,
+        )
+
+        def make_source(first: bytes, second: bytes) -> None:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-y",
+                    "-r",
+                    "24",
+                    "-f",
+                    "hevc",
+                    "-i",
+                    "pipe:0",
+                    "-c:v",
+                    "copy",
+                    str(config.input_path),
+                ],
+                input=first + second,
+                check=True,
+            )
+
+        # All 12 pictures in the first segment precede the first mastering message.
+        make_source(clean, with_static_sei(clean, expected))
+        with (
+            patch.object(HdrFrameProcessor, "measure_light", side_effect=AssertionError),
+            patch("trtvideo.pipelines.nvcodec.signal_static_hdr", side_effect=AssertionError),
+        ):
+            NvcodecPipeline(config).run()
+        self.assertEqual(inspect_hdr(out), expected)
+        self.assertEqual(timeline(out), timeline(config.input_path)[:3])
+
+        before = out.read_bytes()
+        make_source(
+            with_static_sei(clean, StaticHdr(master, (1000, 300))),
+            with_static_sei(clean, StaticHdr(master, (700, 100))),
+        )
+        with self.assertRaisesRegex(PipelineError, "Conflicting or changing static HDR"):
+            NvcodecPipeline(config).run()
+        self.assertEqual(out.read_bytes(), before)
 
     def test_wrong_domain_does_not_replace_output(self) -> None:
         out = self.root / "previous.mp4"

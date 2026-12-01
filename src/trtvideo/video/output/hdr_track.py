@@ -6,7 +6,18 @@ from pathlib import Path
 
 from trtvideo.video.color import ColorContractError
 from trtvideo.video.hevc_hdr import StaticHdr, with_static_sei
+from trtvideo.video.nvcodec.encoder import NvencPacket
 from trtvideo.video.output.timed_track import TimedVideoTrack
+
+
+def write_hdr_packet(
+    track: TimedVideoTrack, metadata: StaticHdr, packet: NvencPacket, pts: int, duration: int
+) -> None:
+    if packet["picture_type"] in (2, 3):
+        packet = {**packet, "data": with_static_sei(packet["data"], metadata)}
+    elif packet["timestamp"] == 0:
+        raise ColorContractError("HDR track does not begin with a random-access picture")
+    track.write(packet, pts, duration)
 
 
 def signal_static_hdr(
@@ -32,13 +43,14 @@ def signal_static_hdr(
                 continue
             if packet.pts != packet.dts or packet.duration <= 0:
                 raise ColorContractError("Cannot preserve timestamps of encoded HDR access unit")
-            data = string_at(packet.bsl_data, packet.bsl)
-            if packet.key:
-                data = with_static_sei(data, metadata)
-            elif not count:
-                raise ColorContractError("HDR track does not begin with a random-access picture")
-            out.write(
-                {"data": data, "timestamp": count, "picture_type": 3 if packet.key else 0},
+            write_hdr_packet(
+                out,
+                metadata,
+                {
+                    "data": string_at(packet.bsl_data, packet.bsl),
+                    "timestamp": count,
+                    "picture_type": 3 if packet.key else 0,
+                },
                 packet.pts,
                 packet.duration,
             )

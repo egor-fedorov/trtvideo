@@ -1,4 +1,4 @@
-"""Compare production model input against independent H.273 patch values."""
+"""Check SDR model and encoder samples independently of encoded-container signalling."""
 
 import json
 import subprocess
@@ -10,6 +10,7 @@ import cvcuda
 import numpy as np
 import PyNvVideoCodec as nvc
 from check_binding_strides import _build_identity, _copy_planes, cudart, trt
+from sdr_reference import MATRICES, boundary_errors
 
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.color import SdrColorContract
@@ -18,6 +19,25 @@ from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
 
 
 class SdrColorTest(unittest.TestCase):
+    def test_sdr_boundaries(self):
+        shape = (1, 3, 94, 130)
+        with TemporaryDirectory() as directory:
+            engine = Path(directory, "identity.engine")
+            for binding in (trt.float32, trt.float16):
+                _build_identity(engine, shape, binding)
+                runtime = CvcudaTensorRTRuntime(str(engine), quiet=True)
+                for matrix in MATRICES:
+                    for limited in (False, True):
+                        with self.subTest(binding=binding, matrix=matrix, limited=limited):
+                            processor = NvcodecFrameProcessor(
+                                runtime, color_spec_name=matrix, limited_range=limited
+                            )
+                            errors = boundary_errors(
+                                processor, matrix=matrix, limited=limited, dtype=trt.nptype(binding)
+                            )
+                            for channel, diff in errors.items():
+                                self.assertLessEqual(np.abs(diff).max(), 2, channel)
+
     def test_decoded_surfaces_are_ready_across_batches(self):
         width, height = 128, 96
         levels = [32 + 8 * i for i in range(17)]

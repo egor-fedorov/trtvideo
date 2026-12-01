@@ -1,0 +1,53 @@
+{
+  "kind": "local_sdr_buffer_vram",
+  "baseline_revision": "f06b846afc85db8fb1f33760e7be2551250629c8",
+  "gpu": "RTX 4060 Ti",
+  "driver": "620.73.04",
+  "runtime_image_id": "sha256:77aed5b1f0f38d2ecdc50d994aa274a5ef92e4ef70eef289edcdc1d46ee689b3",
+  "input_sha256": {
+    "tv_madrid_h264": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+    "pc_madrid_vp9": "6bfd0aa7f35e836fb78f9c7bd6c19cce32d13d066bf552ef1b3b3fb660bfcbac"
+  },
+  "span_engine_sha256": "4dbf346edfa58ba9c5244f753a005bdcae93deb5b0b16f0c639a489185321957",
+  "cli": {
+    "workload": "720p24 to 1440p H.264 at 12 Mbps; fresh CLI, quiet, result JSON. The full-range VP9 input was converted from the same Madrid footage.",
+    "sampling": "NVML compute-process usedGpuMemory for the child PID, nominal 10 ms poll. One 17-frame smoke pair per range before three alternating 65-frame pairs. Compare old/new within each range, not between different input codecs.",
+    "columns": ["range", "frames", "round", "arm", "peak_bytes", "sample_count"],
+    "rows": [
+      ["tv", 17, 0, "old", 1298272256, 108],
+      ["tv", 17, 0, "new", 1298272256, 110],
+      ["pc", 17, 0, "old", 1354768384, 110],
+      ["pc", 17, 0, "new", 1344282624, 112],
+      ["pc", 65, 1, "new", 1344282624, 251],
+      ["pc", 65, 1, "old", 1352671232, 255],
+      ["tv", 65, 1, "new", 1298272256, 249],
+      ["tv", 65, 1, "old", 1298272256, 247],
+      ["tv", 65, 2, "old", 1298272256, 251],
+      ["tv", 65, 2, "new", 1298272256, 253],
+      ["pc", 65, 2, "old", 1352671232, 251],
+      ["pc", 65, 2, "new", 1344282624, 252],
+      ["pc", 65, 3, "new", 1344282624, 253],
+      ["pc", 65, 3, "old", 1354768384, 252],
+      ["tv", 65, 3, "new", 1300369408, 254],
+      ["tv", 65, 3, "old", 1298272256, 252]
+    ],
+    "65_frame_output_sha256": {
+      "pc": "a4b91f8453db0ca950943d5de8b2be79f05c0fb20828030fd833b472efd80437",
+      "tv": "bf52c948b2dec3177bbbe702837b2195b30fbe408c217518b103b6bb5a7951d1"
+    }
+  },
+  "isolated_processor": {
+    "workload": "Create NvcodecFrameProcessor with FP32 input/output dtypes, input 1920x1080, output 3840x2160. NVML process bytes after CUDA context creation and after buffer allocation and synchronization. Each row is a fresh process, no engine, decoder or encoder.",
+    "columns": ["range", "arm", "before_bytes", "after_bytes"],
+    "rows": [
+      ["tv", "old", 127926272, 314572800],
+      ["tv", "new", 127926272, 314572800],
+      ["pc", "old", 127926272, 314572800],
+      ["pc", "new", 127926272, 297795584],
+      ["tv", "new", 127926272, 314572800],
+      ["tv", "old", 127926272, 314572800],
+      ["pc", "new", 127926272, 297795584],
+      ["pc", "old", 127926272, 314572800]
+    ]
+  }
+}

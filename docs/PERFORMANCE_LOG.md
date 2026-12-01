@@ -15,6 +15,219 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - Skip the mastering-only HDR track rewrite
+
+HDR preserve now inserts known mastering-display metadata when the encoder
+writes a random-access picture. On an RTX 4060 Ti, four alternating pairs
+against `acaaca2` processed 512 synthetic PQ frames from 1080p to 4K with
+a diagnostic x2 engine. The interval from closing the timed track through
+final mux and validation fell in every pair: **247 to 200 ms** by arm median.
+Paired end-to-end FPS changed by a median **+1.24%** (range -0.41% to +2.38%).
+This is a local finalization saving, not a general model throughput claim.
+All coded pictures, decoded frames, timestamps and per-picture HDR metadata
+matched; the MP4 bytes differ because the old rewrite repeated headers.
+
+With source content-light metadata (CLL), retain the finished-track decode:
+the measured output MaxCLL/MaxFALL was 10000/8492 nits, not the input's
+1000/300. The 120-frame output was byte-identical to baseline. Also retain
+the full compressed input header scan under `--max-frames`: metadata first
+appearing after the requested prefix can change how that prefix is processed.
+[Per-run timings, stage costs and parity evidence](measurements/2026-12-01-hdr-preserve-passes.json).
+
+## 2026-12-01 - Fusing SDR conversion on SPAN: local prototype
+
+On the RTX 4060 Ti, a diagnostic pair of kernels converted limited-range
+BT.709 NV12 directly to/from SPAN's FP32 bindings. The prototype kept the
+existing U8 rounding points and 2x2 chroma aggregation; it did not test a
+new color policy. CV-CUDA still owned the buffers. The production path was
+unchanged.
+
+| Madrid 720p to 1440p | CV-CUDA | Fused prototype |
+|---|---:|---:|
+| GPU launches/frame, pre + post | 5 + 5 | 1 + 1 |
+| Preprocessing GPU kernel time/frame | 0.091 ms | 0.031 ms |
+| Postprocessing GPU kernel time/frame | 0.717 ms | 0.261 ms |
+| Sampled peak process VRAM | 1238 MiB | 1158 MiB |
+
+Kernel times sum the CUDA launches issued within each stage's NVTX range,
+averaged over 65 frames. TensorRT itself took about 31 ms/frame in both traces.
+Counting one logical read and write per materialized pass gives 204.3 versus
+59.3 MiB/frame for the two color stages together; this is **not** a DRAM-counter
+measurement. Neither the trace nor that estimate was used to compute FPS.
+
+Across four alternating pairs of fresh 1000-frame processes, the median
+**paired** FPS gain was **1.85%** (range 1.18–2.34%). Median throughput by arm
+was 30.06 versus 30.57 FPS. PTX compilation was outside timing; module loading
+was inside. In a separate 65-frame run the two input plane wrappers and their
+view construction took 12.8 microseconds/frame on the host (median). The data
+do not justify optimizing those Python objects on their own.
+
+All eight MP4s were byte-identical; packet PTS and durations matched the source.
+A separate synthetic test with a padded source and rounding-edge values also
+matched exactly at the model input and encoder surface. This only tests parity
+with the current path, **not** its accuracy against an independent color
+reference. Keep the prototype out of production pending broader color/FP16
+coverage and replication on the 4090; this is not evidence to drop CV-CUDA.
+[Paired timings, trace and parity evidence](measurements/2026-12-01-sdr-fusion.json).
+
+## 2026-12-01 - Lower VRAM for full-range SDR
+
+Full-range SDR needs neither the NV12 surface for input range expansion nor
+the one for output compression. Allocate both only for limited-range input.
+Pixel conversions and the encoder handoff are unchanged.
+
+| RTX 4060 Ti, median MiB | Full-range before / after | Limited-range before / after |
+|---|---:|---:|
+| SPAN 720p to 1440p, sampled peak for the CLI process | 1290 / 1282 | 1238 / 1238 |
+| 1080p to 4K, memory added by FP32 frame-processor construction only | 178 / 162 | 178 / 178 |
+
+Baseline `f06b846`. For each range, three alternating pairs encoded the same
+65 Madrid frames to H.264 at 12 Mbps after a separate 17-frame smoke pair.
+NVML sampled the CLI PID every ~10 ms. The full-range source was VP9, the
+limited-range source H.264; compare **within** each range. All paired MP4s
+were byte-identical with source packet timestamps and durations preserved.
+
+The second row used two pairs of fresh processes per range, without decode,
+inference or encode; it is **not** a 4K pipeline peak. The two omitted surfaces
+account for 6.6 and 14.8 MiB of pixel storage at the respective sizes before
+allocator rounding. These are memory savings, not a measured FPS gain.
+[Per-process measurements and hashes](measurements/2026-12-01-sdr-range-vram.json).
+
+## 2026-12-01 - What remains after the output is committed
+
+The benchmark interval `reporting_started_to_process_finished` starts **after**
+the MP4 is committed and ends when the parent reaps the CLI process. For Madrid
+SPAN 720p it was [159 ms on the 4090](../benchmarks/results/rtx-4090/tuned.json)
+and [154 ms on the 3090](../benchmarks/results/rtx-3090/tuned.json). Neither
+number measures the cost of printing the report alone.
+
+On the RTX 4060 Ti at `140278c`, five alternating pairs of fresh processes per
+model encoded the first 17 frames of Madrid 720p. Both arms used the benchmark
+flags (quiet, lifecycle JSON, no profiling) and the benchmark runner's external
+wait. Only the diagnostic arm added timestamps inside the child. Medians in ms:
+
+| Model | Whole interval, unmodified CLI | Whole interval, instrumented | Reporting | End of reporting to pipeline return | CLI return to process exit |
+|---|---:|---:|---:|---:|---:|
+| SPAN | 154.4 | 171.7 | 0.14 | 20.9 | 148.1 |
+| RealESRGAN | 208.9 | 224.6 | 0.16 | 91.4 | 134.1 |
+
+Three additional runs per model enabled the human summary and result JSON:
+reporting took about 0.3 ms. Releasing the pipeline's runtime-engine reference
+took 4.7 ms for SPAN versus 80.5 ms for RealESRGAN. Most of the remaining
+time was **after** the CLI returned; these markers cannot distinguish Python
+finalization, native libraries and OS cleanup there. A single 1000-frame SPAN
+pair measured 149.5 ms unmodified and 161.5 ms instrumented for the whole
+interval. Output hashes matched across arms, and packet timestamps and
+durations matched the source. Keep normal resource release and process-lifetime
+FPS; no runtime or benchmark change is justified by these timings.
+[Per-process evidence](measurements/2026-12-01-process-exit.json).
+
+## 2026-12-01 - One final stream probe for HDR outputs
+
+On the RTX 4060 Ti setup below, HDR preserve and tonemap read the same staged
+file twice: once to verify track preservation after remux and once to check
+color. Both checks now use the same stream metadata. Preserve still inspects
+the HEVC bitstream for static HDR metadata before publishing the file.
+
+| Output from PQ input | Remux through final verification, before | After |
+|---|---:|---:|
+| Preserve, HEVC Main10 | 193.0 ms | 156.6 ms |
+| Tonemap, H.264 SDR | 105.2 ms | 73.0 ms |
+
+Medians of six alternating pairs after a warmup pair per mode, against
+`07ab7cf`. Each fresh process encoded nine VFR frames with audio using the
+same identity engine. All paired outputs were byte-identical; video PTS and
+AAC were preserved. This saves one probe **per HDR file**, not per frame.
+Ordinary SDR processing already used one final probe.
+
+To separate the other costs, we replayed the production remux command on
+actual Madrid SPAN 720p-to-1440p NVENC tracks, on a warm filesystem. Eight
+alternating pairs per length differed only in `+faststart`. The table shows
+median subprocess times; the paired difference is already included in FFmpeg.
+
+| Frames | FFmpeg with faststart | FFmpeg without | Paired faststart cost | Final ffprobe with faststart |
+|---:|---:|---:|---:|---:|
+| 17 | 61.5 ms | 59.7 ms | 1.3 ms | 46.8 ms |
+| 1000 | 145.5 ms | 129.0 ms | 15.7 ms | 48.8 ms |
+
+Keep the remux and `faststart`: the raw NVENC tracks lacked the required
+color tags. Removing only `faststart` preserved packet hashes and timestamps
+but moved the MP4 index behind the media. [Paired timings and output hashes](measurements/2026-12-01-final-remux.json).
+
+## 2026-12-01 - Shorter preflight for plain H.264 MP4
+
+On the RTX 4060 Ti setup and Madrid SPAN 720p input described below, replacing
+the synthetic encode and scratch-track probe with a one-packet MP4 stream
+copy cut median preflight time from **73.7 to 41.7 ms**. The baseline was
+`88ecfef`; both arms used the same runtime image and engine. Each fresh
+process encoded the first 17 frames to H.264 at a 12 Mbps target. After one
+smoke run per arm, six pairs alternated order; elapsed times are milliseconds.
+
+| Pair (first arm) | Full preflight | Packet preflight | Full process (before / after) |
+|---|---:|---:|---:|
+| 1 (before) | 77.2 | 44.8 | 1627 / 1579 |
+| 2 (after) | 70.6 | 39.6 | 1602 / 1566 |
+| 3 (before) | 72.5 | 41.2 | 1608 / 1546 |
+| 4 (after) | 81.6 | 41.9 | 1621 / 1562 |
+| 5 (before) | 72.9 | 41.5 | 1615 / 1571 |
+| 6 (after) | 74.6 | 44.9 | 1618 / 1587 |
+
+All 14 outputs were byte-identical (SHA-256 `247df3c2ee274b2d123529a36ed8de105231c7bb4e48f8d6e683c627ca981df5`).
+All 17 packet timestamps and durations matched the source. This saves work
+once per eligible process; it is not a frame-loop or comparative FPS result.
+
+## 2026-12-01 - Earlier decoder batch release did not consistently improve SDR throughput
+
+Local desktop experiment, not a comparative campaign. At `0e95e91`, the SDR
+pipeline keeps each batch of eight NVDEC surfaces until the processing stream
+finishes. A prototype recorded one reusable, timing-disabled CUDA event after
+the last frame's preprocessing, before TensorRT enqueue. It waited for that
+event before fetching the next batch; early exit and teardown still waited
+for the stream. CUDA wait policy was unchanged.
+
+RTX 4060 Ti at 165 W, driver 620.73.04, TensorRT 11.5.0.61, CV-CUDA 0.19.0,
+PyNvVideoCodec 2.2.4. Each run processed all 1000 Madrid SPAN 720p frames to
+1440p H.264 at a 12 Mbps target. Four adjacent pairs alternated order. FPS is
+frames divided by fresh process lifetime, without a profiler; CPU cores are
+process-tree CPU time divided by the same lifetime. The [per-process timings
+and artifact hashes](measurements/2026-12-01-decoder-batch-fence.json) also
+include the short-clip measurements below.
+
+| Pair (first run) | Stream wait FPS | Event wait FPS | Paired change |
+|---|---:|---:|---:|
+| 1 (stream) | 29.473 | 29.539 | +0.22% |
+| 2 (event) | 29.613 | 29.767 | +0.52% |
+| 3 (stream) | 29.478 | 29.112 | -1.24% |
+| 4 (event) | 29.535 | 29.535 | <0.01% |
+
+Median CPU use was 1.082 cores with the stream and 1.099 with the event.
+All eight MP4s were byte-identical (SHA-256 `21a55f4d7d1141d66edf8a2ba670be0c1e18d886aef7377e63e11011d8503c46`);
+all 1000 packet timestamps and durations matched the source.
+
+Separate 65-frame Nsight traces explain why host wait time is misleading.
+At the eight full batch boundaries, the host spent about 32 ms per stream
+wait, but the mean gap between the last encoder conversion kernel and the
+next frame's first preprocessing kernel **on the processing stream** was
+only 0.28 ms (0.13 ms with the event). Across the traced process, time inside
+`cudaDeviceSynchronize` grew from 1.77 s to 1.99 s. The event shortened one
+wait, not the underlying GPU work. **Keep the stream fence** on this evidence;
+neither HDR nor faster GPUs were measured.
+
+**Short-clip costs.** A separate diagnostic used three fresh 17-frame runs
+per model on the same host, with an explicit SDR engine declaration, warm
+filesystem cache and video-only MP4. Median elapsed milliseconds:
+
+| Operation | SPAN (1.6 MiB engine) | RealESRGAN (36.5 MiB engine) |
+|---|---:|---:|
+| Read engine and compute required SHA-256 | 1.17 | 22.78 |
+| Read engine again, excluding deserialization | 0.53 | 6.01 |
+| Preflight output container | 75.30 | 72.58 |
+| Remux and verify video track | 109.16 | 108.39 |
+
+Avoiding a second read would not eliminate the required hash. On these short
+clips, investigating a safe fast path for video-only MP4 has more potential;
+the figures do not justify skipping stream-preservation checks in general.
+
 ## 2026-09-08 - TAS comparison on TensorRT 11.2.1.2
 
 Fresh Madrid sessions on RTX 3090 / Ryzen 5 5600 at 350 W and RTX 4090 /

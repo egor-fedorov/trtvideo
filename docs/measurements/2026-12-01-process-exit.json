@@ -1,0 +1,63 @@
+{
+  "kind": "local_cli_exit_diagnostic",
+  "revision": "140278c94981949e2ec051a97648abb180e3a5ce",
+  "runtime_image_id": "sha256:77aed5b1f0f38d2ecdc50d994aa274a5ef92e4ef70eef289edcdc1d46ee689b3",
+  "gpu": "RTX 4060 Ti",
+  "driver": "620.73.04",
+  "power_limit_w": 165,
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "engine_sha256": {"span": "4dbf346edfa58ba9c5244f753a005bdcae93deb5b0b16f0c639a489185321957", "realesrgan": "57233515a3af1def28da0e491abc7eb61733aa68198e856422999032cb73bdf2"},
+  "workload": "Madrid 720p24 to 1440p H.264, 12 Mbps; fresh CLI process, explicit SDR engine manifest, lifecycle JSON, no profiling",
+  "sampling": "17-frame quiet trials alternate arm order after one discarded pair per model. The 1000-frame SPAN check is one pair. Text and result JSON trials are separate.",
+  "clock": "Times after wall_ms are cumulative milliseconds from the child reporting_started event on time.perf_counter_ns. wait is sampled by run_logged immediately after process.wait().",
+  "markers": "reports_done: _run() returned; pipeline_returned: run() returned after cleanup; cli_returned: dispatcher returned. The Python atexit markers were registered just after the dispatcher returned and before trtvideo imports, respectively. Neither measures interpreter shutdown completion.",
+  "release_markers": "In the text/JSON trials, stamp just after assigning None to each named pipeline field in run() finally. These markers do not identify individual native destructors.",
+  "output_sha256": {
+    "span_17": "247df3c2ee274b2d123529a36ed8de105231c7bb4e48f8d6e683c627ca981df5",
+    "realesrgan_17": "f76a872f98cf549382d3b5ebd0cc33494850a7fe29a2f81b23c2d2c4fa4b662f",
+    "span_1000": "21a55f4d7d1141d66edf8a2ba670be0c1e18d886aef7377e63e11011d8503c46"
+  },
+  "quiet_unmodified": {
+    "columns": ["model", "frames", "round", "wall_ms", "wait"],
+    "rows": [
+      ["span", 17, 1, 1603.407, 142.682],
+      ["realesrgan", 17, 1, 7593.114, 227.833],
+      ["realesrgan", 17, 2, 7529.869, 206.113],
+      ["span", 17, 2, 1702.353, 220.77],
+      ["span", 17, 3, 1658.371, 147.28],
+      ["realesrgan", 17, 3, 7513.956, 208.936],
+      ["realesrgan", 17, 4, 7817.078, 223.695],
+      ["span", 17, 4, 1631.307, 154.369],
+      ["span", 17, 5, 1561.329, 154.934],
+      ["realesrgan", 17, 5, 7343.889, 204.039],
+      ["span", 1000, 1, 36232.568, 149.522]
+    ]
+  },
+  "quiet_instrumented": {
+    "columns": ["model", "frames", "round", "wall_ms", "reports_done", "pipeline_returned", "cli_returned", "late_registered_hook", "early_registered_hook", "wait"],
+    "rows": [
+      ["span", 17, 1, 1582.691, 0.144, 21.062, 21.092, 21.133, 31.904, 147.242],
+      ["realesrgan", 17, 1, 7522.834, 0.159, 93.243, 93.28, 93.331, 95.575, 224.576],
+      ["realesrgan", 17, 2, 7699.918, 0.135, 86.95, 86.983, 87.024, 89.098, 236.078],
+      ["span", 17, 2, 1566.223, 0.138, 21.867, 21.899, 21.941, 32.759, 144.917],
+      ["span", 17, 3, 1628.02, 0.141, 20.311, 20.348, 20.39, 31.187, 199.732],
+      ["realesrgan", 17, 3, 7715.422, 0.141, 91.554, 91.587, 91.635, 93.745, 211.974],
+      ["realesrgan", 17, 4, 7197.671, 0.191, 92.043, 92.075, 92.12, 94.209, 227.455],
+      ["span", 17, 4, 1645.538, 0.142, 23.632, 23.663, 23.708, 34.156, 171.746],
+      ["span", 17, 5, 1534.662, 0.141, 19.003, 19.032, 19.075, 29.538, 181.294],
+      ["realesrgan", 17, 5, 7354.435, 0.19, 87.054, 87.085, 87.134, 89.203, 221.149],
+      ["span", 1000, 1, 35107.38, 0.17, 19.845, 19.881, 19.929, 30.399, 161.486]
+    ]
+  },
+  "text_plus_result_json_instrumented": {
+    "columns": ["model", "frames", "round", "wall_ms", "reports_done", "released_decoder", "released_encoder", "released_profiler", "released_runtime_engine", "pipeline_returned", "cli_returned", "late_registered_hook", "early_registered_hook", "wait"],
+    "rows": [
+      ["span", 17, 1, 1652.246, 0.282, 7.056, 18.139, 18.157, 22.981, 22.997, 23.011, 23.056, 33.533, 167.848],
+      ["realesrgan", 17, 1, 7508.01, 0.295, 6.422, 17.123, 17.142, 97.687, 97.704, 97.719, 97.769, 99.905, 243.632],
+      ["realesrgan", 17, 2, 7730.314, 0.276, 6.392, 15.803, 15.819, 88.942, 88.959, 88.973, 89.022, 91.11, 203.494],
+      ["span", 17, 2, 1564.136, 0.271, 5.991, 15.822, 15.836, 20.467, 20.476, 20.491, 20.547, 31.002, 143.344],
+      ["span", 17, 3, 1590.457, 0.283, 5.871, 15.553, 15.566, 20.256, 20.266, 20.279, 20.326, 30.802, 196.217],
+      ["realesrgan", 17, 3, 7549.386, 0.301, 6.464, 16.983, 17.007, 97.796, 97.813, 97.83, 97.885, 100.003, 241.845]
+    ]
+  }
+}

@@ -7,6 +7,7 @@ import time
 from collections.abc import Iterator
 from contextlib import nullcontext
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -43,7 +44,7 @@ from trtvideo.video.output import (
     AtomicOutputTransaction,
     MediaPreservationError,
 )
-from trtvideo.video.output.hdr_track import signal_static_hdr
+from trtvideo.video.output.hdr_track import signal_static_hdr, write_hdr_packet
 from trtvideo.video.output.preservation import rotation_args
 from trtvideo.video.output.timed_track import TimedVideoTrack, remux_track
 from trtvideo.video.output.timeline import PacketTimeline
@@ -159,6 +160,7 @@ class NvcodecPipeline:
             str(self.config.output_path),
             preserve_chapters=self.config.max_frames <= 0,
             track_properties=info.track_properties,
+            mp4_copy_candidate=info.mp4_copy_candidate,
             codec=self.config.codec,
             main10=self._hdr is not None and self._hdr.mode == "preserve",
         )
@@ -367,7 +369,16 @@ class NvcodecPipeline:
             Fraction(info.fps_str),
             info.time_base,
         )
-        self._timeline = PacketTimeline(self._track.write)
+        write = self._track.write
+        if (
+            self._hdr
+            and self._hdr.mode == "preserve"
+            and self._static_hdr.mastering is not None
+            and self._static_hdr.light is None
+        ):
+            # Mastering is already known; only content light needs the finished encoded track.
+            write = partial(write_hdr_packet, self._track, self._static_hdr)
+        self._timeline = PacketTimeline(write)
 
     def _resolve_bitrate(self, runtime: CvcudaTensorRTRuntime) -> int:
         info = self._video_info()
@@ -569,29 +580,27 @@ class NvcodecPipeline:
             )
             expected: StaticHdr | None = None
             if self._hdr and self._hdr.mode == "preserve":
-                processor = self._processor()
-                assert isinstance(processor, HdrFrameProcessor)
-                light = (
-                    processor.measure_light(track, timeline.written)
-                    if self._static_hdr.light is not None
-                    else None
-                )
-                expected = StaticHdr(self._static_hdr.mastering, light)
-                track = signal_static_hdr(
-                    track,
-                    track.with_name("signalled.mp4"),
-                    expected,
-                    self._runtime().output_w,
-                    self._runtime().output_h,
-                    Fraction(self._video_info().fps_str),
-                    timeline.written,
-                )
+                expected = self._static_hdr
+                if expected.light is not None:
+                    processor = self._processor()
+                    assert isinstance(processor, HdrFrameProcessor)
+                    light = processor.measure_light(track, timeline.written)
+                    expected = StaticHdr(expected.mastering, light)
+                    track = signal_static_hdr(
+                        track,
+                        track.with_name("signalled.mp4"),
+                        expected,
+                        self._runtime().output_w,
+                        self._runtime().output_h,
+                        Fraction(self._video_info().fps_str),
+                        timeline.written,
+                    )
                 color_args[-1] += (
                     f":chroma_sample_loc_type={2 if self._hdr.chroma == 'topleft' else 0}"
                 )
             elif self._hdr:
                 color_args[-1] += ":chroma_sample_loc_type=0"
-            remux_track(
+            observed = remux_track(
                 track,
                 self.config.input_path,
                 self._working_output(),
@@ -603,7 +612,6 @@ class NvcodecPipeline:
                 output_size=(self._runtime().output_w, self._runtime().output_h),
             )
             if expected is not None:
-                observed = probe_video(self._working_output())
                 contract = hdr_contract(
                     observed, "preserve", self.config.codec, self._working_output()
                 )
@@ -614,25 +622,23 @@ class NvcodecPipeline:
                     raise PipelineError(
                         "Final mux did not preserve Main10 color or static HDR metadata"
                     )
-            elif self._hdr:
-                observed = probe_video(self._working_output())
-                if (
-                    observed.codec_name != self.config.codec
-                    or observed.pix_fmt != "yuv420p"
-                    or (
-                        observed.color_range,
-                        observed.color_space,
-                        observed.color_transfer,
-                        observed.color_primaries,
-                    )
-                    != ("tv", "bt709", "bt709", "bt709")
-                    or any(
-                        item.get("side_data_type")
-                        in {"Content light level metadata", "Mastering display metadata"}
-                        for item in observed.stream_side_data
-                    )
-                ):
-                    raise PipelineError("Final mux did not produce limited-range 8-bit SDR BT.709")
+            elif self._hdr and (
+                observed.codec_name != self.config.codec
+                or observed.pix_fmt != "yuv420p"
+                or (
+                    observed.color_range,
+                    observed.color_space,
+                    observed.color_transfer,
+                    observed.color_primaries,
+                )
+                != ("tv", "bt709", "bt709", "bt709")
+                or any(
+                    item.get("side_data_type")
+                    in {"Content light level metadata", "Mastering display metadata"}
+                    for item in observed.stream_side_data
+                )
+            ):
+                raise PipelineError("Final mux did not produce limited-range 8-bit SDR BT.709")
         self._lifecycle.mark_phase("mux_completed")
 
     def _close_track(self) -> None:

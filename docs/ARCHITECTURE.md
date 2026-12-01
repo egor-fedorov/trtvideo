@@ -182,7 +182,10 @@ Per-frame processing order:
 2. CV-CUDA wraps the decoded surface through its CUDA buffer interface. A
    zero-copy NHWC view crops any pitch padding without copying the frame.
 3. `CvcudaFrameBuffers` and `CvcudaTensorRTRuntime` reuse preallocated RGB,
-   NV12, and NCHW CV-CUDA tensors.
+   NV12, and NCHW CV-CUDA tensors. Only limited-range jobs allocate the two
+   scratch NV12 surfaces for range expansion and compression. Full-range jobs
+   read the wrapped decoder surface and encode directly from the full-range
+   NV12 output.
 4. For limited-range input, CV-CUDA expands the Y and UV code ranges to full
    range on the GPU before converting NV12 to RGB with an explicit SDR color
    specification.
@@ -258,11 +261,16 @@ They resample chroma at its declared position and expose nonlinear BT.2020
 RGB to a matching model, without an 8-bit intermediate. The NVDEC producer
 event orders the read; NVENC consumes the output on the same stream.
 
-Compressed HEVC headers are checked before processing. If the source carries
-content-light metadata, a separate pass decodes the staged NVENC output,
-calculates MaxCLL and MaxFALL on the GPU and reads back two scalars. A bitstream
-remux inserts static mastering and regenerated light metadata at random-access
-points. The staged output's signalling is verified before atomic publication.
+Compressed HEVC headers are checked across the entire source before processing,
+even for a frame-limited run. Static metadata may first appear later, and a
+later conflicting message must reject the source before publication.
+In preserve mode, mastering-display metadata alone can be inserted into each
+random-access packet as the timed track is written. If the source also has
+content-light metadata (or only content light), its replacement values are not
+known yet: a separate pass decodes the staged NVENC output, calculates MaxCLL
+and MaxFALL on the GPU and reads back two scalars. A bitstream remux then
+inserts the regenerated light levels and any mastering metadata together.
+All preserve paths verify the finished file's signalling before publication.
 
 The explicit `tonemap` policy exposes SDR RGB to the model, never HDR pixels
 with SDR labels. Its fixed profile converts ST 2084 to absolute display light,
@@ -302,8 +310,13 @@ The pipeline uses one media-preservation contract:
 A short FFmpeg preflight runs before TensorRT initialization. If the selected
 container cannot represent one of the copied codecs, the command fails and
 recommends MKV rather than processing the video and failing during final mux.
-Both the preflight and final remux probe the written video track: FFmpeg may
-exit successfully even if a muxer discards a property. MKV keeps distinct title
+For a plain 8-bit H.264 MP4 going to H.264 MP4, preflight stream-copies one
+source packet into a scratch MP4 instead of encoding a synthetic frame.
+This requires a single video stream, no chapters, default display geometry,
+and no special metadata or track properties. Other inputs, and any failed
+packet-copy attempt, take the full encode-and-probe path: FFmpeg may exit
+successfully even if a muxer discards a property. The final remux probes and
+verifies the staged video track on both paths. MKV keeps distinct title
 and handler names. MP4/MOV use one handler name and may mark the single video
 track as default. An absent language and `und` are equivalent, as are an
 absent handler name and the muxer's generic `VideoHandler`.

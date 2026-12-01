@@ -1,0 +1,54 @@
+{
+  "kind": "local_sdr_fusion_diagnostic",
+  "baseline_revision": "7f46714ac324130c9bcafa0c18fbe31b85e6f6da",
+  "runtime_image_id": "sha256:77aed5b1f0f38d2ecdc50d994aa274a5ef92e4ef70eef289edcdc1d46ee689b3",
+  "gpu": "RTX 4060 Ti, 165 W",
+  "driver": "620.73.04",
+  "workload": "Madrid SPAN 720p24 to 1440p H.264 at 12 Mbps; limited-range BT.709, FP32 I/O; no delta to color policy",
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "engine_sha256": "4dbf346edfa58ba9c5244f753a005bdcae93deb5b0b16f0c639a489185321957",
+  "sm89_ptx_sha256": "67a3c37301991898ed2e15638d664fafb057d48b642479dc46ad0603ad2bc965",
+  "local_replay_kit_sha256": "fdba31168e68de41da58336475c0309e5dfeec3711cd14185f0f9d473a05bdc0",
+  "trial_contract": "Four adjacent pairs of fresh processes, alternating order. Time from before spawn to wait return. PTX compiled ahead; module load included. No profiler in FPS runs. Peak NVML memory for child PID sampled at nominal 20 ms.",
+  "paired_1000_frame_trials": {
+    "columns": ["pair", "arm", "process_s", "frame_loop_s", "fps", "peak_mib", "samples"],
+    "rows": [
+      [1, "base", 33.07302, 31.93869, 30.23612, 1238.12891, 1561],
+      [1, "fused", 32.59803, 31.53859, 30.6767, 1158.12891, 1481],
+      [2, "fused", 32.55136, 31.49674, 30.72068, 1158.12891, 1479],
+      [2, "base", 33.31415, 32.29683, 30.01727, 1238.12891, 1573],
+      [3, "base", 35.68734, 34.61594, 28.02114, 1238.12891, 1678],
+      [3, "fused", 34.90359, 33.79402, 28.65035, 1158.12891, 1588],
+      [4, "fused", 32.82313, 31.76552, 30.46632, 1160.12891, 1499],
+      [4, "base", 33.2091, 32.19349, 30.11223, 1238.12891, 1576]
+    ],
+    "all_mp4_sha256": "21a55f4d7d1141d66edf8a2ba670be0c1e18d886aef7377e63e11011d8503c46"
+  },
+  "trace": {
+    "method": "65 frames per arm; correlate same-thread NVTX stage ranges with CUPTI API and GPU kernel correlation IDs. Times sum kernel execution, not CPU elapsed or GPU idle time.",
+    "columns": ["arm", "stage", "launches_per_frame", "mean_sum_kernel_ms_per_frame", "median_sum_kernel_ms_per_frame"],
+    "rows": [
+      ["base", "nv12_to_rgb", 5, 0.09058, 0.08848],
+      ["base", "rgb_to_nv12", 5, 0.71655, 0.6328],
+      ["base", "tensorrt", 27, 31.09433, 30.37304],
+      ["fused", "nv12_to_rgb", 1, 0.03129, 0.0303],
+      ["fused", "rgb_to_nv12", 1, 0.26106, 0.21802],
+      ["fused", "tensorrt", 27, 30.82112, 29.94337]
+    ]
+  },
+  "logical_tensor_io": {
+    "model": "Per pixel, baseline limited-range plane conversion reads+writes 3 bytes, color conversion 4.5, dtype conversion 15, FP32 reformat 24. Prototype touches just NV12 plus 3 FP32 planes (13.5 bytes). Count once at input and once at output resolution; excludes inference, caches, pitch padding, and physical DRAM transactions.",
+    "baseline_bytes_per_frame": 214272000,
+    "prototype_bytes_per_frame": 62208000
+  },
+  "median_us_for_two_as_tensor_plus_plane_views_65_unprofiled_frames": 12.773,
+  "synthetic_boundary_comparison": {
+    "scope": "limited-range BT.709 only. Compare before inference and before encoding on identical seeded random inputs, including halfway RGB code values, saturation and a padded NV12 source.",
+    "input_size": [130, 94],
+    "output_size": [260, 188],
+    "pitch_bytes": 256,
+    "seed": 312,
+    "fp32_input": {"elements": 36660, "different": 0, "max_abs": 0},
+    "nv12_output": {"elements": 73320, "different": 0, "max_abs": 0}
+  }
+}

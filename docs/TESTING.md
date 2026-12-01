@@ -142,8 +142,15 @@ the production image; a non-linear HWC output must be rejected. This test is
 separate from the GPU-free `make check` gate.
 
 `tests/gpu/check_sdr_color.py` uses the same production-image command as
-`check_binding_strides.py`. It checks the actual RGB model input against
-independent color patches and probes H.264/HEVC container and bitstream tags.
+`check_binding_strides.py`. In addition to color patches and H.264/HEVC
+container and bitstream tags, it checks both SDR conversion boundaries. The
+test feeds nominal-range NV12 samples to preprocessing and an unrelated RGB
+pattern to postprocessing, so inverse mistakes cannot cancel. The CPU reference
+uses FP64 [H.273 matrix coefficients](https://www.itu.int/rec/T-REC-H.273-202407-I/en)
+and averages output chroma over each 2×2 block before quantization. It checks
+rounded 8-bit codes within two levels for BT.601, BT.709 and BT.2020 NCL, full
+and limited range, with both FP16 and FP32 bindings. It does not measure codec
+loss or claim a bound for values outside the tested input range.
 
 The self-contained manual GPU smoke test is:
 
@@ -246,7 +253,11 @@ docker run --rm --gpus all --network none -v "$PWD/tests/gpu:/checks:ro" -w /che
 The release GPU smoke test generates tiny PQ/HLG Main10 clips rather than
 downloading HDR media. Identity FP32 and nearest-neighbour x2 FP16 engines
 check native P010 against a CPU RGB reference before encoding, including
-adjacent 10-bit values. End-to-end assertions cover Main10 signalling, static
+adjacent 10-bit values. A separate test injects nonuniform RGB directly into the
+model output and compares every encoder sample against an FP64 reference (within
+one code value). It checks that preserve keeps the source's full/limited range
+and left/top-left chroma position, while tonemap always writes limited-range
+left-sited BT.709. End-to-end assertions cover Main10 signalling, static
 SEI, content-light levels from the decoded output, audio and VFR truncation.
 For both transfers the suite also compares the pre-model SDR tensor against
 an independent double-precision reference and checks that H.264 and 8-bit HEVC

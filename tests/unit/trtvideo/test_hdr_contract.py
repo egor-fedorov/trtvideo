@@ -4,6 +4,7 @@ import json
 import struct
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -11,6 +12,7 @@ from trtvideo.models.color_domain import require_model_domain
 from trtvideo.video.hdr import HLG, PQ, hdr_contract
 from trtvideo.video.hevc_hdr import StaticHdr, _headers, _record, _sei, with_static_sei
 from trtvideo.video.metadata import VideoMetadata
+from trtvideo.video.output.hdr_track import write_hdr_packet
 
 INFO = VideoMetadata(
     320,
@@ -124,3 +126,21 @@ def test_source_peak_precedence():
     assert StaticHdr(mastering, (0, 0)).source_peak(hlg=False) == 4000
     assert StaticHdr().source_peak(hlg=False) == 1000
     assert StaticHdr(mastering, (650, 20)).source_peak(hlg=True) == 1000
+
+
+def test_static_hdr_packet_writer_preserves_clock_and_requires_key_start():
+    track = Mock()
+    metadata = StaticHdr(light=(1000, 300))
+    data = b"\x00\x00\x01\x26\x01\x80"
+    packet = {"data": data, "timestamp": 0, "picture_type": 0}
+    with pytest.raises(ValueError, match="random-access"):
+        write_hdr_packet(track, metadata, packet, 12, 3)
+    track.write.assert_not_called()
+    for kind in (2, 3):
+        key = {**packet, "picture_type": kind}
+        write_hdr_packet(track, metadata, key, 12, 3)
+        track.write.assert_called_with({**key, "data": with_static_sei(data, metadata)}, 12, 3)
+        assert key["data"] == data
+    other = {**packet, "timestamp": 1}
+    write_hdr_packet(track, metadata, other, 15, 2)
+    track.write.assert_called_with(other, 15, 2)

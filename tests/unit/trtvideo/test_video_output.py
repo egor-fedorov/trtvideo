@@ -138,7 +138,54 @@ def test_preflight_rejects_overwriting_input() -> None:
             "input.mkv",
             "./input.mkv",
             preserve_chapters=True,
+            mp4_copy_candidate=True,
         )
+
+
+@pytest.mark.parametrize(
+    "suffix,codec,main10,props",
+    [
+        (".mov", "h264", False, VideoTrackProperties()),
+        (".mp4", "hevc", False, VideoTrackProperties()),
+        (".mp4", "h264", True, VideoTrackProperties()),
+        (".mp4", "h264", False, VideoTrackProperties(language="eng")),
+        (".mp4", "h264", False, VideoTrackProperties(handler_name="Camera")),
+        (".mp4", "h264", False, VideoTrackProperties(title="Camera")),
+        (".mp4", "h264", False, VideoTrackProperties(dispositions=frozenset({"forced"}))),
+    ],
+)
+def test_nontrivial_output_still_uses_full_preflight(monkeypatch, suffix, codec, main10, props):
+    run = Mock(return_value=SimpleNamespace(returncode=1, stderr="unsupported"))
+    monkeypatch.setattr(output_preservation.subprocess, "run", run)
+    with pytest.raises(MediaPreservationError, match="unsupported"):
+        preflight_output_container(
+            "in.mp4",
+            "out" + suffix,
+            preserve_chapters=True,
+            mp4_copy_candidate=True,
+            track_properties=props,
+            codec=codec,
+            main10=main10,
+        )
+    run.assert_called_once()
+    assert "lavfi" in run.call_args.args[0]
+
+
+def test_packet_copy_failure_defers_to_the_full_preflight(monkeypatch):
+    run = Mock(
+        side_effect=[
+            SimpleNamespace(returncode=1, stderr="bad source packet"),
+            SimpleNamespace(returncode=0),
+        ]
+    )
+    monkeypatch.setattr(output_preservation.subprocess, "run", run)
+    probe = Mock(return_value=SimpleNamespace(track_properties=VideoTrackProperties()))
+    monkeypatch.setattr(output_preservation, "probe_video", probe)
+    preflight_output_container("in.mp4", "out.mp4", preserve_chapters=True, mp4_copy_candidate=True)
+    first, second = [call.args[0] for call in run.call_args_list]
+    assert "lavfi" not in first and "copy" in first
+    assert "lavfi" in second
+    probe.assert_called_once()
 
 
 def test_atomic_output_replaces_target_only_after_commit(tmp_path: Path) -> None:

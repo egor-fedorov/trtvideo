@@ -50,8 +50,10 @@ class FakeCvcuda:
 
     def __init__(self):
         self.calls: list[tuple] = []
+        self.allocated_shapes: list[tuple] = []
 
     def Tensor(self, shape, dtype, layout):
+        self.allocated_shapes.append(shape)
         return FakeTensor(shape, dtype, layout)
 
     def as_tensor(self, value, layout=None):
@@ -142,6 +144,11 @@ def test_frame_processor_shares_production_preprocess_and_inference(runtime) -> 
     assert model_output is runtime.gpu_output
     assert runtime.executions == 1
     assert encoder_input.shape == (6, 8, 1)
+    assert sorted(shape for shape in runtime.cvcuda.allocated_shapes if shape[-1] == 1) == [
+        (1, 3, 4, 1),
+        (1, 6, 8, 1),
+        (1, 6, 8, 1),
+    ]
     assert [call[0] for call in runtime.cvcuda.calls] == [
         "convertto",
         "convertto",
@@ -173,8 +180,11 @@ def test_frame_processor_keeps_full_range_nv12_without_range_conversion(runtime)
     nv12_input = FakeTensor((1, 3, 4, 1), "u8", "NHWC")
 
     processor.preprocess(nv12_input)
-    processor.postprocess()
+    encoder_input = processor.postprocess()
 
+    assert [shape for shape in runtime.cvcuda.allocated_shapes if shape[-1] == 1] == [(1, 6, 8, 1)]
+    assert runtime.cvcuda.calls[0][2] is nv12_input
+    assert encoder_input.pointer == runtime.cvcuda.calls[-1][1].pointer
     assert [call[0] for call in runtime.cvcuda.calls] == [
         "advcvtcolor",
         "convertto",

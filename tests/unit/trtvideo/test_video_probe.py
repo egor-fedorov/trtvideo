@@ -102,6 +102,43 @@ def test_probe_video_keeps_container_bitrate_fallback(
     assert info.container_bit_rate == 4_500_000
 
 
+@pytest.mark.parametrize(
+    "extra_stream,chapters,video,fmt,path,expected",
+    [
+        (None, [], {}, {}, "in.MP4", True),
+        ({"codec_type": "audio"}, [], {}, {}, "in.mp4", False),
+        ({"codec_type": "video"}, [], {}, {}, "in.mp4", False),
+        (None, [{"id": 0}], {}, {}, "in.mp4", False),
+        (None, None, {}, {}, "in.mp4", False),
+        (None, [], {"disposition": {"attached_pic": 1}}, {}, "in.mp4", False),
+        (None, [], {"sample_aspect_ratio": "4:3"}, {}, "in.mp4", False),
+        (None, [], {"codec_name": "hevc"}, {}, "in.mp4", False),
+        (None, [], {"tags": {"timecode": "00:00:00:00"}}, {}, "in.mp4", False),
+        (None, [], {}, {"tags": {"title": "Keep me"}}, "in.mp4", False),
+        (None, [], {}, {"format_name": "matroska,webm"}, "in.mp4", False),
+        (None, [], {}, {}, "in.mov", False),
+    ],
+)
+def test_packet_copy_candidate_requires_confirmed_plain_mp4(
+    monkeypatch, extra_stream, chapters, video, fmt, path, expected
+):
+    payload = json.loads(_ffprobe_payload(stream_bit_rate=None, format_bit_rate=None))
+    payload["streams"][0].update(
+        {"codec_name": "h264", "disposition": {"attached_pic": 0}, **video}
+    )
+    payload["format"].update({"format_name": "mov,mp4,m4a,3gp,3g2,mj2", **fmt})
+    if extra_stream is not None:
+        payload["streams"].append(extra_stream)
+    if chapters is not None:
+        payload["chapters"] = chapters
+    monkeypatch.setattr(
+        video_probe.subprocess,
+        "run",
+        lambda *_a, **_kw: FakeCompletedProcess(0, json.dumps(payload)),
+    )
+    assert video_probe.probe_video(path).mp4_copy_candidate is expected
+
+
 def test_probe_video_raises_when_ffprobe_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(*_args: object, **_kwargs: object) -> FakeCompletedProcess:
         return FakeCompletedProcess(returncode=1, stdout="", stderr="bad input")

@@ -1,0 +1,130 @@
+{
+  "kind": "local_sdr_diagnostic",
+  "baseline_revision": "0e95e9145ad7bca2bb6fcd481290590b2020e190",
+  "runtime_image_id": "sha256:77aed5b1f0f38d2ecdc50d994aa274a5ef92e4ef70eef289edcdc1d46ee689b3",
+  "gpu": "RTX 4060 Ti",
+  "driver": "620.73.04",
+  "power_limit_w": 165,
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "engine_sha256": {
+    "span": "4dbf346edfa58ba9c5244f753a005bdcae93deb5b0b16f0c639a489185321957",
+    "realesrgan": "57233515a3af1def28da0e491abc7eb61733aa68198e856422999032cb73bdf2"
+  },
+  "paired_workload": "SPAN Madrid 720p24, 1000 frames per process, SDR x2 H.264 at 12 Mbps",
+  "output_sha256": "21a55f4d7d1141d66edf8a2ba670be0c1e18d886aef7377e63e11011d8503c46",
+  "output_stream": {
+    "codec_name": "h264",
+    "width": 2560,
+    "height": 1440,
+    "pix_fmt": "yuv420p",
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "time_base": "1/24576",
+    "duration": "41.666667",
+    "bit_rate": "11814254",
+    "nb_frames": "1000"
+  },
+  "unprofiled_processes": [
+    {
+      "label": "pair1-plain",
+      "wall_s": 33.92928219500027,
+      "frame_loop_s": 32.73579236799924,
+      "tree_cpu_cores": 1.071051423697816
+    },
+    {
+      "label": "pair1-event",
+      "wall_s": 33.853116582999064,
+      "frame_loop_s": 32.75540835600259,
+      "tree_cpu_cores": 1.0990896187881727
+    },
+    {
+      "label": "pair2-event",
+      "wall_s": 33.593751152999175,
+      "frame_loop_s": 32.52011595899967,
+      "tree_cpu_cores": 1.100466626416012
+    },
+    {
+      "label": "pair2-plain",
+      "wall_s": 33.76857374600149,
+      "frame_loop_s": 32.69873010900119,
+      "tree_cpu_cores": 1.0825400348549965
+    },
+    {
+      "label": "pair3-plain",
+      "wall_s": 33.92349266100064,
+      "frame_loop_s": 32.80763086499792,
+      "tree_cpu_cores": 1.0816059350569747
+    },
+    {
+      "label": "pair3-event",
+      "wall_s": 34.35057629899893,
+      "frame_loop_s": 33.230725609999354,
+      "tree_cpu_cores": 1.0976469702227045
+    },
+    {
+      "label": "pair4-event",
+      "wall_s": 33.858470174000104,
+      "frame_loop_s": 32.767736500001774,
+      "tree_cpu_cores": 1.099754472326794
+    },
+    {
+      "label": "pair4-plain",
+      "wall_s": 33.85796667900286,
+      "frame_loop_s": 32.74643658599962,
+      "tree_cpu_cores": 1.0828654404322826
+    }
+  ],
+  "short_clip_workload": "Madrid 720p24, 17 frames per process, warm filesystem cache, explicit SDR domain declaration",
+  "short_clip_timings": [
+    {
+      "model": "span",
+      "rep": 1,
+      "read_and_hash_ms": 1.169367,
+      "container_preflight_ms": 83.95363,
+      "read_for_deserialization_ms": 0.522348,
+      "remux_track_ms": 105.707062
+    },
+    {
+      "model": "span",
+      "rep": 2,
+      "read_and_hash_ms": 1.166048,
+      "container_preflight_ms": 74.257822,
+      "read_for_deserialization_ms": 0.532906,
+      "remux_track_ms": 113.253948
+    },
+    {
+      "model": "span",
+      "rep": 3,
+      "read_and_hash_ms": 1.204679,
+      "container_preflight_ms": 75.302239,
+      "read_for_deserialization_ms": 0.573998,
+      "remux_track_ms": 109.161288
+    },
+    {
+      "model": "realesrgan",
+      "rep": 1,
+      "read_and_hash_ms": 22.782844,
+      "container_preflight_ms": 71.963769,
+      "read_for_deserialization_ms": 6.01372,
+      "remux_track_ms": 105.56446
+    },
+    {
+      "model": "realesrgan",
+      "rep": 2,
+      "read_and_hash_ms": 22.887776,
+      "container_preflight_ms": 74.226262,
+      "read_for_deserialization_ms": 6.862578,
+      "remux_track_ms": 108.393113
+    },
+    {
+      "model": "realesrgan",
+      "rep": 3,
+      "read_and_hash_ms": 22.551869,
+      "container_preflight_ms": 72.578545,
+      "read_for_deserialization_ms": 5.809297,
+      "remux_track_ms": 111.433639
+    }
+  ]
+}

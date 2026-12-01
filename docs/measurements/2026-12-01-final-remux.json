@@ -1,0 +1,51 @@
+{
+  "kind": "local_finalization_diagnostic",
+  "baseline_revision": "07ab7cf59b9cd5dd022d826c4e3a3dceae0cc689",
+  "runtime_image_id": "sha256:77aed5b1f0f38d2ecdc50d994aa274a5ef92e4ef70eef289edcdc1d46ee689b3",
+  "gpu": "RTX 4060 Ti",
+  "driver": "620.73.04",
+  "sdr_pairs": {
+    "workload": "Madrid SPAN 720p24 to 1440p H.264, 12 Mbps; replay on captured NVENC tracks",
+    "columns": ["frames", "pair", "first_arm", "ffmpeg_on_ms", "ffmpeg_off_ms", "ffprobe_on_ms", "ffprobe_off_ms"],
+    "rows": [
+      [17, 1, "on", 59.94, 59.6, 46.77, 47.79],
+      [17, 2, "off", 61.72, 59.51, 46.11, 47.75],
+      [17, 3, "on", 67.41, 61.82, 50.02, 46.18],
+      [17, 4, "off", 61.21, 61.87, 51.33, 46.96],
+      [17, 5, "on", 68.59, 59.17, 48.52, 47.7],
+      [17, 6, "off", 59.38, 59.54, 46.82, 46.23],
+      [17, 7, "on", 60.87, 60.78, 46.03, 50.58],
+      [17, 8, "off", 67.72, 59.79, 46.55, 50.89],
+      [1000, 1, "on", 140.11, 129.93, 54.88, 49.8],
+      [1000, 2, "off", 138.67, 127.97, 48.95, 47.43],
+      [1000, 3, "on", 144.07, 125.78, 49.43, 51.73],
+      [1000, 4, "off", 146.89, 121.81, 47.15, 47.31],
+      [1000, 5, "on", 142.97, 134.52, 48.73, 47.25],
+      [1000, 6, "off", 149.47, 134.44, 46.97, 47.09],
+      [1000, 7, "on", 148.08, 131.68, 47.08, 47.24],
+      [1000, 8, "off", 148.9, 126.11, 49.58, 49.47]
+    ],
+    "with_faststart_mp4_sha256": {"17": "247df3c2ee274b2d123529a36ed8de105231c7bb4e48f8d6e683c627ca981df5", "1000": "21a55f4d7d1141d66edf8a2ba670be0c1e18d886aef7377e63e11011d8503c46"}
+  },
+  "hdr_pairs": {
+    "workload": "9 VFR frames, PQ with AAC, identity engine; remux entry through final verification",
+    "input_sha256": "b839844aa8b2e810ca2325f832f15d0a336167c3ae0f02a53902f63deb196c02",
+    "engine_sha256": "e046857f24d6ce4f9e27ccaaa59241a74f9096eee68b829bda6e5530e759fb9e",
+    "columns": ["mode", "pair", "first_arm", "before_ms", "after_ms"],
+    "rows": [
+      ["preserve", 1, "before", 206.06, 156.92],
+      ["preserve", 2, "after", 191.29, 142.9],
+      ["preserve", 3, "before", 194.73, 156.25],
+      ["preserve", 4, "after", 195.08, 158.69],
+      ["preserve", 5, "before", 186.51, 163.48],
+      ["preserve", 6, "after", 188.37, 147.41],
+      ["tonemap", 1, "before", 94.93, 67.76],
+      ["tonemap", 2, "after", 105.89, 65.86],
+      ["tonemap", 3, "before", 106.97, 93.59],
+      ["tonemap", 4, "after", 102.06, 78.58],
+      ["tonemap", 5, "before", 120.99, 71.16],
+      ["tonemap", 6, "after", 104.59, 74.87]
+    ],
+    "mp4_sha256": {"preserve": "f7c8f74f1f7f7ecfb35f2df13ceedd604f173df4354f8ff4bfa68eec1a45f277", "tonemap": "5dd7d344e7a4b83e232232db498f56036ab69c647427838fec9088a4917deb3e"}
+  }
+}
