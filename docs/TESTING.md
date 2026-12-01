@@ -142,8 +142,15 @@ the production image; a non-linear HWC output must be rejected. This test is
 separate from the GPU-free `make check` gate.
 
 `tests/gpu/check_sdr_color.py` uses the same production-image command as
-`check_binding_strides.py`. It checks the actual RGB model input against
-independent color patches and probes H.264/HEVC container and bitstream tags.
+`check_binding_strides.py`. In addition to color patches and H.264/HEVC
+container and bitstream tags, it checks both SDR conversion boundaries. The
+test feeds nominal-range NV12 samples to preprocessing and an unrelated RGB
+pattern to postprocessing, so inverse mistakes cannot cancel. The CPU reference
+uses FP64 [H.273 matrix coefficients](https://www.itu.int/rec/T-REC-H.273-202407-I/en)
+and averages output chroma over each 2×2 block before quantization. It checks
+rounded 8-bit codes within two levels for BT.601, BT.709 and BT.2020 NCL, full
+and limited range, with both FP16 and FP32 bindings. It does not measure codec
+loss or claim a bound for values outside the tested input range.
 
 The self-contained manual GPU smoke test is:
 
