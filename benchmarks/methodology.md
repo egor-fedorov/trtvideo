@@ -687,7 +687,13 @@ An individual suite always remains acceptance data, even with canonical
 frames/runs. A comparative result is formed only by the rotated campaign runner.
 The runner stores an append-only event log with actual order, UTC timestamps,
 and observed idle intervals; the aggregator validates this log instead of
-reconstructing order from directory names. Its immutable config records the
+reconstructing order from directory names. Version 2 events record monotonic
+timestamps for the start of the idle wait, step start and step end. A new
+step after a completed one waits the full configured interval, including on
+resume: unobserved downtime is not credited. UTC is descriptive, not a duration
+clock. Do not resume across a reboot: a regressing monotonic clock or
+overlapping steps are rejected. Version 1 events retain their original UTC
+validation. The immutable config records the
 execution profile and runner arguments used by every round. A campaign is
 publishable only after product-output and tensor-space evidence match the same
 profile, measured revision, and asset contracts.

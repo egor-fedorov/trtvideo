@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from benchmarks.scripts.campaign import run as campaign_run
 from benchmarks.scripts.campaign.aggregate import (
     IMPLEMENTATIONS,
     INFERENCE_PARITY_GAP,
@@ -27,6 +28,7 @@ from benchmarks.scripts.campaign.core import (
     campaign_steps,
     load_campaign_config,
     load_events,
+    validate_event_prefix,
     write_campaign_config,
 )
 from benchmarks.scripts.campaign.report import render_markdown
@@ -962,6 +964,84 @@ def test_aggregate_campaign_rejects_unobserved_idle_interval(
 
     with pytest.raises(CampaignError, match="idle interval"):
         aggregate_campaign(campaign_dir, root=tmp_path, idle_seconds=10)
+
+
+@pytest.mark.parametrize("clock_jump_hours", [-2, 2])
+def test_resumed_step_observes_full_monotonic_idle_despite_utc_jump(
+    tmp_path, monkeypatch, clock_jump_hours
+):
+    steps = campaign_steps(3)
+    utc = datetime(2026, 1, 1, tzinfo=UTC)
+    previous = CampaignEvent(
+        schema_version=1,
+        attempt_index=1,
+        sequence_index=1,
+        round_index=1,
+        implementation=steps[0].implementation,
+        status="completed",
+        returncode=0,
+        required_idle_seconds=0,
+        observed_idle_seconds=0,
+        duration_seconds=1,
+        started_at_utc=(utc - timedelta(seconds=1)).isoformat(),
+        finished_at_utc=utc.isoformat(),
+        manifest=steps[0].manifest_path.as_posix(),
+    )
+    ns = 1_000_000_000
+    waits = []
+
+    def sleep(seconds):
+        nonlocal ns
+        waits.append(seconds)
+        ns += int(seconds * 1e9)
+
+    def run(command, *, check):
+        nonlocal ns
+        ns += 5_000_000_000
+        return subprocess.CompletedProcess(command, 0)
+
+    wall = iter([utc + timedelta(hours=clock_jump_hours), utc - timedelta(hours=3)])
+    monkeypatch.setattr(campaign_run, "_utc_now", lambda: next(wall))
+    monkeypatch.setattr(campaign_run.time, "monotonic_ns", lambda: ns)
+    monkeypatch.setattr(campaign_run.time, "sleep", sleep)
+    monkeypatch.setattr(campaign_run.subprocess, "run", run)
+    monkeypatch.setattr(campaign_run, "_manifest_is_valid", lambda path: True)
+    event = campaign_run._run_step(
+        steps[1],
+        attempt_index=2,
+        previous=previous,
+        campaign_dir=tmp_path,
+        benchmarks_dir=tmp_path,
+        make_command="make",
+        make_campaign_dir="campaign",
+        config=CampaignConfig.create(
+            execution_profile="tuned", implementation_arguments={"vstrt": "", "tas": ""}
+        ),
+        idle_seconds=10,
+        resume=True,
+    )
+    assert waits == [10]
+    assert event.observed_idle_seconds == 10 and event.duration_seconds == 5
+    log = tmp_path / EVENT_LOG_NAME
+    for entry in (previous, event):
+        append_event(log, entry)
+    assert validate_event_prefix(load_events(log), idle_seconds=10) == [previous, event]
+    with pytest.raises(CampaignEventError, match="monotonic"):
+        CampaignEvent.from_dict({**event.as_dict(), "step_started_ns": None})
+    with pytest.raises(CampaignEventError, match="durations disagree"):
+        CampaignEvent.from_dict({**event.as_dict(), "observed_idle_seconds": 100})
+    # A resumed v2 step must not overlap a previous one even when UTC jumps.
+    first = CampaignEvent.from_dict(
+        {
+            **previous.as_dict(),
+            "schema_version": 2,
+            "idle_started_ns": ns,
+            "step_started_ns": ns,
+            "step_finished_ns": ns + 1_000_000_000,
+        }
+    )
+    with pytest.raises(CampaignEventError, match="overlap"):
+        validate_event_prefix([first, event], idle_seconds=10)
 
 
 def test_aggregate_campaign_rejects_declared_order_drift(

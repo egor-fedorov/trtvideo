@@ -23,7 +23,6 @@ from benchmarks.scripts.campaign.core import (
     campaign_steps,
     load_campaign_config,
     load_events,
-    parse_timestamp,
     validate_event_prefix,
     write_campaign_config,
 )
@@ -69,17 +68,6 @@ def _verify_tracked_manifests(
         )
 
 
-def _wait_for_idle(previous: CampaignEvent | None, idle_seconds: float) -> float:
-    if previous is None:
-        return 0.0
-    previous_finished = parse_timestamp(previous.finished_at_utc)
-    elapsed = max(0.0, (_utc_now() - previous_finished).total_seconds())
-    remaining = max(0.0, idle_seconds - elapsed)
-    if remaining > 0:
-        time.sleep(remaining)
-    return max(0.0, (_utc_now() - previous_finished).total_seconds())
-
-
 def _make_profile_arguments(config: CampaignConfig) -> list[str]:
     return [
         f"EXECUTION_PROFILE={config.execution_profile}",
@@ -102,9 +90,6 @@ def _run_step(
     resume: bool,
 ) -> CampaignEvent:
     required_idle = 0.0 if previous is None else idle_seconds
-    observed_idle = _wait_for_idle(previous, required_idle)
-    started = _utc_now()
-    started_clock = time.perf_counter()
     command = [
         make_command,
         "-C",
@@ -115,14 +100,22 @@ def _run_step(
         f"RESUME={int(resume)}",
         *_make_profile_arguments(config),
     ]
+    idle_started = time.monotonic_ns()
+    if previous is not None:
+        previous.check_next_wait(idle_started)
+    if required_idle:
+        time.sleep(required_idle)
+    started_clock = time.monotonic_ns()
+    started = _utc_now()
     process = subprocess.run(command, check=False)
+    finished_clock = time.monotonic_ns()
     finished = _utc_now()
     manifest_path = campaign_dir / step.manifest_path
     valid_manifest = _manifest_is_valid(manifest_path)
     completed = process.returncode == 0 and valid_manifest
     returncode = process.returncode if process.returncode != 0 else (0 if valid_manifest else 2)
     return CampaignEvent(
-        schema_version=1,
+        schema_version=2,
         attempt_index=attempt_index,
         sequence_index=step.sequence_index,
         round_index=step.round_index,
@@ -130,11 +123,14 @@ def _run_step(
         status="completed" if completed else "failed",
         returncode=returncode,
         required_idle_seconds=required_idle,
-        observed_idle_seconds=observed_idle,
+        observed_idle_seconds=(started_clock - idle_started) / 1e9,
         started_at_utc=started.isoformat(),
         finished_at_utc=finished.isoformat(),
-        duration_seconds=time.perf_counter() - started_clock,
+        duration_seconds=(finished_clock - started_clock) / 1e9,
         manifest=step.manifest_path.as_posix(),
+        idle_started_ns=idle_started,
+        step_started_ns=started_clock,
+        step_finished_ns=finished_clock,
     )
 
 
