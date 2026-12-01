@@ -95,6 +95,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   updates the image metadata without reinstalling the project.
 - Docker development checks run as the invoking user rather than leaving
   root-owned caches and bytecode in the checkout.
+- `make check-dockerfiles` runs the same static checks as CI for the
+  production, development and benchmark Dockerfiles without building GPU images.
 - Engine builds stop with an explicit error if TensorRT cannot create required
   objects or rejects the requested timing cache or optimization profile, rather
   than continuing with incomplete build settings.

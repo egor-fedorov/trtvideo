@@ -386,9 +386,11 @@ The `python-package` job installs the wheel and the source tarball separately
 in fresh Python 3.12 environments outside the checkout. Both base installs
 must expose the CLIs, report the missing demo extra, and include the license
 and the CUDA kernel source. Only the sdist needs a build backend.
-A separate workflow
-runs BuildKit static validation for the production Dockerfile without
-downloading the 26 GB runtime image. PR checks do not require a GPU.
+A separate workflow runs `make check-dockerfiles`: BuildKit checks the root,
+development, TAS and vs-mlrt Dockerfiles using image metadata, without
+building GPU images. For vs-mlrt, the static check substitutes the pinned
+benchmark TensorRT base for the locally built benchmark image. It does not
+test the plugin ABI or run the pipeline. PR checks do not require a GPU.
 
 ### Full-Dependency Type Audit
 

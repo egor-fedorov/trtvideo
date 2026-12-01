@@ -121,6 +121,13 @@ build:
 		--target benchmark \
 		-t $(BENCHMARK_IMAGE) "$(ROOT)"
 
+.PHONY: check-dockerfiles
+check-dockerfiles:
+	docker buildx build --check -f "$(ROOT)/benchmarks/docker/tas.Dockerfile" "$(ROOT)"
+	# Check against the same TensorRT base without building the local benchmark image.
+	docker buildx build --check -f "$(ROOT)/benchmarks/docker/vstrt.Dockerfile" \
+		--build-arg BASE_IMAGE="$(BENCHMARK_BASE_IMAGE)" "$(ROOT)"
+
 build-vstrt: build
 	DOCKER_BUILDKIT=1 docker build \
 		--build-arg BASE_IMAGE="$(BENCHMARK_IMAGE)" \
