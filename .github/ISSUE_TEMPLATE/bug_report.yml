@@ -60,15 +60,16 @@ body:
     id: revision
     attributes:
       label: trtvideo release or commit
-      placeholder: v0.x.y or git rev-parse HEAD
+      description: Use the release tag or checkout commit. For an installed wheel, include the package version.
     validations:
       required: true
 
   - type: input
-    id: image
+    id: installation
     attributes:
-      label: Docker image reference or digest
-      placeholder: trtvideo:latest or sha256:...
+      label: Installation method
+      description: For Docker provide the image reference or digest; for native provide the installer, extra and Python version.
+      placeholder: "e.g. ghcr.io/egor-fedorov/trtvideo:v0.7.0 or uv checkout, gpu extra, Python 3.12"
     validations:
       required: true
 
@@ -76,12 +77,12 @@ body:
     id: environment
     attributes:
       label: Host and GPU environment
-      description: Include OS, GPU model, NVIDIA driver, Docker, CUDA, and TensorRT versions. Write "not applicable" only for GPU-independent issues.
+      description: Include OS, GPU model, NVIDIA driver, CUDA and TensorRT versions for GPU issues. Include Docker version only if using Docker.
       placeholder: |
         OS:
         GPU:
         NVIDIA driver:
-        Docker:
+        Docker (if used):
         CUDA:
         TensorRT:
     validations:

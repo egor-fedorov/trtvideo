@@ -1,14 +1,16 @@
 # Contributing
 
-`trtvideo` is Docker-first. Local Python installations are not expected to
-provide TensorRT, CV-CUDA, PyNvVideoCodec, or the project's pinned Python 3.12
-runtime.
+Docker is the reference for development checks, benchmark results and model
+compatibility reports. Native Linux inference and demo installs are also
+supported; see the [installation instructions](README.md#native-linux-with-uv).
 
 ## Report An Issue
 
 Use the structured GitHub issue forms and include the exact command, complete
-error output, repository revision or release, Docker image identity, GPU model,
-NVIDIA driver, and TensorRT version. For output-contract problems, include
+error output, and repository revision or release. For Docker, include the
+image reference or digest; for native, give the installation command, extra
+and Python version. For GPU problems, include the card, driver and TensorRT
+version. For output-contract problems, include
 relevant `ffprobe` output. Do not upload private media, proprietary model
 weights, credentials, hostnames, or GPU UUIDs.
 
