@@ -210,8 +210,13 @@ the declared patience rule. Any non-OOM candidate failure remains fatal.
 Stage 2 measures the shortlist from scratch; reconnaissance measurements are
 not reused in its statistics. Every candidate receives three 1000-frame runs
 and two more when the initial relative spread exceeds 1%. A final spread above
-5% disqualifies the candidate. CUDA Graph off/on is then tested at the
-provisional stream winner. Every measured run must preserve the workload,
+5% disqualifies only that candidate, and only if all required raw runs are
+valid and reproduce the reported spread. It cannot set the peak for the 1%
+tie-break or determine which stream count gets the CUDA Graph probe. If the
+probe alone runs out of GPU memory, retain its verified OOM evidence without
+an FPS point; the graph-off configuration remains eligible. Thermal errors,
+missing runs and inconsistent evidence still invalidate the search. Every
+measured run must preserve the workload,
 input, ONNX, engine, image, encoder, revision, and complete media contract.
 
 The selected vs-mlrt candidate is the lowest stream count within 1% of the confirmed

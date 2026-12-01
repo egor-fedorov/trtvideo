@@ -127,7 +127,7 @@ def _candidate_evidence(
                         "end_to_end_fps": fps,
                         "processed_frames": policy.measured_frames,
                         "wall_time_sec": policy.measured_frames / fps,
-                        "nvml": {"memory": {"peak_delta_mib": peak_vram_mib}},
+                        "nvml": {"valid": True, "memory": {"peak_delta_mib": peak_vram_mib}},
                         "cpu": {"average_cores": cpu_cores},
                     },
                 },
@@ -180,8 +180,9 @@ def _cuda_oom_evidence(
     *,
     workload: dict[str, Any],
     policy: MeasurementPolicy,
+    stage: str = "reconnaissance",
 ) -> dict[str, Any]:
-    performance_dir = candidate_directory(sweep_dir, candidate) / "reconnaissance" / "performance"
+    performance_dir = candidate_directory(sweep_dir, candidate) / stage / "performance"
     run_dir = performance_dir / "run-01"
     stderr_path = run_dir / "warmup.stderr.log"
     stderr_path.parent.mkdir(parents=True, exist_ok=True)
@@ -684,29 +685,34 @@ def test_rank_selects_peak_equivalent_resource_efficient_candidate(
     }
 
 
-def test_rank_promotes_next_confirmed_candidate_after_quality_failure(
-    tmp_path: Path,
-) -> None:
+@pytest.mark.parametrize("reject_all", [False, True])
+def test_rank_promotes_only_if_another_confirmed_candidate_passes_quality(tmp_path, reject_all):
     contract, workload, sweep_dir = _complete_search(tmp_path)
-    failed_candidate = contract.candidate("vstrt-s2-g0")
-    evidence_path = tmp_path / "artefacts" / "failure.json"
-    _write_json(
-        evidence_path,
-        {
-            "document_type": "inference-parity",
-            "status": "invalid",
-            "workload_id": workload["id"],
-            "variant": "1080p",
-            "comparisons": [
-                {
-                    "implementation": PRODUCTS["vstrt"],
-                    "status": "invalid",
-                    "execution_profile": failed_candidate.execution_profile(),
-                    "errors": ["inference parity failed"],
-                }
-            ],
-        },
-    )
+    rejected = {}
+    candidates = ["vstrt-s2-g0", "vstrt-s3-g0", "vstrt-s4-g0", "vstrt-s2-g1"]
+    for candidate_id in candidates if reject_all else candidates[:1]:
+        evidence_path = tmp_path / "artefacts" / f"{candidate_id}-failure.json"
+        _write_json(
+            evidence_path,
+            {
+                "document_type": "inference-parity",
+                "status": "invalid",
+                "workload_id": workload["id"],
+                "variant": "1080p",
+                "comparisons": [
+                    {
+                        "implementation": PRODUCTS["vstrt"],
+                        "status": "invalid",
+                        "execution_profile": contract.candidate(candidate_id).execution_profile(),
+                        "errors": ["inference parity failed"],
+                    }
+                ],
+            },
+        )
+        rejected[candidate_id] = {
+            "reason": "inference parity failed",
+            "evidence": evidence_path.relative_to(tmp_path).as_posix(),
+        }
 
     report = rank_tuned_candidates(
         contract=contract,
@@ -714,16 +720,123 @@ def test_rank_promotes_next_confirmed_candidate_after_quality_failure(
         variant="1080p",
         sweep_dir=sweep_dir,
         root=tmp_path,
-        disqualifications={
-            "vstrt-s2-g0": {
-                "reason": "inference parity failed",
-                "evidence": evidence_path.relative_to(tmp_path).as_posix(),
-            }
-        },
+        disqualifications=rejected,
     )
 
-    assert report["status"] == "valid"
-    assert report["winners"]["vstrt"]["candidate_id"] == "vstrt-s2-g1"
+    if reject_all:
+        assert report["status"] == "invalid" and report["winners"]["vstrt"] is None
+        assert report["errors"] == ["No eligible vstrt candidate remains"]
+    else:
+        assert report["status"] == "valid"
+        assert report["winners"]["vstrt"]["candidate_id"] == "vstrt-s2-g1"
+
+
+@pytest.mark.parametrize("all_unstable", [False, True])
+def test_unstable_confirmation_cannot_set_peak_or_disqualify_others(tmp_path, all_unstable):
+    contract, workload, sweep = _complete_search(tmp_path)
+    state_path = sweep / "search-state.json"
+    state = json.loads(state_path.read_text())
+    vstrt = state["implementations"]["vstrt"]
+    if all_unstable:
+        vstrt["confirmation"].pop()
+        vstrt["cuda_graph_probe"] = None
+    for i, row in enumerate(vstrt["confirmation"]):
+        if not all_unstable and row["candidate_id"] != "vstrt-s4-g0":
+            continue
+        point = _candidate_evidence(
+            tmp_path,
+            sweep,
+            contract.candidate(row["candidate_id"]),
+            workload=workload,
+            stage="confirmation",
+            policy=contract.search.confirmation,
+            median_fps=20,
+            relative_spread=0.11,
+        )
+        suite = tmp_path / point.suite_path
+        _write_json(suite, {**json.loads(suite.read_text()), "status": "unstable"})
+        vstrt["confirmation"][i] = point.as_dict()
+        assert (
+            rank.verify_unstable_confirmation(
+                point.candidate,
+                root=tmp_path,
+                suite_path=suite,
+                policy=contract.search.confirmation,
+                workload=workload,
+                variant="1080p",
+            )
+            == point
+        )
+    _write_json(state_path, state)
+    report = rank_tuned_candidates(
+        contract=contract, workload=workload, variant="1080p", sweep_dir=sweep, root=tmp_path
+    )
+    excluded = next(item for item in report["candidates"] if item["candidate_id"] == "vstrt-s4-g0")
+    assert excluded["status"] == "disqualified" and "spread" in excluded["errors"][0]
+    if all_unstable:
+        assert report["status"] == "invalid" and report["winners"]["vstrt"] is None
+    else:
+        assert (
+            report["status"] == "valid"
+            and report["winners"]["vstrt"]["candidate_id"] == "vstrt-s2-g0"
+        )
+
+
+def test_unstable_label_does_not_hide_thermal_failure(tmp_path):
+    contract, workload, sweep = _complete_search(tmp_path)
+    candidate = contract.candidate("vstrt-s2-g0")
+    point = _candidate_evidence(
+        tmp_path,
+        sweep,
+        candidate,
+        workload=workload,
+        stage="confirmation",
+        policy=contract.search.confirmation,
+        median_fps=20,
+        relative_spread=0.11,
+    )
+    suite = tmp_path / point.suite_path
+    _write_json(suite, {**json.loads(suite.read_text()), "status": "unstable"})
+    raw = suite.parent / "run-02/manifest.json"
+    data = json.loads(raw.read_text())
+    data["measured"]["metrics"]["nvml"].update(valid=False, errors=["sw_thermal_slowdown"])
+    _write_json(raw, data)
+    with pytest.raises(TuningEvidenceError, match="invalid run telemetry"):
+        rank.verify_unstable_confirmation(
+            candidate,
+            suite_path=suite,
+            root=tmp_path,
+            policy=contract.search.confirmation,
+            workload=workload,
+            variant="1080p",
+        )
+
+
+def test_graph_probe_oom_requires_intact_confirmation_evidence(tmp_path):
+    contract, workload, sweep = _complete_search(tmp_path)
+    state_path = sweep / "search-state.json"
+    state = json.loads(state_path.read_text())
+    vstrt = state["implementations"]["vstrt"]
+    graph = contract.candidate(vstrt["confirmation"].pop()["candidate_id"])
+    limit = _cuda_oom_evidence(
+        tmp_path,
+        sweep,
+        graph,
+        workload=workload,
+        policy=contract.search.confirmation,
+        stage="confirmation",
+    )
+    vstrt["cuda_graph_resource_limit"] = limit
+    _write_json(state_path, state)
+    args = dict(
+        contract=contract, workload=workload, variant="1080p", sweep_dir=sweep, root=tmp_path
+    )
+    report = rank_tuned_candidates(**args)
+    assert report["status"] == "valid" and report["search"]["cuda_graph_resource_limit"] == limit
+    assert graph.candidate_id not in {row["candidate_id"] for row in report["candidates"]}
+    (tmp_path / limit["stderr"]).write_text("CUDA_ERROR_OUT_OF_MEMORY but log changed")
+    with pytest.raises(TuningEvidenceError, match="resource-limit evidence"):
+        rank_tuned_candidates(**args)
 
 
 def test_rank_rejects_missing_confirmation_evidence(tmp_path: Path) -> None:

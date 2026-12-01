@@ -88,6 +88,7 @@ class CandidateAssessment:
     candidate: Candidate
     evidence_complete: bool = True
     errors: list[str] = field(default_factory=list)
+    spread_exclusion: str | None = None
     median_fps: float | None = None
     relative_spread: float | None = None
     identity: RunIdentity | None = None
@@ -97,7 +98,7 @@ class CandidateAssessment:
 
     @property
     def eligible(self) -> bool:
-        return self.evidence_complete and not self.errors
+        return self.evidence_complete and not self.errors and self.spread_exclusion is None
 
     def reject(self, error: str, *, evidence_complete: bool = True) -> None:
         if error not in self.errors:
@@ -127,7 +128,7 @@ class CandidateAssessment:
             "evidence": {
                 "suite": self.suite_path,
             },
-            "errors": self.errors,
+            "errors": [*self.errors, *([self.spread_exclusion] if self.spread_exclusion else [])],
         }
 
 
@@ -309,6 +310,7 @@ def _validate_suite(
     contract_version: int,
     max_relative_spread: float,
     policy: MeasurementPolicy,
+    allow_unstable: bool = False,
 ) -> None:
     assessment.suite_path = suite_path.relative_to(root).as_posix()
     if not suite_path.is_file():
@@ -316,8 +318,11 @@ def _validate_suite(
         return
     try:
         suite = load_json(suite_path)
-        if suite.get("status") != "valid":
+        unstable = allow_unstable and suite.get("status") == "unstable"
+        if suite.get("status") != "valid" and not unstable:
             assessment.reject(f"Performance suite status is {suite.get('status')!r}")
+        if suite.get("errors"):
+            assessment.reject("Performance suite reported invariant errors")
         if suite.get("workload_id") != workload_id or suite.get("variant") != variant:
             assessment.reject("Performance suite changed workload or variant")
         if suite.get("benchmark_contract_version") != contract_version:
@@ -364,6 +369,10 @@ def _validate_suite(
             if not manifest_path.is_file():
                 raise TuningEvidenceError(f"Performance run manifest is missing: {manifest_path}")
             manifest = load_json(manifest_path)
+            if unstable:
+                nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml", {})
+                if manifest.get("errors") or nvml.get("valid") is not True or nvml.get("errors"):
+                    raise TuningEvidenceError("Unstable confirmation has invalid run telemetry")
             manifests.append(manifest)
             identities.append(
                 validate_run_manifest(
@@ -399,10 +408,16 @@ def _validate_suite(
         assessment.relative_spread = computed_statistics["relative_spread"]
         assert assessment.relative_spread is not None
         if assessment.relative_spread > max_relative_spread:
-            assessment.reject(
+            reason = (
                 "Performance spread exceeds the tuning selection contract "
                 f"({assessment.relative_spread:.2%} > {max_relative_spread:.2%})"
             )
+            if unstable:
+                assessment.spread_exclusion = reason
+            else:
+                assessment.reject(reason)
+        elif unstable:
+            assessment.reject("Unstable suite does not exceed the spread threshold")
         # Match SuiteRunner's decision before the extra runs can change the median.
         expected_runs = policy.initial_runs
         if should_extend_suite(values[: policy.initial_runs], policy.spread_threshold):
@@ -594,6 +609,35 @@ def _assessment_point(assessment: CandidateAssessment) -> CandidatePoint:
     )
 
 
+def verify_unstable_confirmation(
+    candidate: Candidate,
+    *,
+    suite_path: Path,
+    root: Path,
+    policy: MeasurementPolicy,
+    workload: dict[str, Any],
+    variant: str,
+) -> CandidatePoint:
+    """Only treat spread as candidate-local when the full set of raw runs proves it."""
+    assessment = CandidateAssessment(candidate)
+    _validate_suite(
+        assessment,
+        suite_path=suite_path,
+        root=root,
+        policy=policy,
+        workload_id=workload["id"],
+        contract_version=workload["benchmark"]["contract_version"],
+        variant=variant,
+        max_relative_spread=policy.max_relative_spread,
+        allow_unstable=True,
+    )
+    if assessment.errors or not assessment.spread_exclusion:
+        raise TuningEvidenceError(
+            f"Unverified unstable confirmation: {suite_path}: {assessment.errors}"
+        )
+    return _assessment_point(assessment)
+
+
 def _validate_state_stage(
     entries: list[dict[str, Any]],
     *,
@@ -637,6 +681,7 @@ def _validate_state_stage(
             contract_version=contract_version,
             max_relative_spread=policy.max_relative_spread,
             policy=policy,
+            allow_unstable=stage == "confirmation",
         )
         if assessment.median_fps != entry.get("median_fps"):
             assessment.reject("Adaptive search changed recorded median FPS")
@@ -671,7 +716,7 @@ def _validate_finite_completion(
     root: Path,
 ) -> None:
     """Require every TAS configuration to have measured or hashed OOM evidence."""
-    if state.get("completion_reason") != "grid-exhausted":
+    if state.get("completion_reason") != "grid-exhausted" or "cuda_graph_resource_limit" in state:
         raise TuningEvidenceError("Finite TAS search must exhaust the I/O grid")
     if any(
         key in state for key in ("early_stop_after_streams", "cuda_graph_probe", "resource_limit")
@@ -922,20 +967,20 @@ def _validate_completion(
         [
             _assessment_point(confirmation_by_id[candidate_id])
             for candidate_id in expected_shortlist
+            if confirmation_by_id[candidate_id].eligible
         ],
         equivalence_margin=contract.selection.equivalence_margin,
     )
-    if provisional is None:
-        raise TuningEvidenceError(f"Adaptive search {implementation} has no provisional winner")
     graph_probe = state.get("cuda_graph_probe")
-    profile = contract.implementation(provisional.candidate.implementation)
+    profile = contract.implementation("vstrt")
     expected_graph = (
         contract.make_candidate(
             provisional.candidate.implementation,
             stream_count(provisional.candidate),
             cuda_graph=True,
         ).candidate_id
-        if isinstance(profile, ImplementationProfile)
+        if provisional is not None
+        and isinstance(profile, ImplementationProfile)
         and profile.probe_cuda_graph
         and isinstance(provisional.candidate, TunedCandidate)
         else None
@@ -943,7 +988,28 @@ def _validate_completion(
     if graph_probe != expected_graph:
         raise TuningEvidenceError(f"Adaptive search {implementation} changed its CUDA Graph probe")
     expected_confirmation = set(expected_shortlist)
-    if expected_graph is not None:
+    graph_limit = state.get("cuda_graph_resource_limit")
+    if graph_limit is not None:
+        if expected_graph is None or not isinstance(graph_limit, dict):
+            raise TuningEvidenceError("Unexpected CUDA Graph resource limit")
+        candidate = contract.candidate(expected_graph)
+        suite = candidate_directory(sweep_dir, candidate) / "confirmation/performance/suite.json"
+        try:
+            validate_cuda_oom_record(
+                graph_limit,
+                candidate=candidate,
+                policy=contract.search.confirmation,
+                workload_id=workload_id,
+                variant=variant,
+                contract_version=contract_version,
+                root=root,
+                suite_path=suite,
+            )
+        except ResourceLimitError as exc:
+            raise TuningEvidenceError(
+                f"CUDA Graph resource-limit evidence is invalid: {exc}"
+            ) from exc
+    elif expected_graph is not None:
         expected_confirmation.add(expected_graph)
     if set(confirmation_by_id) != expected_confirmation:
         raise TuningEvidenceError(
@@ -1192,6 +1258,15 @@ def rank_tuned_candidates(
                 implementation: search_state["implementations"][implementation]["completion_reason"]
                 for implementation in PRODUCTS
             },
+            **(
+                {
+                    "cuda_graph_resource_limit": search_state["implementations"]["vstrt"][
+                        "cuda_graph_resource_limit"
+                    ]
+                }
+                if "cuda_graph_resource_limit" in search_state["implementations"]["vstrt"]
+                else {}
+            ),
             "resource_limits": {
                 implementation: search_state["implementations"][implementation].get(
                     "resource_limits" if implementation == "tas" else "resource_limit"

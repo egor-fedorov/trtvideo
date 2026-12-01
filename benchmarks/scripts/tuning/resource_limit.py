@@ -82,14 +82,16 @@ def detect_cuda_oom(
     if not isinstance(runs, list):
         return None
     manifests = []
-    for run in runs:
+    for index, run in enumerate(runs, 1):
         if not isinstance(run, dict):
-            continue
+            return None
         manifest_path = artifact_path(
             resolved_root,
             run.get("manifest"),
             label="resource-limit run manifest",
         )
+        if manifest_path != resolved_suite.parent / f"run-{index:02d}/manifest.json":
+            return None
         manifest = load_json(manifest_path)
         errors = manifest.get("errors", [])
         nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml", {})

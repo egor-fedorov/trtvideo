@@ -42,6 +42,7 @@ from benchmarks.scripts.tuning.rank import (
     load_disqualifications,
     load_tas_preflight,
     rank_tuned_candidates,
+    verify_unstable_confirmation,
 )
 from benchmarks.scripts.tuning.resource_limit import (
     ResourceLimitEvidence,
@@ -405,6 +406,17 @@ def _measure_search_candidate(
             suite_path=suite_path,
         )
         evidence = None
+        if stage == "confirmation" and suite.get("status") == "unstable":
+            point = verify_unstable_confirmation(
+                candidate,
+                suite_path=suite_path,
+                root=paths.root,
+                policy=policy,
+                workload=load_manifest(paths.manifest),
+                variant=base["VARIANT"],
+            )
+            _progress(f"[tuned confirmation] {candidate.candidate_id}: excluded for spread")
+            return point
         if allow_resource_limit and suite.get("status") == "invalid":
             evidence = detect_cuda_oom(root=paths.root, suite_path=suite_path)
         if evidence is None:
@@ -601,7 +613,7 @@ def _run_confirmation(
     paths: WorkflowPaths,
     runner: MakeRunner,
     resume: bool,
-) -> tuple[list[CandidatePoint], Candidate | None]:
+) -> tuple[list[CandidatePoint], Candidate | None, dict[str, Any] | None]:
     selected = shortlist(
         reconnaissance,
         size=contract.search.shortlist_size,
@@ -619,15 +631,19 @@ def _run_confirmation(
         for candidate in selected
     ]
     provisional = select_peak_equivalent(
-        confirmed,
+        [
+            point
+            for point in confirmed
+            if point.relative_spread <= contract.search.confirmation.max_relative_spread
+        ],
         equivalence_margin=contract.selection.equivalence_margin,
     )
-    if provisional is None:
-        raise TuningWorkflowError(f"No confirmed {implementation} candidate remains")
     graph_candidate = None
+    graph_limit = None
     profile = contract.implementation(implementation)
     if (
-        isinstance(profile, ImplementationProfile)
+        provisional is not None
+        and isinstance(profile, ImplementationProfile)
         and profile.probe_cuda_graph
         and isinstance(provisional.candidate, TunedCandidate)
     ):
@@ -636,18 +652,21 @@ def _run_confirmation(
             stream_count(provisional.candidate),
             cuda_graph=True,
         )
-        confirmed.append(
-            _measure_search_candidate(
-                candidate=graph_candidate,
-                stage="confirmation",
-                policy=contract.search.confirmation,
-                base=base,
-                paths=paths,
-                runner=runner,
-                resume=resume,
-            )
+        probe = _measure_search_candidate(
+            candidate=graph_candidate,
+            stage="confirmation",
+            policy=contract.search.confirmation,
+            base=base,
+            paths=paths,
+            runner=runner,
+            resume=resume,
+            allow_resource_limit=True,
         )
-    return confirmed, graph_candidate
+        if isinstance(probe, ResourceLimitEvidence):
+            graph_limit = _resource_limit_record(graph_candidate, probe)
+        else:
+            confirmed.append(probe)
+    return confirmed, graph_candidate, graph_limit
 
 
 def _write_or_verify_search_state(
@@ -779,7 +798,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
                 "resource_limit": resource_limit,
             }
         _progress(f"[tuned search] {implementation}: confirmation")
-        confirmation, graph_candidate = _run_confirmation(
+        confirmation, graph_candidate, graph_limit = _run_confirmation(
             implementation=implementation_name,
             reconnaissance=reconnaissance,
             contract=contract,
@@ -799,6 +818,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
                 )
             ],
             "confirmation": [point.as_dict() for point in confirmation],
+            **({"cuda_graph_resource_limit": graph_limit} if graph_limit else {}),
             **(
                 {"cuda_graph_probe": graph_candidate.candidate_id if graph_candidate else None}
                 if implementation_name == "vstrt"
