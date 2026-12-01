@@ -753,14 +753,16 @@ def _render_tas_tuned_sweep(
                     edgecolor=theme.text if grid_point.winner else "none",
                     linewidth=1.5,
                 )
+                # Short bars have no room for an inset label above the baseline.
+                short = grid_point.fps < upper * 0.18
                 grid_ax.text(
                     position,
-                    grid_point.fps - upper * 0.055,
+                    grid_point.fps + upper * (0.025 if short else -0.055),
                     f"{grid_point.fps:.3f}",
                     color=theme.text,
                     fontsize=8,
                     ha="center",
-                    va="top",
+                    va="bottom" if short else "top",
                     bbox={"facecolor": theme.panel, "edgecolor": "none", "pad": 1.5},
                 )
             else:

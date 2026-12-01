@@ -1,13 +1,16 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.path import Path as PlotPath
 
 from benchmarks.scripts.report.figures import (
     TAS_IO_ORDER,
+    THEMES,
     FigureDataError,
     _candidate_resources_from_json,
     _stream_series,
@@ -15,6 +18,7 @@ from benchmarks.scripts.report.figures import (
     check_figures,
     generate_figures,
     load_published_data,
+    render_tuned_sweep,
 )
 
 TUNED_RESULTS = tuple(sorted(Path("benchmarks/results").glob("*/tuned.json")))
@@ -190,6 +194,30 @@ def test_tas_grid_rejects_duplicate_profiles() -> None:
     candidate = tas_candidate("cpu", "ffmpeg", 8)
     with pytest.raises(FigureDataError, match="duplicate TAS"):
         _tas_grid_from_json({"reconnaissance": [candidate, candidate]})
+
+
+@pytest.mark.parametrize("theme", THEMES.values(), ids=lambda theme: theme.name)
+def test_tiny_tas_bar_label_fits_inside_panel_above_the_bar(tas_results, theme, monkeypatch):
+    data = load_published_data(tas_results)
+    panel = data.panels[0]
+    tiny = replace(panel.tas_grid[0], fps=0.001)
+    data = replace(
+        data, panels=(replace(panel, tas_grid=(tiny, *panel.tas_grid[1:])), *data.panels[1:])
+    )
+
+    def inspect(figure, path, theme):
+        try:
+            figure.canvas.draw()
+            ax = figure.axes[1]
+            label = next(t for t in ax.texts if t.get_text() == "0.001")
+            bounds = label.get_bbox_patch().get_window_extent()
+            assert ax.bbox.contains(*bounds.min) and ax.bbox.contains(*bounds.max)
+            assert bounds.ymin > ax.transData.transform((0, tiny.fps))[1]
+        finally:
+            plt.close(figure)
+
+    monkeypatch.setattr("benchmarks.scripts.report.figures._save_figure", inspect)
+    render_tuned_sweep(data, tas_results / "sweep.svg", theme)
 
 
 @pytest.mark.parametrize("status", ["invalid", "disqualified"])
