@@ -196,6 +196,7 @@ def test_unjournaled_smoke_is_archived_then_rerun(tmp_path, old):
         ),
     )
     step = next(s for s in plan if s.key.startswith("smoke:"))
+    assert "TUNING_RESUME=1" in next(s.command for s in plan if s.key.startswith("tuned:quality:"))
     dest = step.retry_output
     dest.mkdir(parents=True)
     evidence = "log" if old == "partial" else "suite.json"

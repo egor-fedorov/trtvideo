@@ -8,12 +8,19 @@ import json
 import math
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast, overload
 
 from benchmarks.scripts.campaign.core import CONFIG_NAME
 from benchmarks.scripts.contracts.manifest import artifact_path, execution_profile
+from benchmarks.scripts.quality.preflight_tas import (
+    PreflightError,
+    build_preflight_identity,
+    verify_winner_stage,
+)
 from benchmarks.scripts.tuning.adaptive import (
     CandidatePoint,
     has_confirmed_decline,
@@ -48,7 +55,9 @@ from benchmarks.scripts.tuning.resource_limit import (
     ResourceLimitEvidence,
     detect_cuda_oom,
 )
+from benchmarks.scripts.workflow.retry import archive_attempt
 from benchmarks.scripts.workloads.manifest import load_manifest
+from trtvideo.artifacts import write_atomic_text
 
 
 class TuningWorkflowError(RuntimeError):
@@ -1006,6 +1015,49 @@ def _record_disqualifications(
     _write_json(path, value)
 
 
+def _quality_stage(
+    runner: MakeRunner,
+    target: str,
+    variables: dict[str, str],
+    *,
+    directory: Path,
+    report: Path,
+    selection_sha: str,
+    resume: bool,
+    verify: Callable[[], None],
+) -> int:
+    """Reuse a successful stage, not a directory that merely contains a report."""
+    receipt = directory / "stage-complete.json"
+    cached = resume and receipt.is_file()
+    if not cached:
+        if resume:
+            archive_attempt(directory)
+        code = runner.run(target, variables, accepted_artifact=report)
+        if code:
+            return code
+        verify()
+    files = {}
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            raise TuningWorkflowError(f"Unexpected symlink in winner quality evidence: {path}")
+        if path != receipt and path.is_file():
+            files[path.relative_to(directory).as_posix()] = _sha256(path)
+    record = {
+        "schema_version": 1,
+        "target": target,
+        "selection_sha256": selection_sha,
+        "files": files,
+    }
+    if cached:
+        if _load_json(receipt) != record:
+            raise TuningWorkflowError(f"Winner quality evidence or selection changed: {directory}")
+        verify()
+        _progress(f"  SKIP verified {target}")
+    else:
+        write_atomic_text(receipt, json.dumps(record, sort_keys=True, indent=2) + "\n")
+    return 0
+
+
 def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
     """Run full quality gates, promoting the next candidate after a failure."""
     paths = _workflow_paths(args)
@@ -1021,6 +1073,16 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
     )
     runner = MakeRunner(paths, executable=args.make)
     disqualifications_path = paths.sweep_dir / "disqualifications.json"
+    identity = build_preflight_identity(
+        root=paths.root,
+        manifest=paths.manifest,
+        variant=args.variant,
+        engine=engine,
+        tas_engine=tas_engine,
+        gpu_id=args.gpu_id,
+    )
+    if _load_json(paths.sweep_dir / "tas-preflight/preflight.json").get("identity") != identity:
+        raise TuningWorkflowError("Winner quality environment differs from the tuning preflight")
 
     for attempt in range(1, len(contract.candidates) + 1):
         selection = _write_selection(
@@ -1045,7 +1107,7 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
         inference_report = tensor_quality_dir / "inference-parity.json"
         preprocessing_report = tensor_quality_dir / "preprocessing-diagnostic.json"
         product_report = product_output_dir / "product-output-parity.json"
-        if attempt_root.exists() and any(attempt_root.iterdir()):
+        if not args.resume and attempt_root.exists() and any(attempt_root.iterdir()):
             raise TuningWorkflowError(
                 "Winner quality attempt already exists; remove only this partial "
                 f"attempt before retrying: {attempt_root}"
@@ -1064,11 +1126,27 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
             "MODEL_SPACE_DIR": paths.relative(tensor_quality_dir),
             "PRODUCT_OUTPUT_DIR": paths.relative(product_output_dir),
         }
+        selection_sha = _sha256(paths.sweep_dir / "selection.json")
+
+        verify = partial(
+            verify_winner_stage,
+            root=paths.root,
+            workload=workload,
+            identity=identity,
+            vstrt_profile=winners["vstrt"].execution_profile(),
+            tas_profile=winners["tas"].execution_profile(),
+        )
+
         _progress(f"[tuned quality attempt {attempt}] Tensor-space quality")
-        inference_result = runner.run(
+        inference_result = _quality_stage(
+            runner,
             "tensor-quality",
             variables,
-            accepted_artifact=inference_report,
+            directory=tensor_quality_dir,
+            report=inference_report,
+            selection_sha=selection_sha,
+            resume=args.resume,
+            verify=partial(verify, tensor_quality_dir, tensor=True),
         )
         if inference_result != 0:
             failures = _failed_inference_implementations(inference_report)
@@ -1087,10 +1165,15 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
             continue
 
         _progress(f"[tuned quality attempt {attempt}] Product-output gate")
-        product_result = runner.run(
+        product_result = _quality_stage(
+            runner,
             "product-output-parity",
             variables,
-            accepted_artifact=product_report,
+            directory=product_output_dir,
+            report=product_report,
+            selection_sha=selection_sha,
+            resume=args.resume,
+            verify=partial(verify, product_output_dir, tensor=False),
         )
         if product_result != 0:
             common_failure = _common_product_output_failure(product_report)
@@ -1290,6 +1373,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     quality = subparsers.add_parser("quality")
     _add_common_arguments(quality)
+    quality.add_argument("--resume", action="store_true")
     quality.set_defaults(handler=run_winner_quality)
 
     campaign = subparsers.add_parser("campaign")
@@ -1304,6 +1388,7 @@ def main() -> None:
     try:
         report = args.handler(args)
     except (
+        PreflightError,
         TuningContractError,
         TuningEvidenceError,
         TuningWorkflowError,

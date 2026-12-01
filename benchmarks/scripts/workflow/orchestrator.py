@@ -315,7 +315,7 @@ def _tuned_steps(
             variables.append(f"TUNING_CONTRACT={selection.workload.tuning_contract}")
             if stage == "preflight":
                 variables.append("EXECUTION_PROFILE=tuned")
-            if stage == "sweep":
+            if stage in {"sweep", "quality"}:
                 variables.append(f"TUNING_RESUME={int(options.resume)}")
             elif stage == "campaign":
                 variables.append(f"RESUME={int(options.resume)}")

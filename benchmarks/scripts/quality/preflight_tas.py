@@ -171,10 +171,12 @@ def build_preflight_identity(
     }
 
 
-def _expected_profile(implementation: str, profile: dict[str, Any]) -> dict[str, Any]:
+def _expected_profile(
+    implementation: str, profile: dict[str, Any], vstrt_profile: dict[str, Any] = VSTRT_PROFILE
+) -> dict[str, Any]:
     if implementation == "trtvideo":
         return {"execution_profile": "tuned", "cuda_graph": False}
-    return VSTRT_PROFILE if implementation == "vstrt" else profile
+    return vstrt_profile if implementation == "vstrt" else profile
 
 
 def _capture(
@@ -184,6 +186,7 @@ def _capture(
     identity: dict[str, Any],
     profile: dict[str, Any],
     scope: str,
+    vstrt_profile: dict[str, Any] = VSTRT_PROFILE,
 ) -> CaptureManifest:
     capture = CaptureManifest.load(path)
     if implementation == "tas":
@@ -199,7 +202,10 @@ def _capture(
         "engine": (capture.engine_sha256, identity["files"][expected_engine]["sha256"]),
         "image": (capture.image["id"], identity["images"][implementation]["id"]),
         "revision": (capture.image["repository_revision"], identity["repository_revision"]),
-        "profile": (capture.execution_profile, _expected_profile(implementation, profile)),
+        "profile": (
+            capture.execution_profile,
+            _expected_profile(implementation, profile, vstrt_profile),
+        ),
     }
     for label, (actual, expected) in checks.items():
         _require(actual == expected, f"{path}: capture {label} changed")
@@ -243,6 +249,7 @@ def _tensor_gate(
     workload: dict[str, Any],
     *,
     preprocessing: bool,
+    vstrt_profile: dict[str, Any] = VSTRT_PROFILE,
 ) -> list[str]:
     name = "preprocessing-diagnostic" if preprocessing else "inference-parity"
     report = load_json(directory / f"{name}.json")
@@ -261,6 +268,7 @@ def _tensor_gate(
         identity=identity,
         profile=profile,
         scope="production-reference",
+        vstrt_profile=vstrt_profile,
     )
     model = find_model_variant(workload, identity["variant"])
     output = find_clip_variant(workload, identity["variant"])["benchmark_output"]
@@ -293,6 +301,7 @@ def _tensor_gate(
             identity=identity,
             profile=profile,
             scope="production-preprocessing" if preprocessing else "shared-input-inference",
+            vstrt_profile=vstrt_profile,
         )
         comparison = comparisons[PRODUCTS[implementation]]
         for key, value in {
@@ -388,6 +397,8 @@ def _product_gate(
     identity: dict[str, Any],
     profile: dict[str, Any],
     workload: dict[str, Any],
+    *,
+    vstrt_profile: dict[str, Any] = VSTRT_PROFILE,
 ) -> list[str]:
     report = load_json(directory / "product-output-parity.json")
     _require(report.get("document_type") == "product-output-parity", "Wrong product gate document")
@@ -406,6 +417,12 @@ def _product_gate(
         evidence = OutputEvidence.load(path, root=root)
         _require(evidence.encoder == encoder, "Product-output encoder contract changed")
         manifest = load_json(path)
+        nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml")
+        _require(
+            not manifest.get("errors")
+            and (nvml is None or (nvml.get("valid") is True and not nvml.get("errors"))),
+            f"Invalid product-output measurement: {path}",
+        )
         _require(
             hardware_environment(manifest["environment"]) == identity["environment"],
             f"Product-output hardware environment changed: {path}",
@@ -420,7 +437,7 @@ def _product_gate(
         if implementation != "trtvideo":
             _require(
                 execution_profile(manifest["parameters"])
-                == _expected_profile(implementation, profile),
+                == _expected_profile(implementation, profile, vstrt_profile),
                 "Product-output execution profile changed",
             )
         expected_engine = "tas_engine" if implementation == "tas" else "engine"
@@ -502,6 +519,43 @@ def _product_gate(
         "Product gate has unaccounted errors",
     )
     return failures
+
+
+def verify_winner_stage(
+    directory: Path,
+    *,
+    tensor: bool,
+    root: Path,
+    workload: dict[str, Any],
+    identity: dict[str, Any],
+    vstrt_profile: dict[str, Any],
+    tas_profile: dict[str, Any],
+) -> None:
+    """Apply the preflight evidence contract to the selected pair, not the preflight control."""
+    if tensor:
+        _tensor_gate(
+            directory,
+            identity,
+            tas_profile,
+            workload,
+            preprocessing=True,
+            vstrt_profile=vstrt_profile,
+        )
+        failures = _tensor_gate(
+            directory,
+            identity,
+            tas_profile,
+            workload,
+            preprocessing=False,
+            vstrt_profile=vstrt_profile,
+        )
+    else:
+        failures = _product_gate(
+            directory, root, identity, tas_profile, workload, vstrt_profile=vstrt_profile
+        )
+    _require(
+        not failures, f"Winning quality command reported success despite failed metrics: {failures}"
+    )
 
 
 def _profile_result(

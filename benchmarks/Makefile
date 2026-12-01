@@ -563,7 +563,8 @@ run-tuned-quality:
 		--engine "$(ENGINE)" \
 		--tas-engine "$(TAS_ENGINE)" \
 		--gpu-id "$(GPU_ID)" \
-		--sweep-dir "$(TUNING_DIR)"
+		--sweep-dir "$(TUNING_DIR)" \
+		$(if $(filter 1,$(TUNING_RESUME)),--resume,)
 
 run-tuned-campaign:
 	cd "$(ROOT)" && $(HOST_PYTHON_RUN) -m benchmarks.scripts.tuning.workflow campaign \

@@ -11,6 +11,49 @@ from benchmarks.scripts.tuning.contract import load_tuning_contract
 from benchmarks.scripts.tuning.resource_limit import ResourceLimitEvidence
 
 
+def test_quality_resume_reuses_only_verified_successful_stage(tmp_path):
+    calls = []
+    tensor = tmp_path / "tensor" / "inference-parity.json"
+    product = tmp_path / "product" / "product-output-parity.json"
+
+    class Runner:
+        def run(self, target, variables, *, accepted_artifact):
+            calls.append(target)
+            accepted_artifact.parent.mkdir(parents=True)
+            if target == "product" and calls.count("product") == 1:
+                (accepted_artifact.parent / "log").write_text("interrupted")
+                raise workflow.TuningWorkflowError("interrupted")
+            accepted_artifact.write_text(
+                json.dumps({"document_type": accepted_artifact.stem, "status": "valid"})
+            )
+            return 0
+
+    def stage(report, resume=False, selection="pair-A"):
+        return workflow._quality_stage(
+            Runner(),
+            report.parent.name,
+            {},
+            directory=report.parent,
+            report=report,
+            selection_sha=selection,
+            resume=resume,
+            verify=lambda: json.loads(report.read_text()),
+        )
+
+    assert stage(tensor) == 0
+    with pytest.raises(workflow.TuningWorkflowError, match="interrupted"):
+        stage(product)
+    assert stage(tensor, resume=True) == stage(product, resume=True) == 0
+    assert calls == ["tensor", "product", "product"]
+    assert next((tmp_path / ".retries").glob("product-*/log")).read_text() == "interrupted"
+    with pytest.raises(workflow.TuningWorkflowError, match="selection changed"):
+        stage(tensor, resume=True, selection="pair-B")
+    tensor.write_text(tensor.read_text() + "\n")
+    with pytest.raises(workflow.TuningWorkflowError, match="evidence or selection changed"):
+        stage(tensor, resume=True)
+    assert calls == ["tensor", "product", "product"]
+
+
 def test_campaign_resume_starts_untouched_later_stage(tmp_path: Path) -> None:
     campaign_dir = tmp_path / "winner-campaign"
 

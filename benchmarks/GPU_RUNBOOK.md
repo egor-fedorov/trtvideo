@@ -206,6 +206,11 @@ arbitrary files.
 
 An unrecorded smoke attempt is short: resume moves its existing output to a
 sibling `.retries/` directory and reruns it, even if a suite file was written.
+Winner quality is resumed at the tensor or product stage. A successful stage
+has a `stage-complete.json` receipt tied to the selection; resume verifies the
+live preflight identity, selected profiles, reports and retained file hashes
+before skipping it. An unfinished stage without a receipt is archived and
+rerun. A changed receipt or evidence is an error, not permission to overwrite it.
 Keep the archived attempts when transferring evidence.
 
 Use `--state PATH` to isolate repeated experiments:
