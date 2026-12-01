@@ -17,6 +17,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--gpu-id", type=int, default=0, help="CUDA GPU index")
     parser.add_argument(
+        "--hdr", action="store_true", help="Also require the CUDA driver bindings and NVRTC for HDR"
+    )
+    parser.add_argument(
         "--disk-path",
         type=Path,
         default=Path.cwd(),
@@ -49,7 +52,7 @@ def render_report(report: DoctorReport) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run and print static environment readiness checks."""
     args = build_parser().parse_args(argv)
-    report = run_doctor(gpu_id=args.gpu_id, disk_path=args.disk_path)
+    report = run_doctor(gpu_id=args.gpu_id, disk_path=args.disk_path, hdr=args.hdr)
     print(render_report(report))
     return 0 if report.ready else 1
 

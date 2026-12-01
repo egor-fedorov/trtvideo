@@ -3,7 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from trtvideo.cli import doctor as cli
 from trtvideo.cli.doctor import render_report
+from trtvideo.diagnostics import doctor
 from trtvideo.diagnostics.doctor import (
     CheckResult,
     DoctorReport,
@@ -11,6 +15,7 @@ from trtvideo.diagnostics.doctor import (
     check_driver,
     check_driver_library,
     check_environment,
+    check_hdr,
     check_media_tool,
     check_pynvvideocodec,
 )
@@ -82,6 +87,62 @@ def test_native_environment_does_not_require_a_docker_daemon(tmp_path, monkeypat
     result = check_environment(marker=tmp_path / "absent")
     assert result.component == "Native" and result.passed
     assert not check_media_tool("ffprobe").passed
+
+
+@pytest.mark.parametrize("container", [False, True])
+def test_doctor_rejects_an_unsupported_platform(tmp_path, monkeypatch, container):
+    monkeypatch.delenv("TRTVIDEO_IMAGE_VARIANT", raising=False)
+    marker = tmp_path / "container"
+    if container:
+        marker.touch()
+    monkeypatch.setattr("platform.machine", lambda: "aarch64")
+    result = check_environment(marker=marker)
+    assert not result.passed and "requires Linux x86_64" in result.detail
+    assert result.component == ("Docker" if container else "Native")
+
+
+def test_hdr_driver_and_compiler_checks_are_independent():
+    modules = {
+        "cuda.bindings.driver": SimpleNamespace(cuInit=lambda flags: (42,)),
+        "cuda.bindings.nvrtc": SimpleNamespace(nvrtcVersion=lambda: (0, 13, 5)),
+    }
+    driver, compiler = check_hdr(importer=modules.__getitem__)
+    assert not driver.passed and "cuInit failed: 42" in driver.detail
+    assert compiler == CheckResult("NVRTC", True, "13.5")
+    modules["cuda.bindings.driver"] = SimpleNamespace(cuInit=lambda flags: (0,))
+    modules["cuda.bindings.nvrtc"] = SimpleNamespace(nvrtcVersion=lambda: (9, 0, 0))
+    driver, compiler = check_hdr(importer=modules.__getitem__)
+    assert driver.passed and not compiler.passed and "nvrtcVersion failed" in compiler.detail
+
+
+def test_hdr_prerequisites_are_only_required_when_requested(tmp_path, monkeypatch, capsys):
+    passed = CheckResult("test component", True, "ok")
+    for name in (
+        "check_environment",
+        "check_media_tool",
+        "check_driver",
+        "check_tensorrt",
+        "check_driver_library",
+        "check_pynvvideocodec",
+        "check_cvcuda",
+        "check_disk",
+    ):
+        monkeypatch.setattr(doctor, name, lambda *args: passed)
+    monkeypatch.setattr(doctor, "check_cuda", lambda _: (passed, passed, passed))
+    calls = []
+
+    def missing_compiler(name):
+        calls.append(name)
+        if name == "cuda.bindings.driver":
+            return SimpleNamespace(cuInit=lambda _: (0,))
+        raise OSError("NVRTC shared library missing")
+
+    monkeypatch.setattr(doctor, "check_hdr", lambda: check_hdr(importer=missing_compiler))
+    args = ["--disk-path", str(tmp_path)]
+    assert cli.main(args) == 0
+    assert calls == [] and "NVRTC" not in capsys.readouterr().out
+    assert cli.main([*args, "--hdr"]) == 1
+    assert "NVRTC shared library missing" in capsys.readouterr().out
 
 
 def test_driver_version_comes_from_nvidia_smi() -> None:

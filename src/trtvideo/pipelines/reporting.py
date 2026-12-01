@@ -9,6 +9,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TextIO
 
+from trtvideo.artifacts import write_atomic_text
 from trtvideo.pipelines.config import ProcessConfig
 from trtvideo.video.metadata import VideoMetadata
 
@@ -293,8 +294,7 @@ def write_json_document(
         stream.flush()
         return
     try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(text, encoding="utf-8")
+        write_atomic_text(destination, text)
     except OSError as exc:
         raise ProcessReportingError(f"Cannot write result JSON: {destination}") from exc
 

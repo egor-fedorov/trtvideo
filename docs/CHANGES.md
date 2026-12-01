@@ -156,6 +156,11 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 - Ignore embedded cover art when selecting the source video for inference
   or preparing a custom compatibility input.
+- Publish model sidecars, compatibility documents, and process result/profile
+  files without shared temporary names or partially overwriting prior reports.
+- `trtvideo doctor --hdr` checks the driver bindings and NVRTC needed for HDR
+  without requiring them in the default SDR check. Container detection no
+  longer bypasses the supported-platform check.
 - Engine builds honor the same visible GPU index as processing. Demo engines
   and builder timing caches verify the GPU and runtime before reuse; demo no
   longer rebuilds a cached engine in response to unrelated processing errors.

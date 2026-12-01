@@ -112,11 +112,12 @@ def _inspect_cuda(gpu_id: int, *, importer: Any = import_module) -> _CudaSnapsho
 
 def check_environment(*, marker: Path = Path("/.dockerenv")) -> CheckResult:
     """Describe the execution environment; native processing never contacts Docker."""
-    if marker.exists() or os.environ.get("TRTVIDEO_IMAGE_VARIANT"):
-        return CheckResult("Docker", True, "container detected")
+    container = marker.exists() or bool(os.environ.get("TRTVIDEO_IMAGE_VARIANT"))
     machine = platform.machine()
-    supported = sys.platform == "linux" and machine == "x86_64"
-    return CheckResult("Native", supported, f"{sys.platform} {machine} (requires Linux x86_64)")
+    component = "Docker" if container else "Native"
+    if sys.platform != "linux" or machine != "x86_64":
+        return CheckResult(component, False, f"{sys.platform} {machine} (requires Linux x86_64)")
+    return CheckResult(component, True, "container detected" if container else "linux x86_64")
 
 
 def check_media_tool(name: str) -> CheckResult:
@@ -267,7 +268,28 @@ def check_disk(path: Path) -> CheckResult:
     )
 
 
-def run_doctor(*, gpu_id: int, disk_path: Path) -> DoctorReport:
+def check_hdr(*, importer: Any = import_module) -> tuple[CheckResult, CheckResult]:
+    """Exercise the driver and compiler bindings used by the HDR kernels, without compiling."""
+    try:
+        driver = importer("cuda.bindings.driver")
+        (status,) = driver.cuInit(0)
+        if status != 0:
+            raise RuntimeError(f"cuInit failed: {status}")
+        driver_check = CheckResult("HDR driver", True, "cuInit succeeded")
+    except Exception as exc:
+        driver_check = _failed("HDR driver", exc)
+    try:
+        nvrtc = importer("cuda.bindings.nvrtc")
+        status, major, minor = nvrtc.nvrtcVersion()
+        if status != 0:
+            raise RuntimeError(f"nvrtcVersion failed: {status}")
+        compiler_check = CheckResult("NVRTC", True, f"{major}.{minor}")
+    except Exception as exc:
+        compiler_check = _failed("NVRTC", exc)
+    return driver_check, compiler_check
+
+
+def run_doctor(*, gpu_id: int, disk_path: Path, hdr: bool = False) -> DoctorReport:
     """Run all static production-runtime checks in dependency order."""
     gpu, cuda, vram = check_cuda(gpu_id)
     checks = (
@@ -282,6 +304,7 @@ def run_doctor(*, gpu_id: int, disk_path: Path) -> DoctorReport:
         check_driver_library("NVENC", "libnvidia-encode.so.1", "NvEncodeAPICreateInstance"),
         check_pynvvideocodec(),
         check_cvcuda(),
+        *(check_hdr() if hdr else ()),
         vram,
         check_disk(disk_path),
     )

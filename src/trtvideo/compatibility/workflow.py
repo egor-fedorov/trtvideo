@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from trtvideo.artifacts import staged_outputs
+from trtvideo.artifacts import staged_outputs, write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     file_identity,
@@ -730,9 +730,7 @@ class WorkflowState:
             "context": self.context,
             "completed_steps": self.completed,
         }
-        temporary = self.path.with_name(f".{self.path.name}.tmp")
-        temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(temporary, self.path)
+        write_atomic_text(self.path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
     def complete(self, step: WorkflowStep, root: Path) -> None:
         try:
