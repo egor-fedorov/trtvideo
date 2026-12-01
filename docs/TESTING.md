@@ -359,7 +359,11 @@ requires byte-for-byte equality with the committed figures.
 `make check` does not rebuild the development image automatically. After
 changes to dependencies in `pyproject.toml`/`uv.lock` or to
 `docker/checks.Dockerfile`, run `make build-dev` first. A metadata-only project
-version change does not require an image rebuild.
+version change does not require an image rebuild. The checks image pins its
+Python and uv bases by registry index digest. When refreshing either base,
+verify the tag and its index digest with `docker buildx imagetools inspect`
+and rebuild. Edits to tests, stubs or benchmark scripts should leave its
+project installation layer cached.
 
 For production, model-tools and benchmark images, a change to `src/` should
 reinstall only the project, not the locked dependencies. To check this, build
