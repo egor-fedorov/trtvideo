@@ -10,7 +10,7 @@ from benchmarks.scripts.quality.product_output import (
     OutputEvidence,
     ProductOutputError,
     build_crop_command,
-    build_metric_command,
+    build_metrics_command,
     compare_product_outputs,
     crop_geometry,
     parse_metric_log,
@@ -106,13 +106,8 @@ def test_parse_ffmpeg_metric_summaries() -> None:
     assert parse_metric_log("psnr", "average:inf")["exact"] is True
 
 
-def test_metric_command_decodes_both_complete_outputs(tmp_path: Path) -> None:
-    command = build_metric_command(
-        Path("/app/reference.mp4"),
-        Path("/app/candidate.mp4"),
-        metric="psnr",
-        stats_path=tmp_path / "psnr.log",
-    )
+def test_metric_command_decodes_both_complete_outputs() -> None:
+    command = build_metrics_command(Path("/app/reference.mp4"), Path("/app/candidate.mp4"))
 
     assert command.count("-i") == 2
     assert "setpts=PTS-STARTPTS" in command[command.index("-filter_complex") + 1]
@@ -215,20 +210,21 @@ def test_compare_product_outputs_builds_valid_report(
     metric_directories = []
     crop_directories = {}
 
-    def fake_metric(*args, metric: str, output_dir: Path, **kwargs) -> dict:
-        metric_directories.append((output_dir, metric))
-        if metric == "psnr":
-            return {
+    def fake_metrics(*args, output_dir: Path, **kwargs) -> dict:
+        metric_directories.append(output_dir)
+        return {
+            "psnr": {
                 "exact": False,
                 "average_db": 40.0,
                 "frames": 1000,
                 "stats_sha256": "5" * 64,
-            }
-        return {"all": 0.99, "frames": 1000, "stats_sha256": "6" * 64}
+            },
+            "ssim": {"all": 0.99, "frames": 1000, "stats_sha256": "6" * 64},
+        }
 
     monkeypatch.setattr(
-        "benchmarks.scripts.quality.product_output.run_metric",
-        fake_metric,
+        "benchmarks.scripts.quality.product_output.run_metrics",
+        fake_metrics,
     )
 
     def fake_crops(evidence: OutputEvidence, *, output_dir: Path, **kwargs) -> list:
@@ -258,11 +254,7 @@ def test_compare_product_outputs_builds_valid_report(
     assert report["comparisons"][1]["engine_sha256"] == "4" * 64
     assert set(report["visual_crops"]) == {"trtvideo", "vs-mlrt", "TheAnimeScripter"}
     report_dir = tmp_path / "artefacts/quality/report"
-    assert metric_directories == [
-        (report_dir / candidate, metric)
-        for candidate in ("vstrt", "tas")
-        for metric in ("psnr", "ssim")
-    ]
+    assert metric_directories == [report_dir / "vstrt", report_dir / "tas"]
     assert crop_directories == {
         "trtvideo": report_dir / "crops/trtvideo",
         "vs-mlrt": report_dir / "crops/vstrt",

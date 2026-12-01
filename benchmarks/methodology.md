@@ -435,7 +435,8 @@ Product-output parity uses one separate canonical retained-output run per
 implementation. These runs use the workload warmup and the complete 1000-frame
 canonical clip, independently of the shorter performance window, and are not
 included in the rotated performance statistics. Each candidate MP4 is compared
-with the project MP4 through complete FFmpeg decode passes:
+with the project MP4 in one FFmpeg pass. Both metrics receive the same decoded
+frames and stop at the shorter input rather than repeating its last frame:
 
 ```text
 average PSNR >= 35 dB
@@ -448,6 +449,8 @@ inspection. Two normalized crop rectangles are fixed in the workload manifest:
 the center quarter and an upper-left quarter. FFmpeg decodes each product once
 to generate its complete crop matrix. Run manifests, metric logs/statistics,
 MP4 hashes, and every PNG crop are hashed in `product-output-parity.json`.
+Each metric retains its own per-frame stats file; both reference the same
+FFmpeg process log for that comparison.
 
 `make -C benchmarks quality-gates` runs tensor quality and product-output
 quality. The campaign aggregator verifies all three reports against the

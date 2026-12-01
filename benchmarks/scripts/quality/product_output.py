@@ -151,20 +151,13 @@ def validate_evidence_set(
             raise ProductOutputError("vs-mlrt changed the shared engine")
 
 
-def build_metric_command(
-    reference: Path,
-    candidate: Path,
-    *,
-    metric: str,
-    stats_path: Path,
-) -> list[str]:
-    """Build one complete two-input FFmpeg quality decode."""
-    if metric not in {"psnr", "ssim"}:
-        raise ProductOutputError(f"Unknown product-output metric: {metric}")
+def build_metrics_command(reference: Path, candidate: Path) -> list[str]:
+    """Decode each input once and feed the same frame pairs to both metrics."""
     filter_graph = (
-        "[0:v]settb=AVTB,setpts=PTS-STARTPTS[reference];"
-        "[1:v]settb=AVTB,setpts=PTS-STARTPTS[candidate];"
-        f"[reference][candidate]{metric}=stats_file={stats_path}"
+        "[0:v]settb=AVTB,setpts=PTS-STARTPTS,split=2[rp][rs];"
+        "[1:v]settb=AVTB,setpts=PTS-STARTPTS,split=2[cp][cs];"
+        "[rp][cp]psnr=stats_file=psnr.stats.log:shortest=1[p];"
+        "[rs][cs]ssim=stats_file=ssim.stats.log:shortest=1[s]"
     )
     return [
         "ffmpeg",
@@ -173,11 +166,15 @@ def build_metric_command(
         "-loglevel",
         "info",
         "-i",
-        str(reference),
+        str(reference.resolve()),
         "-i",
-        str(candidate),
+        str(candidate.resolve()),
         "-filter_complex",
         filter_graph,
+        "-map",
+        "[p]",
+        "-map",
+        "[s]",
         "-an",
         "-sn",
         "-dn",
@@ -203,56 +200,51 @@ def parse_metric_log(metric: str, value: str) -> dict[str, Any]:
     return {"all": float(result)}
 
 
-def run_metric(
+def run_metrics(
     reference: Path,
     candidate: Path,
     *,
-    metric: str,
     output_dir: Path,
     expected_frames: int,
     root: Path,
-) -> dict[str, Any]:
-    """Run one complete decoded MP4 metric and retain its raw statistics."""
-    stats_path = output_dir / f"{metric}.stats.log"
-    log_path = output_dir / f"{metric}.ffmpeg.log"
-    command = build_metric_command(
-        reference,
-        candidate,
-        metric=metric,
-        stats_path=stats_path,
-    )
+) -> dict[str, dict[str, Any]]:
+    """Retain separate per-frame evidence and a shared process log for each pair."""
+    log_path = output_dir / "metrics.ffmpeg.log"
     with log_path.open("w", encoding="utf-8") as log:
         try:
             result = subprocess.run(
-                command,
+                build_metrics_command(reference, candidate),
+                cwd=output_dir,
                 stdout=subprocess.DEVNULL,
                 stderr=log,
                 text=True,
                 check=False,
             )
         except OSError as exc:
-            raise ProductOutputError(f"Cannot start FFmpeg {metric}: {exc}") from exc
+            raise ProductOutputError(f"Cannot start FFmpeg metrics: {exc}") from exc
     if result.returncode != 0:
-        raise ProductOutputError(f"FFmpeg {metric} failed; see {log_path}")
-    if not stats_path.is_file():
-        raise ProductOutputError(f"FFmpeg {metric} did not create {stats_path}")
-    frame_count = sum(
-        1 for line in stats_path.read_text(encoding="utf-8").splitlines() if line.strip()
-    )
-    if frame_count != expected_frames:
-        raise ProductOutputError(
-            f"FFmpeg {metric} compared {frame_count} frames, expected {expected_frames}"
-        )
-    metrics = parse_metric_log(metric, log_path.read_text(encoding="utf-8"))
-    metrics.update(
-        {
+        raise ProductOutputError(f"FFmpeg metrics failed; see {log_path}")
+    summaries = log_path.read_text(encoding="utf-8")
+    log_sha256 = sha256_file(log_path)
+    metrics = {}
+    for metric in ("psnr", "ssim"):
+        stats_path = output_dir / f"{metric}.stats.log"
+        if not stats_path.is_file():
+            raise ProductOutputError(f"FFmpeg {metric} did not create {stats_path}")
+        with stats_path.open(encoding="utf-8") as stats:
+            frame_count = sum(1 for line in stats if line.strip())
+        if frame_count != expected_frames:
+            raise ProductOutputError(
+                f"FFmpeg {metric} compared {frame_count} frames, expected {expected_frames}"
+            )
+        metrics[metric] = {
+            **parse_metric_log(metric, summaries),
             "frames": frame_count,
             "stats_path": relative_artifact_path(stats_path, root),
             "stats_sha256": sha256_file(stats_path),
             "ffmpeg_log": relative_artifact_path(log_path, root),
-            "ffmpeg_log_sha256": sha256_file(log_path),
+            "ffmpeg_log_sha256": log_sha256,
         }
-    )
     return metrics
 
 
@@ -420,22 +412,14 @@ def compare_product_outputs(
         candidate_key = _CANDIDATE_DIRECTORIES[candidate.product]
         candidate_dir = output_dir / candidate_key
         candidate_dir.mkdir(parents=True, exist_ok=True)
-        psnr = run_metric(
+        metrics = run_metrics(
             reference.output_path,
             candidate.output_path,
-            metric="psnr",
             output_dir=candidate_dir,
             expected_frames=reference.frames,
             root=root,
         )
-        ssim = run_metric(
-            reference.output_path,
-            candidate.output_path,
-            metric="ssim",
-            output_dir=candidate_dir,
-            expected_frames=reference.frames,
-            root=root,
-        )
+        psnr, ssim = metrics["psnr"], metrics["ssim"]
         errors = []
         psnr_value = math.inf if psnr["exact"] else float(psnr["average_db"])
         if psnr_value < thresholds.psnr_min_db:
@@ -461,10 +445,7 @@ def compare_product_outputs(
                     root,
                 ),
                 "run_manifest_sha256": sha256_file(candidate.manifest_path),
-                "metrics": {
-                    "psnr": psnr,
-                    "ssim": ssim,
-                },
+                "metrics": metrics,
                 "status": "valid" if not errors else "invalid",
                 "errors": errors,
             }
