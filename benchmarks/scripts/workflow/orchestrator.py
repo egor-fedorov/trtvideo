@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.workflow.matrix import Selection, WorkflowMatrix
+from benchmarks.scripts.workflow.retry import archive_attempt
 
 GOALS = ("project", "comparative", "tuned", "diagnostics")
 COMPARATIVE_PROFILE = "upstream-default"
@@ -49,6 +50,7 @@ class Step:
     key: str
     label: str
     command: tuple[str, ...]
+    retry_output: Path | None = None
 
 
 def _make(
@@ -183,6 +185,7 @@ def _smoke_steps(
         steps.append(
             Step(
                 key=f"smoke:{selection.key}:project",
+                retry_output=root / output_root / "trtvideo" if options.resume else None,
                 label=f"Smoke-test project on {selection.key}",
                 command=_make(
                     benchmark_dir,
@@ -203,6 +206,7 @@ def _smoke_steps(
                 (
                     Step(
                         key=f"smoke:{selection.key}:vstrt",
+                        retry_output=root / output_root / "vstrt" if options.resume else None,
                         label=f"Smoke-test vstrt on {selection.key}",
                         command=_make(
                             benchmark_dir,
@@ -213,6 +217,7 @@ def _smoke_steps(
                     ),
                     Step(
                         key=f"smoke:{selection.key}:tas",
+                        retry_output=root / output_root / "tas" if options.resume else None,
                         label=f"Smoke-test TAS on {selection.key}",
                         command=_make(
                             benchmark_dir,
@@ -545,6 +550,8 @@ def run_plan(
         print(f"  {_format_command(step.command)}", flush=True)
         if dry_run:
             continue
+        if step.retry_output is not None:
+            archive_attempt(step.retry_output)
         executor(step.command, root)
         assert state is not None
         state.complete(step.key)

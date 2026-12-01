@@ -186,6 +186,34 @@ def test_resume_skips_only_successfully_recorded_steps(tmp_path: Path) -> None:
     assert resumed.completed_keys == {"first", "second"}
 
 
+@pytest.mark.parametrize("old", ["partial", "invalid", "valid"])
+def test_unjournaled_smoke_is_archived_then_rerun(tmp_path, old):
+    plan = build_plan(
+        root=tmp_path,
+        matrix=load_workflow_matrix(MATRIX_PATH),
+        options=WorkflowOptions(
+            goal="tuned", workload_key="span", variant_name="720p", resume=True
+        ),
+    )
+    step = next(s for s in plan if s.key.startswith("smoke:"))
+    dest = step.retry_output
+    dest.mkdir(parents=True)
+    evidence = "log" if old == "partial" else "suite.json"
+    (dest / evidence).write_text(old)
+    state = WorkflowState.open(tmp_path / "state.json", context={}, resume=False)
+    calls = []
+
+    def execute(command, root):
+        assert not dest.exists()
+        calls.append(command)
+
+    for dry_run in [True, False, False]:
+        run_plan([step], root=tmp_path, state=state, dry_run=dry_run, executor=execute)
+    assert calls == [step.command]
+    (saved,) = (dest.parent / ".retries").glob(f"*/{evidence}")
+    assert saved.read_text() == old
+
+
 def test_resume_rejects_different_context(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
     state = WorkflowState.open(
