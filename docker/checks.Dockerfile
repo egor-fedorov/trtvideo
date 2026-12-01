@@ -28,11 +28,13 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv pip install --python "${VIRTUAL_ENV}" -r /tmp/requirements.txt && \
     rm /tmp/requirements.txt
 
-COPY README.md ./
+COPY README.md LICENSE ./
 COPY src/ src/
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    uv pip install --python "${VIRTUAL_ENV}" --no-deps . && \
+    cmp LICENSE "${VIRTUAL_ENV}"/lib/python*/site-packages/trtvideo-*.dist-info/licenses/LICENSE
+
 COPY stubs/ stubs/
 COPY benchmarks/ benchmarks/
 COPY tests/ tests/
 COPY --chmod=755 benchmarks/bin/benchmark-trtvideo /usr/local/bin/benchmark-trtvideo
-RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
-    uv pip install --python "${VIRTUAL_ENV}" --no-deps .
