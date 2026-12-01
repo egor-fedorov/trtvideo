@@ -53,6 +53,9 @@ jobs:
       - name: Run Ruff
         run: make lint
 
+      - name: Run ShellCheck
+        run: make lint-shell
+
       - name: Run mypy
         run: make typecheck-mypy
 

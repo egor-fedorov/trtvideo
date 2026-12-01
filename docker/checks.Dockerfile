@@ -18,7 +18,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends ffmpeg
+    apt-get update && apt-get install -y --no-install-recommends ffmpeg shellcheck
 
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \

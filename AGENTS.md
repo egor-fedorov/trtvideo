@@ -15,7 +15,9 @@ or a GPU normally run in Docker on a remote GPU host.
 
 - `README.md` - public Docker workflow, CLI, and model preparation.
 - `docs/ARCHITECTURE.md` - inference, runtime, and video pipeline architecture.
-- `docs/TESTING.md` - test layers and the Docker-only quality gate.
+- `docs/TESTING.md` - test layers, Docker quality gate and release acceptance.
+- `docs/MODEL_CONTRACT.md` - model interfaces, compatibility checks and evidence.
+- `docs/LICENSING.md` - redistribution boundaries for images, models and assets.
 - `docs/ROADMAP.md` - concise current plan.
 - `docs/CHANGES.md` - notable changes and versioning rules.
 - `docs/PERFORMANCE_LOG.md` - measured performance changes.
@@ -60,8 +62,9 @@ make check
 ```
 
 After Python changes, run at least `ruff check .` through the development image.
-Before committing Python code, run the complete `make check` gate: Ruff, mypy, ty,
-compileall, and unit tests.
+Before committing Python code, run the complete `make check` gate. The
+[`check` target](Makefile) and the [quality gate guide](docs/TESTING.md#quality-gate)
+define its current coverage.
 
 GPU/runtime smoke tests and benchmarks run on a GPU host. Commands and acceptance
 criteria are documented in `README.md` and `docs/TESTING.md`.

@@ -81,6 +81,11 @@ format-check:
 lint: format-check
 	$(DOCKER_RUN) $(DEV_IMAGE) ruff check .
 
+.PHONY: lint-shell
+lint-shell:
+	git ls-files -z -- '*.sh' benchmarks/bin/benchmark-trtvideo | \
+		xargs -0 $(DOCKER_RUN) $(DEV_IMAGE) shellcheck --
+
 typecheck: typecheck-mypy typecheck-ty typecheck-contracts
 
 typecheck-mypy:
@@ -146,7 +151,7 @@ cli-smoke:
 	$(call cli_help_check,prepare-compatibility-input)
 	$(call cli_help_check,build-engine)
 
-check: lint typecheck-mypy typecheck-ty compile test cli-smoke figures-check
+check: lint lint-shell typecheck-mypy typecheck-ty compile test cli-smoke figures-check
 
 shell:
 	$(DOCKER_RUN) -it $(DEV_IMAGE) bash

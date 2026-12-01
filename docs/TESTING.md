@@ -297,6 +297,8 @@ make check
 
 `make format` applies Ruff import sorting and Black-compatible formatting.
 `make lint` checks both formatting and Ruff lint rules without changing files.
+`make lint-shell` runs ShellCheck from the checks image on tracked shell
+scripts, including the extensionless benchmark entry point.
 The opt-in end-to-end timestamp regression builds a small TensorRT engine and
 generates its own inputs. It checks every video PTS and copied audio packet,
 H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode.
@@ -365,7 +367,7 @@ directories (including affected `__pycache__` directories) or use a fresh
 checkout. Do not run `sudo make check` or change permissions on the whole repository.
 
 On pull requests and pushes to `main`, the `checks` job builds the same image
-and runs Ruff, mypy, ty, the native API typing contracts, compileall, unit and
+and runs Ruff, ShellCheck, mypy, ty, the native API typing contracts, compileall, unit and
 GPU-free integration tests, CLI smoke and benchmark-figure checks. It also
 rehearses release promotion on the runner host, without GHCR credentials.
 The `python-package` job builds and tests the lightweight wheel and sdist.
@@ -452,8 +454,8 @@ instruction to overwrite it. To exercise failure and retry without a GitHub
 release or GHCR access, run `python3 tests/release/check_promotion.py -v` on a
 Linux Docker host with Buildx and Make. CI runs this same command on the host
 so the checks container does not need the Docker socket. It uses a disposable
-loopback registry and tiny image indexes. Only the GPU gate and the GitHub
-latest-release lookup are simulated; no release images or public tags are written.
+loopback registry and tiny image indexes. The GPU gate and GitHub latest-release
+lookup are simulated; no release images or public tags are written.
 
 ### PyPI Publication
 

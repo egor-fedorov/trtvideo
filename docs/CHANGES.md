@@ -123,7 +123,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - CLI smoke checks print compact success lines instead of full help text;
   failed commands retain their captured output and stop the check.
 - `make test` and the test stage of `make check` show GPU-free test progress
-  by file and report one total duration for the pytest session.
+  by file and report one total duration for the pytest session. The lightweight
+  gate also tests ONNX precision detection and lints shell scripts with ShellCheck.
 - GHCR release tags now point to production and model-tools images only after
   both candidates pass GPU checks by digest and the production codec-package
   record is ready. Rehearse the GPU checks locally
