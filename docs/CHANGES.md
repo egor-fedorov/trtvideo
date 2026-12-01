@@ -82,7 +82,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   production CUDA/TensorRT/CV-CUDA/NVCodec frame path and TensorRT engine builder.
   Core runtime, HDR driver calls, builder, and profiler modules enforce stricter
   typing; positive and negative type-contract tests run in both environments and
-  lightweight CI.
+  lightweight CI. The full audit also checks the local CUDA call signatures
+  against the installed driver, runtime, and NVRTC Python bindings without a GPU.
 
 ### Changed
 

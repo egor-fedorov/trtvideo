@@ -371,8 +371,9 @@ nonzero exit code for the whole file. These tests live in `tests/typing/`, never
 execute native libraries, and run as part of `make typecheck`, `make check`, the
 full-dependency audit, and CI.
 
-The runtime, production frame processor/pipeline, engine builder, and profiler
-also enable stricter mypy rules: missing function annotations, bare generics,
+The runtime, production frame processor/pipeline (including HDR kernels), HDR
+and timestamped output tracks, engine builder, and profiler also enable stricter
+mypy rules: missing function annotations, bare generics,
 explicit `Any`, and returning `Any` from typed functions are errors. The builder
 keeps native imports lazy, so CLI help and pure-Python tests still work without
 TensorRT. The profiler's reusable event tuple and summary fields retain their types;
@@ -436,12 +437,15 @@ access. Runtime driver readiness is still checked separately with `trtvideo doct
 
 The audit first requires the full dependency set to be installed and prints its
 versions. It then runs both checkers with the existing project configuration,
-even if one fails, and preserves a nonzero exit status on failure. It is an
-opt-in diagnostic, not part of `make check` or the lightweight CI gate.
+even if one fails, and preserves a nonzero exit status on failure. After the
+static checks pass, `mypy.stubtest` compares the declared CUDA API against the
+installed driver, runtime and NVRTC modules. This is an opt-in diagnostic,
+not part of `make check` or the lightweight CI gate.
 
-The native libraries do not supply the needed static declarations. The local
-stubs describe only the API used by the production pipeline, not the complete
-vendor SDKs. Core tensors, streams, CUDA event results, decoder frames, and
+The local stubs describe the subset and buffer contracts used by the
+production pipeline. They are not copies of complete vendor SDKs; see the
+[sources and coverage](../stubs/README.md) for what each wheel actually supplies.
+Core tensors, streams, CUDA event results, decoder frames, and
 timestamped NVENC packets retain their types through the frame path. TensorRT network,
 parser, builder config, optimization profiles, timing cache, and serialized
 buffers are covered as well. Native callables are bound directly where needed,
