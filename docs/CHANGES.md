@@ -154,6 +154,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Fixed
 
+- Ignore embedded cover art when selecting the source video for inference
+  or preparing a custom compatibility input.
 - Engine builds honor the same visible GPU index as processing. Demo engines
   and builder timing caches verify the GPU and runtime before reuse; demo no
   longer rebuilds a cached engine in response to unrelated processing errors.

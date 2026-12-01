@@ -10,6 +10,56 @@ from onnx import TensorProto, helper, numpy_helper
 WIDTH, HEIGHT = 320, 192
 
 
+def add_leading_cover(source: Path, output: Path) -> None:
+    """Keep the original A/V packets, but make ffprobe enumerate the cover first."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(source),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=64x64:d=0.04",
+            "-map",
+            "0:V:0",
+            "-map",
+            "1:v",
+            "-map",
+            "0:a",
+            "-c",
+            "copy",
+            "-c:v:1",
+            "mjpeg",
+            "-disposition:v:1",
+            "attached_pic",
+            str(output),
+        ],
+        check=True,
+    )
+
+    def boxes(data):
+        while data:
+            size = int.from_bytes(data[:4], "big")
+            assert 8 <= size <= len(data)
+            yield data[4:8], data[:size]
+            data = data[size:]
+
+    # MOV writes cover art in moov/udta after the tracks regardless of -map order.
+    # Reorder only children of moov; every media offset and box size stays valid.
+    result = bytearray()
+    for kind, box in boxes(output.read_bytes()):
+        if kind == b"moov":
+            children = sorted(
+                boxes(box[8:]), key=lambda child: {b"mvhd": 0, b"udta": 1}.get(child[0], 2)
+            )
+            box = box[:8] + b"".join(child for _, child in children)
+        result.extend(box)
+    output.write_bytes(result)
+
+
 def make_model(path: Path, *, scale: int = 1, half: bool = False) -> None:
     dtype = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     src = helper.make_tensor_value_info("input", dtype, [1, 3, HEIGHT, WIDTH])

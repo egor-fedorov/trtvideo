@@ -116,7 +116,11 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     if not isinstance(streams, list):
         raise VideoProbeError("FFprobe output does not contain a stream list")
     for stream in streams:
-        if isinstance(stream, dict) and stream.get("codec_type") == "video":
+        if (
+            isinstance(stream, dict)
+            and stream.get("codec_type") == "video"
+            and not stream.get("disposition", {}).get("attached_pic")
+        ):
             info = _video_metadata(stream, container_bit_rate)
             format_tags = format_payload.get("tags", {})
             if (
@@ -130,7 +134,7 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
             ):
                 return replace(info, mp4_copy_candidate=True)
             return info
-    raise VideoProbeError("No video stream found")
+    raise VideoProbeError("No video stream found (attached pictures are not processed)")
 
 
 def _packet_times(path: Path, interval: str) -> list[dict[str, Any]]:
@@ -140,7 +144,7 @@ def _packet_times(path: Path, interval: str) -> list[dict[str, Any]]:
             "-v",
             "error",
             "-select_streams",
-            "v:0",
+            "V:0",
             "-read_intervals",
             interval,
             "-show_packets",

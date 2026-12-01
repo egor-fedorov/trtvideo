@@ -17,7 +17,7 @@ import numpy as np
 import PyNvVideoCodec as nvc
 from check_binding_strides import _copy_planes
 from cuda.bindings import runtime as cudart
-from hdr_fixtures import HEIGHT, WIDTH, make_clip, make_model, planes
+from hdr_fixtures import HEIGHT, WIDTH, add_leading_cover, make_clip, make_model, planes
 
 from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
@@ -26,7 +26,7 @@ from trtvideo.video.color import ColorContractError
 from trtvideo.video.hdr import HLG, PQ, hdr_contract
 from trtvideo.video.hevc_hdr import StaticHdr, inspect_hdr, with_static_sei
 from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor, surface_layout
-from trtvideo.video.probe import probe_video
+from trtvideo.video.probe import last_frame_end, probe_video
 
 
 def command(*args: str | Path) -> bytes:
@@ -497,6 +497,101 @@ class HdrColorTest(unittest.TestCase):
                 ):
                     NvcodecPipeline(config).run()
                 self.assertEqual(out.read_bytes(), b"previous output")
+
+    def test_cover_before_hdr_video(self) -> None:
+        original = self.root / "pq.mp4"
+        covered = self.root / "cover-first.mp4"
+        add_leading_cover(original, covered)
+
+        def inventory(path):
+            streams = json.loads(
+                command("ffprobe", "-v", "error", "-show_streams", "-of", "json", path)
+            )["streams"]
+            return [(s["codec_name"], s["disposition"]["attached_pic"]) for s in streams]
+
+        self.assertEqual(inventory(covered), [("mjpeg", 1), ("hevc", 0), ("aac", 0)])
+        info = probe_video(covered)
+        self.assertEqual((info.width, info.height, info.nb_frames), (WIDTH, HEIGHT, 12))
+        self.assertEqual(inspect_hdr(covered), inspect_hdr(original))
+
+        packets = json.loads(
+            command(
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "packet=pts,duration",
+                "-of",
+                "json",
+                covered,
+            )
+        )["packets"]
+        last = max(packets, key=lambda packet: packet["pts"])
+        self.assertEqual(
+            last_frame_end(covered, replace(info, duration_ts=None), last["pts"]),
+            last["pts"] + last["duration"],
+        )
+
+        hashes = []
+        for source in (original, covered):
+            out = self.root / f"{source.stem}-without-cover.mp4"
+            command(
+                "trtvideo",
+                "--engine",
+                self.root / "pq.engine",
+                "--input",
+                source,
+                "--output",
+                out,
+                "--hdr-mode",
+                "preserve",
+                "--codec",
+                "hevc",
+                "--max-frames",
+                "9",
+                "--bitrate-mbps",
+                "10",
+                "--quiet",
+            )
+            self.assertEqual(inventory(out), [("hevc", 0), ("aac", 0)])
+            result = probe_video(out)
+            self.assertEqual(
+                (
+                    result.width,
+                    result.height,
+                    result.nb_frames,
+                    result.pix_fmt,
+                    result.color_range,
+                    result.color_space,
+                    result.color_transfer,
+                    result.color_primaries,
+                ),
+                (WIDTH, HEIGHT, 9, "yuv420p10le", "tv", "bt2020nc", PQ, "bt2020"),
+            )
+            self.assertGreater(result.video_bit_rate, 0)
+            self.assertEqual(timeline(out), timeline(original)[:9])
+            self.assertEqual(inspect_hdr(out).mastering, inspect_hdr(original).mastering)
+            hashes.append(
+                command(
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    out,
+                    "-map",
+                    "0:V:0",
+                    "-map",
+                    "0:a:0",
+                    "-c",
+                    "copy",
+                    "-f",
+                    "framehash",
+                    "-",
+                )
+            )
+        self.assertEqual(hashes[0], hashes[1])
 
     def test_chroma_location_and_sar_in_hevc_bitstream(self) -> None:
         clip = self.root / "topleft.mp4"
