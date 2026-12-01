@@ -5,6 +5,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from trtvideo.video.color import ColorContractError
+from trtvideo.video.hdr import release_after
 from trtvideo.video.hevc_hdr import StaticHdr, with_static_sei
 from trtvideo.video.nvcodec.encoder import NvencPacket
 from trtvideo.video.output.timed_track import TimedVideoTrack
@@ -37,7 +38,7 @@ def signal_static_hdr(
     base = Fraction(demux.GetTimebaseNum(), demux.GetTimebaseDen())
     out = TimedVideoTrack(destination, "hevc", width, height, rate, base)
     count = 0
-    try:
+    with release_after(out.close):
         for packet in demux:
             if not packet.bsl:
                 continue
@@ -55,8 +56,6 @@ def signal_static_hdr(
                 packet.duration,
             )
             count += 1
-    finally:
-        out.close()
-    if count != expected_frames:
-        raise ColorContractError(f"Remuxed {count}/{expected_frames} HDR packets")
+        if count != expected_frames:
+            raise ColorContractError(f"Remuxed {count}/{expected_frames} HDR packets")
     return destination
