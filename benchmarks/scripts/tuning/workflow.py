@@ -1125,6 +1125,8 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
             "TAS_ARGS": winners["tas"].runner_arguments(),
             "MODEL_SPACE_DIR": paths.relative(tensor_quality_dir),
             "PRODUCT_OUTPUT_DIR": paths.relative(product_output_dir),
+            "PREFLIGHT_TENSOR_SOURCE": "",
+            "PREFLIGHT_PRODUCT_SOURCE": "",
         }
         selection_sha = _sha256(paths.sweep_dir / "selection.json")
 

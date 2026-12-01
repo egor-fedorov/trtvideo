@@ -116,17 +116,28 @@ def context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[argparse.N
 
 
 def _gate_files(
-    directory: Path, root: Path, identity: dict, profile: dict, mode: str = "valid"
+    directory: Path,
+    root: Path,
+    identity: dict,
+    profile: dict,
+    mode: str = "valid",
+    tensor_controls: Path | None = None,
+    product_controls: Path | None = None,
 ) -> int:
     workload = json.loads((root / identity["files"]["workload_manifest"]["path"]).read_text())
     tensor_dir = directory / "tensor-quality"
-    reference = tensor_dir / "production/trtvideo/manifest.json"
+    reference = (tensor_controls or tensor_dir) / "production/trtvideo/manifest.json"
     captures: dict[tuple[str, str], Path] = {}
     for stage, implementations in (
         ("production", preflight.PRODUCTS),
         ("inference", ("vstrt", "tas")),
     ):
         for implementation in implementations:
+            if tensor_controls and implementation != "tas":
+                path = tensor_controls / stage / implementation / "manifest.json"
+                assert path.is_file()
+                captures[(stage, implementation)] = path
+                continue
             path = tensor_dir / stage / implementation / "manifest.json"
             scope = (
                 "production-reference"
@@ -273,43 +284,52 @@ def _gate_files(
     crops = {}
     errors = []
     for implementation, product in preflight.PRODUCTS.items():
-        path = product_dir / implementation / "run-01/manifest.json"
-        output = _file(path.parent / "output.mp4")
+        base = (product_controls or product_dir) if implementation != "tas" else product_dir
+        path = base / implementation / "run-01/manifest.json"
+        output = path.parent / "output.mp4"
+        if base == product_dir:
+            _file(output)
         engine_hash = identity["files"]["tas_engine" if implementation == "tas" else "engine"][
             "sha256"
         ]
-        _json(
-            path,
-            {
-                "status": "invalid" if mode == "thermal" and implementation == "tas" else "valid",
-                "errors": ["Invalid throttle reasons observed: sw_thermal_slowdown"]
-                if mode == "thermal"
-                else [],
-                "product": product,
-                "workload_id": identity["workload_id"],
-                "variant": identity["variant"],
-                "parameters": {
-                    "frames": 1000,
-                    "encoder": NvencCbrContract(bitrate_bps=35_000_000, gop_frames=24).as_dict(),
-                    **preflight._expected_profile(implementation, profile),
-                },
-                "assets": {
-                    "input": {"sha256": identity["files"]["input"]["sha256"]},
-                    "onnx": {"sha256": identity["files"]["onnx"]["sha256"]},
-                    "engine": {"sha256": engine_hash},
-                },
-                "environment": {
-                    **copy.deepcopy(identity["environment"]),
-                    "image": {
-                        "id": identity["images"][implementation]["id"],
-                        "source_dirty": "0",
-                        "repository_revision": identity["repository_revision"],
-                    },
-                },
-                "reproducibility": {"publishable": True},
-                "measured": {"validation": {"valid": True}, "output": _record(output, root)},
+        manifest = {
+            "status": "invalid" if mode == "thermal" and implementation == "tas" else "valid",
+            "errors": ["Invalid throttle reasons observed: sw_thermal_slowdown"]
+            if mode == "thermal"
+            else [],
+            "product": product,
+            "workload_id": identity["workload_id"],
+            "variant": identity["variant"],
+            "parameters": {
+                "frames": 1000,
+                "warmup_frames": workload["benchmark"]["warmup_frames"],
+                "encoder": NvencCbrContract(bitrate_bps=35_000_000, gop_frames=24).as_dict(),
+                **preflight._expected_profile(implementation, profile),
             },
-        )
+            "assets": {
+                "input": {"sha256": identity["files"]["input"]["sha256"]},
+                "onnx": {"sha256": identity["files"]["onnx"]["sha256"]},
+                "engine": {"sha256": engine_hash},
+            },
+            "environment": {
+                **copy.deepcopy(identity["environment"]),
+                "image": {
+                    "id": identity["images"][implementation]["id"],
+                    "source_dirty": "0",
+                    "repository_revision": identity["repository_revision"],
+                },
+            },
+            "reproducibility": {"publishable": True},
+            "measured": {
+                "validation": {"valid": True},
+                "output": _record(output, root),
+                "metrics": {"nvml": {"valid": True, "errors": []}},
+            },
+        }
+        if base == product_dir:
+            _json(path, manifest)
+        else:
+            assert path.is_file()
         entry = {
             "implementation": product,
             "engine_sha256": engine_hash,
@@ -323,8 +343,8 @@ def _gate_files(
             metrics = {}
             bad = mode == "product" and implementation == "tas"
             for name in ("psnr", "ssim"):
-                stats = _file(path.parent / f"{name}.stats")
-                log = _file(path.parent / f"{name}.log")
+                stats = _file(product_dir / implementation / f"{name}.stats")
+                log = _file(product_dir / implementation / f"{name}.log")
                 metrics[name] = {
                     "stats_path": str(stats.relative_to(root)),
                     "stats_sha256": sha256_file(stats),
@@ -346,7 +366,7 @@ def _gate_files(
             )
         crops[product] = []
         for crop in workload["quality"]["product_output"]["crops"]:
-            crop_path = _file(path.parent / f"{crop['name']}.png")
+            crop_path = _file(product_dir / "crops" / implementation / f"{crop['name']}.png")
             crops[product].append(
                 {**_record(crop_path, root), "frame_index": 0, "crop": crop["name"]}
             )
@@ -396,7 +416,17 @@ def _runner(
             == f"--decode-method {profile['decode_method']} --writer {profile['writer']}"
         )
         code = _gate_files(
-            directory, root, identity, profile, (modes or {}).get(candidate_id, "valid")
+            directory,
+            root,
+            identity,
+            profile,
+            (modes or {}).get(candidate_id, "valid"),
+            root / variables["PREFLIGHT_TENSOR_SOURCE"]
+            if variables["PREFLIGHT_TENSOR_SOURCE"]
+            else None,
+            root / variables["PREFLIGHT_PRODUCT_SOURCE"]
+            if variables["PREFLIGHT_PRODUCT_SOURCE"]
+            else None,
         )
         return subprocess.CompletedProcess(command, code)
 
@@ -472,6 +502,83 @@ def test_quality_failure_disqualifies_only_tas_configuration(
     assert report["profiles"]["tas-cpu-ffmpeg"]["status"] == "disqualified"
     assert report["eligible_candidates"] == list(preflight.PROFILES)[1:]
     assert preflight.load_preflight_report(_report_path(args), root=Path(args.root)) == report
+
+
+@pytest.mark.parametrize("first_outcome", ["valid", "inference", "product"])
+def test_profiles_reference_the_first_verified_owner_per_stage(context, monkeypatch, first_outcome):
+    args, _ = context
+    root = Path(args.root)
+    first, second, *rest = preflight.PROFILES
+    _runner(monkeypatch, context, {first: first_outcome})
+    profiles = preflight.run_preflight(args)["profiles"]
+    directory = _report_path(args).parent
+    product_owner = second if first_outcome == "inference" else first
+    assert profiles[first]["control_sources"] == {}
+    for candidate in (second, *rest):
+        sources = profiles[candidate]["control_sources"]
+        assert sources["tensor-quality"] == profiles[first]["result"]
+        assert not (directory / candidate / "tensor-quality/production/trtvideo").exists()
+        assert not (directory / candidate / "tensor-quality/inference/vstrt").exists()
+        if candidate != product_owner:
+            assert sources["product-output"] == profiles[product_owner]["result"]
+            assert not (directory / candidate / "product-output/vstrt/run-01").exists()
+        product = json.loads(
+            (root / profiles[candidate]["evidence"]["product_output"]["path"]).read_text()
+        )
+        assert (
+            root / product["reference"]["run_manifest"]
+            == directory / product_owner / "product-output/trtvideo/run-01/manifest.json"
+        )
+        assert (
+            root / product["comparisons"][1]["run_manifest"]
+            == directory / candidate / "product-output/tas/run-01/manifest.json"
+        )
+
+
+@pytest.mark.parametrize(
+    "relative",
+    ["tensor-quality/inference/vstrt/output.f32", "product-output/trtvideo/run-01/output.mp4"],
+)
+def test_shared_control_change_stops_before_next_make(context, monkeypatch, relative):
+    args, _ = context
+    calls = _runner(monkeypatch, context)
+    original = preflight._load_profile
+
+    def verified_then_changed(path, **kwargs):
+        result = original(path, **kwargs)
+        (path.parent / relative).write_bytes(b"changed")
+        return result
+
+    monkeypatch.setattr(preflight, "_load_profile", verified_then_changed)
+    with pytest.raises(preflight.PreflightError, match="SHA256 changed"):
+        preflight.run_preflight(args)
+    assert calls == ["tas-cpu-ffmpeg"]
+
+
+def test_legacy_self_contained_report_verifies_without_shared_controls(context):
+    args, identity = context
+    root = Path(args.root)
+    path = _report_path(args)
+    profiles = {}
+    for key, profile in preflight.PROFILES.items():
+        directory = path.parent / key
+        assert _gate_files(directory, root, identity, profile) == 0
+        result = preflight._profile_result(
+            directory, root=root, identity=identity, candidate_id=key, returncode=0
+        )
+        assert result["schema_version"] == 1 and "control_sources" not in result
+        _json(directory / "result.json", result)
+        profiles[key] = {**result, "result": _record(directory / "result.json", root)}
+    legacy = {
+        "schema_version": 1,
+        "document_type": "tas-quality-preflight",
+        "identity": identity,
+        "status": "valid",
+        "profiles": profiles,
+        "eligible_candidates": list(profiles),
+    }
+    _json(path, legacy)
+    assert preflight.load_preflight_report(path, root=root) == legacy
 
 
 @pytest.mark.parametrize(

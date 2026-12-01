@@ -239,6 +239,17 @@ or an inferred extremum. A verified CUDA OOM is a resource limit of that I/O
 configuration only; invalid thermal conditions are still fatal measurement
 errors, not grounds to choose a different configuration.
 
+Within one preflight the trtvideo reference and single-stream, graph-off
+vs-mlrt control do not depend on TAS I/O. The first completed tensor gate
+owns their captures; the first completed product gate owns their retained
+MP4s. Later profiles reference the owners' hashed result files, without
+copying captures or rewriting run manifests. Only a verified control can
+be reused, even if TAS itself was disqualified. Each TAS profile still runs
+its own captures, retained output (when inference passed), and comparisons.
+No controls are shared across workload variants, sessions, or the independent
+winner check. Completed schema-1 preflights remain readable as self-contained
+evidence; do not mix partially completed layouts.
+
 During the 300-frame RealESRGAN reconnaissance pass, NVENC rate control does not
 reliably converge. The observed bitrate is recorded but not validated. The
 search assumes that residual NVENC workload differences do not change the

@@ -689,6 +689,35 @@ def test_publication_rejects_changed_tas_preflight(tas_evidence: EvidenceSource)
         publish(tas_evidence)
 
 
+@pytest.mark.parametrize("redirect", [False, True])
+def test_shared_preflight_requires_original_control_receipts(tas_evidence, redirect):
+    path = next(tas_evidence.root.glob("*/tas-preflight/preflight.json"))
+    report = json.loads(path.read_text())
+    report["schema_version"] = 2
+    sources = {}
+    for candidate_id, profile in report["profiles"].items():
+        profile.update(schema_version=2, control_sources=sources.copy())
+        if redirect and candidate_id == "tas-nvdec-nelux":
+            profile["control_sources"]["product-output"] = report["profiles"]["tas-cpu-nelux"][
+                "result"
+            ]
+        result_path = tas_evidence.resolve(profile["result"]["path"])
+        write_json(result_path, {key: value for key, value in profile.items() if key != "result"})
+        profile["result"] = artifact(tas_evidence, result_path)
+        if not sources:
+            sources = dict.fromkeys(("tensor-quality", "product-output"), profile["result"])
+    write_json(path, report)
+    selection_path = path.parent.parent / "selection.json"
+    selection = json.loads(selection_path.read_text())
+    selection["tas_preflight"] = artifact(tas_evidence, path)
+    write_json(selection_path, selection)
+    if redirect:
+        with pytest.raises(PublicationError, match="control source changed"):
+            publish(tas_evidence)
+    else:
+        assert publish(tas_evidence)["status"] == "valid"
+
+
 def test_candidate_resource_medians_come_from_the_matching_stage(
     tas_evidence: EvidenceSource,
 ) -> None:
