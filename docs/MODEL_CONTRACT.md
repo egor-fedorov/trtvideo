@@ -22,7 +22,7 @@ The production runtime accepts a TensorRT engine with this contract:
 | Property | Requirement |
 |---|---|
 | Task | Per-frame spatial super-resolution; no temporal state |
-| I/O count | Exactly one input and one output |
+| I/O count | Exactly one runtime input and one output. `build-engine` checks this after ONNX parsing, before compilation. Constant weights do not count as runtime inputs. |
 | Layout | RGB NCHW with linear TensorRT I/O |
 | Shape | `[1, 3, H, W] -> [1, 3, scale*H, scale*W]` |
 | Batch | Static batch 1 |

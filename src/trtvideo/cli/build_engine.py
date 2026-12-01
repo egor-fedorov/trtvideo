@@ -366,6 +366,13 @@ def build_engine(
         for i in range(parser.num_errors):
             print(f"  ONNX Parse Error: {parser.get_error(i)}")
         return False
+    num_inputs, num_outputs = network.num_inputs, network.num_outputs
+    if (num_inputs, num_outputs) != (1, 1):
+        print(
+            "  ERROR: trtvideo requires exactly one input and one output tensor; "
+            f"parsed network has inputs={num_inputs}, outputs={num_outputs}."
+        )
+        return False
 
     # Builder config
     config = builder.create_builder_config()

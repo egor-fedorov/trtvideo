@@ -174,6 +174,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   engine bindings now use packed rows and are checked before processing.
 - Failed `build-engine` rebuilds no longer overwrite a working engine, timing
   cache or manifest. A requested cache must be successfully serialized.
+- `build-engine` rejects networks without exactly one input and one output
+  before compilation instead of publishing an engine the video pipeline cannot use.
 - Compatibility resume verifies external ONNX weights and the physical GPU
   used for the run. Older journals require a new output directory.
 - `compatibility-check` reads the scale written by `export-onnx`. Dynamic

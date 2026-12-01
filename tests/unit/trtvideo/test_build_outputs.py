@@ -22,6 +22,7 @@ def build(tmp_path, monkeypatch, make_weighted_onnx):
     trt.DataType.FLOAT = "float"
     builder = trt.Builder.return_value
     network = builder.create_network.return_value
+    network.num_inputs = network.num_outputs = 1
     tensor = SimpleNamespace(name="input", shape=(1, 3, 4, 4), dtype="float")
     network.get_input.return_value = network.get_output.return_value = tensor
     config = builder.create_builder_config.return_value
