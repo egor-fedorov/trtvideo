@@ -15,6 +15,22 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - Single decode for product-output quality metrics
+
+On an i5-12400F with FFmpeg n9.1, comparing the retained RealESRGAN 1080p
+trtvideo and vs-mlrt outputs (120 frames at 3840x2160) took **2.615 s**
+with separate PSNR and SSIM passes on `633d115`, versus **1.352 s** with
+one decode per input. These are wall-time medians for the metric calls,
+including log collection, not inference FPS or total campaign time.
+
+After one unmeasured warmup pair, four pairs with alternating order took
+2.602/1.376, 2.615/1.350, 2.615/1.351 and 2.618/1.353 s (old/new).
+Every run returned 45.072569 dB PSNR and 0.992123 SSIM; each per-frame stats
+file was byte-identical across runs. Inputs were the `trtvideo/output.mp4`
+and `vstrt/output.mp4` under `artefacts/benchmarks/trt112-integration/realesrgan-1080p/120/`.
+The [FFmpeg integration test](../tests/integration/test_product_output_metrics.py)
+checks per-frame and aggregate parity without those local artifacts.
+
 ## 2026-12-01 - Skip the mastering-only HDR track rewrite
 
 HDR preserve now inserts known mastering-display metadata when the encoder
