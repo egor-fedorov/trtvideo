@@ -103,6 +103,14 @@ After the runtime upgrade, rerun quality gates and `diagnostics` as well as
 the updated runtime. Verify the target driver's compatibility with `doctor`
 and short GPU runs before committing to long measurements.
 
+After changing `uv.lock`, check the benchmark image itself, not just production:
+run `make -C benchmarks build`, then
+`docker run --rm --gpus all trtvideo:benchmark trtvideo doctor`.
+Build a SPAN 720p engine in that image on the target GPU and run a short Madrid
+clip through it. A decodable 1440p MP4 with the requested frame count exercises
+NVDEC, CV-CUDA, TensorRT and NVENC together; successful imports alone do not.
+This tests the project path, not competitor parity or publishable throughput.
+
 For a new TAS integration, begin with a SPAN 720p smoke and its full quality
 gates before renting a long campaign. Use `build-tas`, `build-tas-engine`, and
 `run-tas` for low-level diagnosis; `TAS_ENGINE` supplies the separately built
