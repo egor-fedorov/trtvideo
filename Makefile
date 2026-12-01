@@ -109,6 +109,10 @@ typecheck-runtime:
 		tensorrt cuda-bindings cvcuda-cu13 pynvvideocodec torch torchvision onnx \
 		onnxscript onnxruntime onnxconverter-common spandrel nvtx nvidia-ml-py mypy ty
 	$(MAKE) -k typecheck DEV_IMAGE="$(TYPECHECK_RUNTIME_IMAGE)"
+	$(DOCKER_RUN) $(TYPECHECK_RUNTIME_IMAGE) python3 -m mypy.stubtest \
+		--mypy-config-file pyproject.toml --ignore-missing-stub --ignore-disjoint-bases \
+		--allowlist stubs/cuda/stubtest-allowlist.txt \
+		cuda.bindings.driver cuda.bindings.runtime cuda.bindings.nvrtc
 
 compile:
 	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m compileall -q src/trtvideo benchmarks tests

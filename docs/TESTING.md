@@ -436,12 +436,15 @@ access. Runtime driver readiness is still checked separately with `trtvideo doct
 
 The audit first requires the full dependency set to be installed and prints its
 versions. It then runs both checkers with the existing project configuration,
-even if one fails, and preserves a nonzero exit status on failure. It is an
-opt-in diagnostic, not part of `make check` or the lightweight CI gate.
+even if one fails, and preserves a nonzero exit status on failure. After the
+static checks pass, `mypy.stubtest` compares the declared CUDA API against the
+installed driver, runtime and NVRTC modules. This is an opt-in diagnostic,
+not part of `make check` or the lightweight CI gate.
 
-The native libraries do not supply the needed static declarations. The local
-stubs describe only the API used by the production pipeline, not the complete
-vendor SDKs. Core tensors, streams, CUDA event results, decoder frames, and
+The local stubs describe the subset and buffer contracts used by the
+production pipeline. They are not copies of complete vendor SDKs; see the
+[sources and coverage](../stubs/README.md) for what each wheel actually supplies.
+Core tensors, streams, CUDA event results, decoder frames, and
 timestamped NVENC packets retain their types through the frame path. TensorRT network,
 parser, builder config, optimization profiles, timing cache, and serialized
 buffers are covered as well. Native callables are bound directly where needed,

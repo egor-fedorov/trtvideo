@@ -1,0 +1,6 @@
+# These opaque objects are returned by the SDK. We don't model their Cython
+# constructors (*args); don't suppress checks on the functions returning them.
+cuda\.bindings\.driver\.CUfunction\.__init__
+cuda\.bindings\.driver\.CUmodule\.__init__
+cuda\.bindings\.runtime\.cudaDeviceProp\.__init__
+cuda\.bindings\.nvrtc\.nvrtcProgram\.__init__

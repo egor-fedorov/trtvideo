@@ -3,8 +3,14 @@
 These project-local `.pyi` files describe the subset of native GPU APIs used by
 trtvideo's production frame path and engine builder. They are not replacement
 Python modules or complete vendor SDK typings. Both mypy and ty resolve them
-before installed untyped native packages, in the lightweight and full-dependency
-checks images.
+first in the lightweight and full-dependency checks images. The installed
+`cuda-bindings==13.5.0` wheel contains Cython extensions and `.pxd` files, but
+no `.pyi` or `py.typed`. Without the local declarations the checkers lose the
+distinction between a device pointer, a stream and an event. CV-CUDA 0.19
+does ship typings; our subset describes the structural buffers used by
+trtvideo rather than requiring the vendor's nominal `ExternalBuffer` type;
+the wheel also annotates `Tensor.cuda()` as `object`, which loses the fields
+we check on the exported CUDA Array Interface.
 They are not installed in the production wheel or added to runtime `PYTHONPATH`.
 
 ## Sources
@@ -30,6 +36,10 @@ follow the [CUDA Array Interface](https://nvidia.github.io/numba-cuda/user/cuda_
 and [DLPack](https://data-apis.org/array-api/latest/design_topics/data_interchange.html)
 contracts. The declarations cover the dense device buffers used here; for
 example, masked arrays and empty-array null pointers are not modeled.
+The codec stub likewise refers to the production `NvencPacket` typed dictionary.
+Both contract modules are importable without a native SDK. Keeping a single
+definition means a change to the packet or buffer is checked at its consumers;
+these stubs are not intended for use outside this checkout.
 
 ## Scope And Maintenance
 
@@ -52,10 +62,14 @@ example, masked arrays and empty-array null pointers are not modeled.
 - Codec declarations cover the device-memory threaded decoder and GPU encoder
   input used here. Encoder option dictionaries remain dynamically validated by
   the vendor API; static typing of `**kwargs` does not validate option names.
-- Dependency upgrades require reviewing signatures as well as rerunning
-  `make typecheck-runtime`. A checker using these stubs cannot by itself detect
-  a native API change. Remove local declarations if suitable vendor typings
-  become available, rather than shadowing them indefinitely.
+- `make typecheck-runtime` also runs mypy's `stubtest` against the installed CUDA
+  driver, runtime and NVRTC Python bindings, without initializing a device.
+  It checks the **declared** members and introspectable call signatures, not
+  the entire SDK, Cython class layout or native return values. The allowlist
+  covers only four unused constructors. On upgrades, review changed signatures
+  rather than widening the allowlist. TensorRT, PyNvVideoCodec and CV-CUDA
+  still need a separate signature review; remove local declarations when
+  vendor typings provide the same guarantees.
 
 Run `make typecheck-contracts` to verify concrete inferred return types and
 rejection of representative invalid calls at project/native boundaries. Keep
