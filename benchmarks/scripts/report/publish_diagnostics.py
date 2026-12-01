@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import sqlite3
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from benchmarks.scripts.runtime.environment import sha256_file
 
 CANONICAL_ROOT = PurePosixPath("artefacts/benchmarks/diagnostics")
 DEFAULT_OUTPUT = Path("benchmarks/results/rtx-3090/diagnostics.json")
@@ -48,7 +49,7 @@ def _load(path: Path) -> dict[str, Any]:
 
 def _digest(path: Path) -> str:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        return sha256_file(path)
     except OSError as exc:
         raise DiagnosticPublicationError(f"Cannot hash {path}: {exc}") from exc
 

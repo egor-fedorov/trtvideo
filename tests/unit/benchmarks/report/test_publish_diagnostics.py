@@ -1,3 +1,5 @@
+import hashlib
+import io
 import sqlite3
 from pathlib import Path
 
@@ -8,6 +10,7 @@ from benchmarks.scripts.report.publish_diagnostics import (
     CANONICAL_ROOT,
     DiagnosticPublicationError,
     EvidenceSource,
+    _digest,
     _merge_intervals,
     _overlap_duration,
     analyze_nsight_sqlite,
@@ -50,6 +53,26 @@ def _write_trace_database(path: Path) -> None:
 def test_interval_helpers_account_for_concurrent_work() -> None:
     assert _merge_intervals([(0, 5), (3, 8), (10, 12)]) == [(0, 8), (10, 12)]
     assert _overlap_duration([(0, 8), (10, 12)], [(4, 11)]) == 5
+
+
+def test_digest_uses_bounded_reads_through_the_last_partial_chunk(monkeypatch):
+    payload = b"raw trace record" * 200_000 + b"!"
+
+    class BoundedReader(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 < size < len(payload), "digest must not read the entire trace at once"
+            return super().read(size)
+
+    monkeypatch.setattr(Path, "open", lambda self, mode: BoundedReader(payload))
+    assert _digest(Path("trace.nsys-rep")) == hashlib.sha256(payload).hexdigest()
+
+
+def test_digest_preserves_empty_file_hash_and_reports_io_errors(tmp_path):
+    path = tmp_path / "trace.sqlite"
+    with pytest.raises(DiagnosticPublicationError, match="Cannot hash"):
+        _digest(path)
+    path.touch()
+    assert _digest(path) == hashlib.sha256(b"").hexdigest()
 
 
 def test_internal_artifact_alias_roundtrips_to_canonical_target(tmp_path):
