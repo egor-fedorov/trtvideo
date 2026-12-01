@@ -26,7 +26,16 @@ check_artifact() (
     cmp "$root/LICENSE" "$site"/trtvideo-*.dist-info/licenses/LICENSE
     cmp "$root/src/trtvideo/video/nvcodec/p010.cu" "$site/trtvideo/video/nvcodec/p010.cu"
     venv/bin/trtvideo --help >/dev/null
+    local version
+    version=$(venv/bin/python -c 'from importlib.metadata import version; print(version("trtvideo"))')
+    test "$(venv/bin/trtvideo --version)" = "trtvideo $version"
     venv/bin/build-engine --help >/dev/null
+    venv/bin/export-onnx --help >/dev/null
+    local status=0
+    venv/bin/export-onnx --output_dir exported 2>error || status=$?
+    test "$status" = 2
+    grep -Fq 'trtvideo[export]' error
+    test ! -e exported
     if venv/bin/trtvideo demo 2>error; then
         echo "$name base install unexpectedly ran the demo" >&2; exit 1
     fi
@@ -37,3 +46,10 @@ check_artifact() (
 check_artifact wheel --no-index "$out"/*.whl
 # The source install needs an isolated build backend, not runtime dependencies.
 check_artifact sdist --no-cache "$out"/*.tar.gz
+
+# These targets can install the base CLI but neither native runtime extra.
+wheels=("$out"/*.whl)
+for platform in x86_64-pc-windows-msvc aarch64-unknown-linux-gnu; do
+    uv pip install --no-config --python wheel/venv/bin/python --python-platform "$platform" \
+        --dry-run --no-index --no-cache "${wheels[0]}[gpu,demo]"
+done

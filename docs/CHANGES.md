@@ -65,6 +65,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Added native Linux x86_64 processing and demo installs with the `gpu` and
   `demo` Python extras. The environment doctor works without Docker and checks
   FFmpeg and ffprobe. Docker remains the benchmark and compatibility reference.
+- `trtvideo --version` prints the installed package version without initializing
+  the GPU. Running `export-onnx` without export dependencies now explains which
+  extra or Docker image to use before creating any output.
 - Stable GitHub releases now publish the GPU-tested Python wheel and its source
   distribution to PyPI through Trusted Publishing.
 - Added `trtvideo demo` to the model-tools image: run the sample upscale from

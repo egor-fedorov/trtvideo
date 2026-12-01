@@ -11,11 +11,11 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from trtvideo import package_version
 from trtvideo.artifacts import staged_outputs, write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
@@ -571,13 +571,6 @@ def _resolved_plan(
     )
 
 
-def _package_version() -> str:
-    try:
-        return version("trtvideo")
-    except PackageNotFoundError:
-        return "unknown"
-
-
 def _doctor_fingerprint(report: DoctorReport) -> dict[str, str]:
     wanted = {
         "GPU",
@@ -627,7 +620,7 @@ def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str,
         source = file_identity(options.source_artifact)
     return {
         "workflow_schema_version": WORKFLOW_SCHEMA_VERSION,
-        "package_version": _package_version(),
+        "package_version": package_version(),
         "image": {
             "reference": os.environ.get("TRTVIDEO_IMAGE_REF", "unknown"),
             "revision": os.environ.get("TRTVIDEO_BUILD_REVISION", "unknown"),

@@ -6,11 +6,11 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from trtvideo import package_version
 from trtvideo.artifacts import write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
@@ -56,13 +56,6 @@ class CompatibilityRequest:
     input_manifest: Path | None = None
 
 
-def _package_version() -> str:
-    try:
-        return version("trtvideo")
-    except PackageNotFoundError:
-        return "unknown"
-
-
 def _doctor_evidence(report: DoctorReport) -> dict[str, Any]:
     checks = []
     for check in report.checks:
@@ -86,7 +79,7 @@ def _doctor_evidence(report: DoctorReport) -> dict[str, Any]:
 def _image_evidence(reference: str) -> tuple[dict[str, str], list[str]]:
     raw_image = {
         "reference": reference,
-        "package_version": _package_version(),
+        "package_version": package_version(),
         "repository_revision": os.environ.get("TRTVIDEO_BUILD_REVISION", "unknown"),
         "source_dirty": os.environ.get("TRTVIDEO_BUILD_DIRTY", "unknown"),
         "base_reference": os.environ.get("TRTVIDEO_BASE_IMAGE", "unknown"),

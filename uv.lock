@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 resolution-markers = [
     "sys_platform != 'darwin'",
@@ -787,21 +787,19 @@ benchmark = [
     { name = "nvtx" },
 ]
 demo = [
-    { name = "cuda-bindings" },
-    { name = "cvcuda-cu13" },
+    { name = "cuda-bindings", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "cvcuda-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "onnx" },
-    { name = "onnxconverter-common" },
-    { name = "onnxruntime" },
-    { name = "onnxscript" },
-    { name = "pynvvideocodec" },
-    { name = "spandrel" },
+    { name = "onnx", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "onnxconverter-common", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "onnxruntime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "onnxscript", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "pynvvideocodec", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "spandrel", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "tensorrt-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
-    { name = "torchvision", version = "0.29.2", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
 docker = [
     { name = "cuda-bindings" },
@@ -821,12 +819,12 @@ export = [
     { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
 ]
 gpu = [
-    { name = "cuda-bindings" },
-    { name = "cvcuda-cu13" },
+    { name = "cuda-bindings", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "cvcuda-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "onnx" },
-    { name = "pynvvideocodec" },
+    { name = "onnx", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "pynvvideocodec", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "tensorrt-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
 
@@ -843,28 +841,28 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cuda-bindings", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu'", specifier = ">=13,<14" },
     { name = "cuda-bindings", marker = "extra == 'docker'", specifier = ">=13,<14" },
-    { name = "cuda-bindings", marker = "extra == 'gpu'", specifier = ">=13,<14" },
+    { name = "cvcuda-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu'", specifier = ">=0.19,<1" },
     { name = "cvcuda-cu13", marker = "extra == 'docker'", specifier = ">=0.19,<1" },
-    { name = "cvcuda-cu13", marker = "extra == 'gpu'", specifier = ">=0.19,<1" },
     { name = "numpy", marker = "extra == 'benchmark'", specifier = ">=2.0,<3" },
     { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu'", specifier = ">=13.5,<13.6" },
     { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu'", specifier = ">=13.5,<13.6" },
     { name = "nvidia-ml-py", marker = "extra == 'benchmark'", specifier = ">=13.610,<14" },
     { name = "nvtx", marker = "extra == 'benchmark'", specifier = ">=0.2,<1" },
+    { name = "onnx", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu'", specifier = ">=1.16,<2" },
     { name = "onnx", marker = "extra == 'docker'", specifier = ">=1.16,<2" },
     { name = "onnx", marker = "extra == 'export'", specifier = ">=1.16,<2" },
-    { name = "onnx", marker = "extra == 'gpu'", specifier = ">=1.16,<2" },
     { name = "onnxconverter-common", marker = "extra == 'export'", specifier = ">=1.16,<2" },
     { name = "onnxruntime", marker = "extra == 'export'", specifier = ">=1.23,<2" },
     { name = "onnxscript", marker = "extra == 'export'", specifier = ">=0.4,<1" },
+    { name = "pynvvideocodec", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu'", specifier = ">=2.2.4,<3" },
     { name = "pynvvideocodec", marker = "extra == 'docker'", specifier = ">=2.2.4,<3" },
-    { name = "pynvvideocodec", marker = "extra == 'gpu'", specifier = ">=2.2.4,<3" },
     { name = "spandrel", marker = "extra == 'export'", specifier = ">=0.4,<1" },
     { name = "tensorrt-cu13", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu'", specifier = "==11.5.0.63" },
     { name = "torch", marker = "extra == 'export'", specifier = ">=2.15,<2.16", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchvision", marker = "extra == 'export'", specifier = ">=0.29.2,<0.30", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "trtvideo", extras = ["gpu", "export"], marker = "extra == 'demo'" },
+    { name = "trtvideo", extras = ["gpu", "export"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'demo'" },
 ]
 provides-extras = ["gpu", "demo", "docker", "benchmark", "export"]
 
