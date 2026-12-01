@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from importlib.util import find_spec
 from pathlib import Path
 
+from trtvideo.cli.export_onnx import missing_export_modules
 from trtvideo.demo import DemoError
 
 
@@ -31,17 +32,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.gpu_id < 0:
         parser.error("--gpu-id must be non-negative")
-    export_modules = (
-        "torch",
-        "torchvision",
-        "onnx",
-        "onnxruntime",
-        "onnxscript",
-        "onnxconverter_common",
-        "spandrel",
-    )
-    if os.environ.get("TRTVIDEO_IMAGE_VARIANT") == "production" or not all(
-        find_spec(module) is not None for module in export_modules
+    if (
+        os.environ.get("TRTVIDEO_IMAGE_VARIANT") == "production"
+        or missing_export_modules()
+        or find_spec("onnxconverter_common") is None
     ):
         print(
             "Install trtvideo[demo] with CPU PyTorch or use the "

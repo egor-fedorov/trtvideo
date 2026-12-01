@@ -12,6 +12,7 @@ import argparse
 import os
 import sys
 import tempfile
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,6 +35,11 @@ from trtvideo.models.export_conformance import (
 PIXEL_UNSHUFFLE_EXPORT_METADATA_KEY = "trtvideo.pixel_unshuffle_order"
 PIXEL_UNSHUFFLE_EXPORT_METADATA_VALUE = "channel-major-v1"
 PIXEL_UNSHUFFLE_TRANSPOSE_PERMUTATION = (0, 1, 3, 5, 2, 4)
+
+
+def missing_export_modules() -> list[str]:
+    modules = ("torch", "torchvision", "onnx", "onnxruntime", "onnxscript", "spandrel")
+    return [name for name in modules if find_spec(name) is None]
 
 
 def load_model(model_path: str) -> Any:
@@ -343,7 +349,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if missing := missing_export_modules():
+        parser.exit(
+            2,
+            f"Missing export dependencies: {', '.join(missing)}. Install trtvideo[export] "
+            "with CPU PyTorch or use ghcr.io/egor-fedorov/trtvideo-model-tools.\n",
+        )
 
     if not os.path.exists(args.model_path):
         print(f"ERROR: File {args.model_path} not found.")

@@ -26,6 +26,7 @@ def test_public_demo_runs_workflow(arguments, root, gpu_id, force, monkeypatch, 
         return DemoPaths.under(root)
 
     monkeypatch.delenv("TRTVIDEO_IMAGE_VARIANT", raising=False)
+    monkeypatch.setattr("trtvideo.cli.demo.missing_export_modules", lambda: [])
     monkeypatch.setattr("trtvideo.cli.demo.find_spec", lambda name: object())
     monkeypatch.setattr(demo_workflow, "run_demo", fake_demo)
 
@@ -38,9 +39,7 @@ def test_public_demo_runs_workflow(arguments, root, gpu_id, force, monkeypatch, 
 
 def test_public_demo_requires_model_tools_before_writing(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.delenv("TRTVIDEO_IMAGE_VARIANT", raising=False)
-    monkeypatch.setattr(
-        "trtvideo.cli.demo.find_spec", lambda name: None if name == "torch" else object()
-    )
+    monkeypatch.setattr("trtvideo.cli.demo.missing_export_modules", lambda: ["torch"])
     root = tmp_path / "demo"
 
     assert main(["demo", "--root", str(root)]) == 2
@@ -50,6 +49,7 @@ def test_public_demo_requires_model_tools_before_writing(tmp_path, monkeypatch, 
 
 def test_public_demo_rejects_production_even_with_export_tools(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("TRTVIDEO_IMAGE_VARIANT", "production")
+    monkeypatch.setattr("trtvideo.cli.demo.missing_export_modules", lambda: [])
     monkeypatch.setattr("trtvideo.cli.demo.find_spec", lambda name: object())
     assert main(["demo", "--root", str(tmp_path / "demo")]) == 2
     assert "ghcr.io/egor-fedorov/trtvideo-model-tools" in capsys.readouterr().err

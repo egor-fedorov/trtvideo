@@ -26,7 +26,16 @@ check_artifact() (
     cmp "$root/LICENSE" "$site"/trtvideo-*.dist-info/licenses/LICENSE
     cmp "$root/src/trtvideo/video/nvcodec/p010.cu" "$site/trtvideo/video/nvcodec/p010.cu"
     venv/bin/trtvideo --help >/dev/null
+    local version
+    version=$(venv/bin/python -c 'from importlib.metadata import version; print(version("trtvideo"))')
+    test "$(venv/bin/trtvideo --version)" = "trtvideo $version"
     venv/bin/build-engine --help >/dev/null
+    venv/bin/export-onnx --help >/dev/null
+    local status=0
+    venv/bin/export-onnx --output_dir exported 2>error || status=$?
+    test "$status" = 2
+    grep -Fq 'trtvideo[export]' error
+    test ! -e exported
     if venv/bin/trtvideo demo 2>error; then
         echo "$name base install unexpectedly ran the demo" >&2; exit 1
     fi

@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal, cast
 
+from trtvideo import package_version
 from trtvideo.pipelines.config import PipelineError, ProcessConfig, default_output_path
 
 
@@ -19,6 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
             "use 'trtvideo compatibility-check --help' to prepare model evidence."
         ),
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {package_version()}")
     parser.add_argument("--engine", required=True, help="Path to .engine file")
     parser.add_argument(
         "--engine-manifest", type=Path, help="Custom model domain sidecar (default: ENGINE.json)"
