@@ -2,10 +2,28 @@
 
 import os
 import shutil
+import stat
 from collections.abc import Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+def write_atomic_text(path: Path, text: str) -> None:
+    """Replace one regular file with complete UTF-8 text; concurrent writers stage separately."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".trtvideo-stage-", dir=path.parent) as directory:
+        staged = Path(directory) / "document"
+        staged.write_text(text, encoding="utf-8")
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            pass  # The staged file already has the caller's normal umask.
+        else:
+            if not stat.S_ISREG(mode):
+                raise OSError(f"Expected a regular file for report: {path}")
+            staged.chmod(mode & 0o777)
+        os.replace(staged, path)
 
 
 def validate_destinations(outputs: Sequence[Path], inputs: Sequence[Path]) -> None:

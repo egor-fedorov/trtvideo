@@ -10,6 +10,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, TypedDict
 
+from trtvideo.artifacts import write_atomic_text
 from trtvideo.video.metadata import VideoMetadata
 
 if TYPE_CHECKING:
@@ -215,8 +216,4 @@ def write_profile_report(
         "stage_ms": normalized_stage_ms,
         "gpu_peak_mem_mb": None,  # CV-CUDA exposes no allocator peak.
     }
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(report, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    write_atomic_text(output_path, json.dumps(report, indent=2, sort_keys=True) + "\n")

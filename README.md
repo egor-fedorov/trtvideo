@@ -821,6 +821,9 @@ docker run --rm --gpus all \
 Completion documents and progress events carry independent `document_type` and
 `schema_version` fields. Report destinations must be distinct; in particular,
 `--result-json -` and `--progress-jsonl -` cannot both own `stdout`.
+When writing to disk, `--result-json` and `--profile-json` replace a regular
+file only after the new document is complete; symlinks are not accepted.
+Progress JSONL and output redirected from stdout remain streaming writes.
 
 With `--max-frames`, copied streams are cut at the end of the last selected
 video frame (audio packet granularity), not at a duration estimated from FPS.

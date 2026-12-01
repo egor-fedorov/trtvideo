@@ -10,6 +10,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
+from trtvideo.artifacts import write_atomic_text
 from trtvideo.models.onnx_bundle import (
     OnnxBundleError,
     OnnxIdentity,
@@ -148,6 +149,4 @@ def record_preparation(
     )
     if precision == "fp16":
         record["converter"] = current_fp16_converter()
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    write_atomic_text(path, json.dumps(record, indent=2, sort_keys=True) + "\n")

@@ -5,12 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+from trtvideo.artifacts import write_atomic_text
 from trtvideo.models.onnx_bundle import inspect_onnx_bundle
 
 EXPORT_CONFORMANCE_DOCUMENT_TYPE = "model-export-conformance"
@@ -215,10 +215,7 @@ def build_conformance_report(
 
 def write_conformance_report(path: Path, report: dict[str, Any]) -> None:
     """Atomically write export-conformance evidence."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    write_atomic_text(path, json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
 def validate_export_metrics(metrics: object) -> dict[str, float]:

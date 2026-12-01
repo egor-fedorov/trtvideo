@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from trtvideo.artifacts import write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     command_evidence,
@@ -226,13 +227,6 @@ def render_issue_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(content, encoding="utf-8")
-    os.replace(temporary, path)
-
-
 def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, Any]:
     """Collect, validate, sanitize, and persist one compatibility report."""
     try:
@@ -403,8 +397,8 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         errors.append("Generated issue body exceeded 60 KiB; command log was omitted")
         report["status"] = "invalid"
         markdown = render_issue_markdown(report)
-    _write_text(report_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
-    _write_text(markdown_path, markdown)
+    write_atomic_text(report_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
+    write_atomic_text(markdown_path, markdown)
     return {
         **report,
         "written_files": {
