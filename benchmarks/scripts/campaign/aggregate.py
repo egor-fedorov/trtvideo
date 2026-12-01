@@ -47,7 +47,7 @@ from benchmarks.scripts.runtime.environment import (
     write_json,
 )
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
-from trtvideo.benchmarking.lifecycle import median_detailed_phase_intervals
+from trtvideo.benchmarking.lifecycle import LifecycleTimingError, median_detailed_phase_intervals
 
 INFERENCE_PARITY_GAP = "Shared-input TensorRT inference parity is not verified yet"
 PREPROCESSING_DIAGNOSTIC_GAP = "Production preprocessing diagnostics are not recorded yet"
@@ -732,6 +732,12 @@ def _implementation_statistics(
     manifests = [round_data[implementation] for round_data in rounds]
     fps = [_metric(manifest, "end_to_end_fps") for manifest in manifests]
     statistics_report = compute_suite_statistics(fps)
+    try:
+        lifecycle_intervals = median_detailed_phase_intervals(
+            manifest["measured"]["metrics"]["lifecycle"] for manifest in manifests
+        )
+    except LifecycleTimingError as exc:
+        raise CampaignError(f"{implementation}: {exc}") from exc
     statistics_report.update(
         {
             "median_wall_time_sec": _median(
@@ -759,9 +765,7 @@ def _implementation_statistics(
             "median_finalize_mux_sec": _median(
                 [_metric(manifest, "lifecycle", "finalize_mux_sec") for manifest in manifests]
             ),
-            "median_lifecycle_intervals_sec": median_detailed_phase_intervals(
-                manifest["measured"]["metrics"]["lifecycle"] for manifest in manifests
-            ),
+            "median_lifecycle_intervals_sec": lifecycle_intervals,
             "median_gpu_utilization_percent": _median(
                 [
                     _metric(manifest, "nvml", "utilization", "average_gpu_percent")

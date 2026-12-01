@@ -35,7 +35,7 @@ from trtvideo.benchmarking.lifecycle import (
 from trtvideo.benchmarking.validation import OutputContract
 
 CommandFactory = Callable[[Path, int], CommandSpec]
-_VSPipe_FRAME_PATTERN = re.compile(rb"Frame:\s*(\d+)/(\d+)")
+_COMPLETED_FRAME = re.compile(rb"Frame:\s*0*[1-9]\d*/\d+")
 _IMPLEMENTATION_PARAMETER_KEYS = (
     "execution_profile",
     "vspipe_requests",
@@ -110,11 +110,11 @@ class _VspipeProgressObserver:
         self._tail = b""
 
     def feed(self, chunk: bytes) -> None:
+        if self.first_frame_completed_ns is not None:
+            return
         payload = self._tail + chunk
-        if self.first_frame_completed_ns is None:
-            match = _VSPipe_FRAME_PATTERN.search(payload)
-            if match is not None and int(match.group(1)) >= 1:
-                self.first_frame_completed_ns = time.perf_counter_ns()
+        if _COMPLETED_FRAME.search(payload):
+            self.first_frame_completed_ns = time.perf_counter_ns()
         self._tail = payload[-128:]
 
 

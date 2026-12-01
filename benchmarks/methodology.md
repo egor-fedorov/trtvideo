@@ -532,7 +532,9 @@ The project records frame boundaries directly from its loop using
 `vspipe --progress` for the first frame and producer-process completion for the
 last boundary; the raw Y4M stream is not proxied through Python. The three scopes
 exhaustively sum to the same external wall time. Each raw manifest records its
-instrumentation method.
+instrumentation method. The first positive vspipe progress count is timestamped
+when received, even if the same read also contains the initial zero count.
+This is not a GPU timestamp and does not change end-to-end FPS.
 
 Project runs also record diagnostic checkpoints inside the coarse startup and
 finalize scopes:
@@ -555,7 +557,8 @@ pipeline construction
 ```
 
 These checkpoints do not change the external wall-time boundaries or headline
-FPS. Raw run manifests publish them under `metrics.lifecycle.detailed`; project
+FPS. Tied timestamps retain pipeline order and produce zero-length intervals.
+Raw run manifests publish them under `metrics.lifecycle.detailed`; project
 suite and campaign summaries publish median checkpoint intervals as
 `median_lifecycle_intervals_sec`. External products retain the common three-scope
 contract because their internal lifecycle is not instrumented by this project.
@@ -656,7 +659,12 @@ session rather than reusing preflight or search results.
 ## Validity And Success
 
 Power integration requires at least two actual power readings at distinct
-times. Extending a reading to a process boundary does not create a sample.
+times, including at least one strictly inside the measured process. Extending
+a reading to a process boundary does not create a sample. GPU utilization is
+the time-weighted trapezoidal mean of readings within the process lifetime,
+holding the nearest in-process value to each edge; post-exit idle readings
+are not utilization measurements for the process. Isolation and baseline VRAM
+require a pre-start reading, not the benchmark's own first active sample.
 A missing throttle mask is recorded as JSON `null` and invalidates the run;
 an empty list means NVML reported no active reasons. These rules do not
 retroactively change previously published evidence.
@@ -679,7 +687,13 @@ An individual suite always remains acceptance data, even with canonical
 frames/runs. A comparative result is formed only by the rotated campaign runner.
 The runner stores an append-only event log with actual order, UTC timestamps,
 and observed idle intervals; the aggregator validates this log instead of
-reconstructing order from directory names. Its immutable config records the
+reconstructing order from directory names. Version 2 events record monotonic
+timestamps for the start of the idle wait, step start and step end. A new
+step after a completed one waits the full configured interval, including on
+resume: unobserved downtime is not credited. UTC is descriptive, not a duration
+clock. Do not resume across a reboot: a regressing monotonic clock or
+overlapping steps are rejected. Version 1 events retain their original UTC
+validation. The immutable config records the
 execution profile and runner arguments used by every round. A campaign is
 publishable only after product-output and tensor-space evidence match the same
 profile, measured revision, and asset contracts.

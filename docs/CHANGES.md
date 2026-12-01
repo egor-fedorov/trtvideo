@@ -197,9 +197,12 @@ Before `1.0.0`, use pragmatic semantic versioning:
   portable paths; execution and resume still use the original paths.
 - Compatibility reports now reject negative export errors (including RMSE),
   matching the checks already applied to cached exports.
-- Benchmarks reject unavailable throttle telemetry and insufficient real power
-  readings. A configurable per-process deadline prevents stalled runs from
-  blocking a campaign indefinitely.
+- Benchmarks require a pre-start GPU baseline and in-process power evidence,
+  reject unavailable throttle telemetry, and time-weight GPU utilization.
+  Corrected frame-progress and tied lifecycle markers without changing the FPS
+  timer. Rotated campaigns measure idle waits with a monotonic clock, including
+  on resume; older event logs remain readable. A configurable per-process
+  deadline prevents stalled runs from blocking a campaign indefinitely.
 - Stage profiles report an unavailable allocator peak as JSON `null`, not zero.
 - Fixed manual compatibility reports accepting an unrelated engine with the
   same tensor shapes. Reports now verify direct and prepared ONNX builds

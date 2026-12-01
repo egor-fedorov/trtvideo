@@ -143,6 +143,9 @@ class CampaignEvent:
     finished_at_utc: str
     duration_seconds: float
     manifest: str
+    idle_started_ns: int | None = None
+    step_started_ns: int | None = None
+    step_finished_ns: int | None = None
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> CampaignEvent:
@@ -161,6 +164,9 @@ class CampaignEvent:
                 finished_at_utc=str(value["finished_at_utc"]),
                 duration_seconds=float(value["duration_seconds"]),
                 manifest=str(value["manifest"]),
+                idle_started_ns=value.get("idle_started_ns"),
+                step_started_ns=value.get("step_started_ns"),
+                step_finished_ns=value.get("step_finished_ns"),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise CampaignEventError(f"Invalid campaign event: {exc}") from exc
@@ -168,7 +174,7 @@ class CampaignEvent:
         return event
 
     def validate_shape(self) -> None:
-        if self.schema_version != 1:
+        if self.schema_version not in {1, 2}:
             raise CampaignEventError(f"Unsupported campaign event schema: {self.schema_version}")
         if self.attempt_index <= 0 or self.sequence_index <= 0:
             raise CampaignEventError("Campaign event indexes must be positive")
@@ -180,6 +186,30 @@ class CampaignEvent:
             raise CampaignEventError("Campaign event duration cannot be negative")
         parse_timestamp(self.started_at_utc)
         parse_timestamp(self.finished_at_utc)
+        if self.schema_version == 2:
+            idle, start, end = self.idle_started_ns, self.step_started_ns, self.step_finished_ns
+            if (
+                type(idle) is not int
+                or type(start) is not int
+                or type(end) is not int
+                or not 0 <= idle <= start <= end
+            ):
+                raise CampaignEventError("Missing or invalid monotonic campaign timestamps")
+            if (
+                self.observed_idle_seconds != (start - idle) / 1e9
+                or self.duration_seconds != (end - start) / 1e9
+            ):
+                raise CampaignEventError("Campaign durations disagree with monotonic timestamps")
+
+    def check_next_wait(self, idle_started_ns: int) -> None:
+        if (
+            self.schema_version == 2
+            and self.step_finished_ns is not None
+            and idle_started_ns < self.step_finished_ns
+        ):
+            raise CampaignEventError(
+                "Campaign monotonic clock regressed or steps overlap; start a fresh campaign"
+            )
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -308,13 +338,17 @@ def validate_event_prefix(
             )
         started = parse_timestamp(event.started_at_utc)
         finished = parse_timestamp(event.finished_at_utc)
-        if finished < started:
+        if event.schema_version == 1 and finished < started:
             raise CampaignEventError(f"Campaign event {position + 1} finishes before it starts")
         if previous is not None:
-            previous_finished = parse_timestamp(previous.finished_at_utc)
-            observed = (started - previous_finished).total_seconds()
+            observed = event.observed_idle_seconds
+            if event.schema_version == 1:
+                utc_gap = (started - parse_timestamp(previous.finished_at_utc)).total_seconds()
+                observed = min(observed, utc_gap)
+            elif event.idle_started_ns is not None:
+                previous.check_next_wait(event.idle_started_ns)
             minimum = max(0.0, idle_seconds - IDLE_TOLERANCE_SECONDS)
-            if observed < minimum or event.observed_idle_seconds < minimum:
+            if observed < minimum:
                 raise CampaignEventError(
                     f"Campaign event {position + 1} did not observe the required "
                     f"{idle_seconds:g}s idle interval"

@@ -120,6 +120,29 @@ def test_lifecycle_rejects_detailed_phase_outside_process() -> None:
         )
 
 
+def test_one_frame_and_tied_phases_aggregate_with_the_untied_run():
+    def summary(encoder, loop):
+        return summarize_lifecycle(
+            process_started_ns=1,
+            process_finished_ns=7,
+            markers=FrameLifecycleMarkers(
+                first_frame_completed_ns=4,
+                last_frame_completed_ns=4,
+                processed_frames=1,
+                instrumentation="test",
+                phase_completed_ns={"frame_loop_completed": loop, "encoder_initialized": encoder},
+            ),
+            expected_frames=1,
+        )
+
+    tied = summary(4, 4)
+    assert tied["steady_state_frames"] == 0
+    intervals = median_detailed_phase_intervals([tied, summary(2, 6)])
+    assert intervals["encoder_initialized_to_first_frame_completed"] == 1e-9
+    assert intervals["first_frame_completed_to_last_frame_completed"] == 0
+    assert intervals["last_frame_completed_to_frame_loop_completed"] == 1e-9
+
+
 def test_lifecycle_aggregates_detailed_interval_medians() -> None:
     summaries = [
         {"detailed": {"intervals_sec": {"runtime_to_decoder": 0.2}}},
