@@ -476,9 +476,9 @@ Statuses describe evidence, not an architectural allowlist:
   successful run, but the model has not passed the publication protocol;
 - `untested` - no accepted compatibility evidence exists yet.
 
-There are deliberately no `planned` rows. To test another model, follow the
-[model contract](docs/MODEL_CONTRACT.md) and submit the
-[model compatibility report](https://github.com/egor-fedorov/trtvideo/issues/new?template=model_compatibility.yml).
+There are deliberately no `planned` rows. To test another model, run the
+[one-command compatibility check](docs/MODEL_CONTRACT.md#one-command-compatibility-check)
+and file the generated issue body.
 A reviewed successful report receives the `community-reported` label, after
 which the maintainer adds the matrix row with the issue as evidence. The
 reporter does not need to open a second pull request. Only published quality-
@@ -681,8 +681,10 @@ models/engines/model_720p.engine.json
 ```
 
 The sidecar stores the ONNX hash, engine hash, TensorRT version, precision,
-input/output shapes, profile, and builder flags. Use `--manifest PATH` to select
-another location, or `--no-manifest` to disable it.
+input/output shapes, profile, and builder flags. If you select another location
+with `build-engine --manifest PATH`, pass `--engine-manifest PATH` to
+`trtvideo` when processing. Without a sidecar the runtime assumes an SDR model;
+to preserve HDR, keep the [matching color declaration](docs/MODEL_CONTRACT.md#engine-color-declaration).
 
 For FP32, skip step 2 and build from `models/onnx/model_720p.onnx`.
 TensorRT 11 takes precision from the ONNX graph, not a builder flag.

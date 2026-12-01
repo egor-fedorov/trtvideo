@@ -104,8 +104,11 @@ and Nsight collection is never part of a measured benchmark campaign.
 
 A TensorRT engine depends on the TensorRT version and GPU architecture. Rebuild
 the engine after changing to an incompatible TensorRT container or GPU class.
-The `<engine>.json` sidecar stores build metadata but does not participate in
-runtime discovery.
+Engine selection is explicit. Before TensorRT initialization,
+`models/color_domain.py:require_model_domain` reads the selected engine's
+sidecar, checks any declared domains against the requested processing path,
+and verifies the engine hash when domains are declared. See the
+[fallback and override rules](MODEL_CONTRACT.md#engine-color-declaration).
 
 ## GPU-Resident Video Pipeline
 
