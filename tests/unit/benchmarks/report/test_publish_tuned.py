@@ -170,15 +170,18 @@ def candidate_suite(
     stage: str,
     variant: str,
     environment: dict[str, Any],
+    workload_id: str,
+    policy: dict[str, Any],
 ) -> dict[str, Any]:
     parent = directory / "candidates" / candidate["implementation"] / candidate["candidate_id"]
     parent = parent / stage / "performance"
     parameters = {
         **candidate["execution_profile"],
-        "frames": 300 if stage == "reconnaissance" else 1000,
+        "frames": policy["measured_frames"],
+        "warmup_frames": policy["warmup_frames"],
     }
     contract = {
-        "workload_id": directory.name.removesuffix(f"-{variant}") + "-v1",
+        "workload_id": workload_id,
         "variant": variant,
         "benchmark_contract_version": 5,
     }
@@ -277,6 +280,11 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
     matrices: dict[str, Any] = {}
     for base, _, variant in CANONICAL_WORKLOADS:
         directory = source.root / f"{base}-{variant}"
+        workload_id = json.loads(Path(f"benchmarks/workloads/{base}.json").read_text())["id"]
+        contract_path = Path("benchmarks/tuning") / (
+            "span_candidates.json" if base.startswith("liveaction") else "candidates.json"
+        )
+        contract = json.loads(contract_path.read_text())
         quality_root = directory / "winner-quality/tas-nvdec-nelux__vstrt-s1-g0"
         comparisons = []
         inference_comparisons = []
@@ -315,7 +323,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             {
                 "status": "valid",
                 "publishable": True,
-                "workload_id": f"{base}-v1",
+                "workload_id": workload_id,
                 "variant": variant,
                 "comparisons": comparisons,
             },
@@ -330,7 +338,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                 {
                     "status": status,
                     "publishable": True,
-                    "workload_id": f"{base}-v1",
+                    "workload_id": workload_id,
                     "variant": variant,
                     "acceptance_gate": kind == "inference-parity",
                     "comparisons": inference_comparisons if kind == "inference-parity" else [],
@@ -341,9 +349,10 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             )
         selection = {
             "status": "valid",
-            "workload_id": f"{base}-v1",
+            "workload_id": workload_id,
+            "variant": variant,
             "benchmark_contract_version": 5,
-            "selection_policy": {"equivalence_margin": 0.01},
+            "selection_policy": contract["selection"],
             "search": {
                 "completion": {"vstrt": "range-exhausted", "tas": "grid-exhausted"},
                 "resource_limits": {"vstrt": None, "tas": []},
@@ -365,6 +374,8 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                         **hardware,
                         "image": {"repository_revision": revision, "source_dirty": "0"},
                     },
+                    workload_id,
+                    contract["search"][stage],
                 )
                 for item in (vstrt, tas)
             ]
@@ -404,12 +415,26 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             "sha256": hashlib.sha256(preflight_path.read_bytes()).hexdigest(),
         }
         write_json(directory / "selection.json", selection)
-        write_json(directory / "search-state.json", {"status": "complete"})
+        write_json(
+            directory / "search-state.json",
+            {
+                "status": "complete",
+                "workload_id": workload_id,
+                "variant": variant,
+                "contract": {
+                    "path": contract_path.as_posix(),
+                    "sha256": hashlib.sha256(contract_path.read_bytes()).hexdigest(),
+                    "schema_version": contract["schema_version"],
+                },
+                "search_policy": contract["search"],
+                "selection_policy": contract["selection"],
+            },
+        )
         campaign: dict[str, Any] = {
             "status": "valid",
             "publishable": True,
             "execution_profile": "tuned",
-            "workload_id": f"{base}-v1",
+            "workload_id": workload_id,
             "benchmark_contract_version": 5,
             "variant": variant,
             "environment": {"repository_revision": revision, **hardware},
@@ -528,16 +553,21 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
 
 
 def publish(source: EvidenceSource) -> dict[str, Any]:
-    return build_document(
-        source, Path("benchmarks/implementations.json"), Path("benchmarks/tuning/candidates.json")
-    )
+    return build_document(source, Path("benchmarks/implementations.json"))
 
 
 def test_active_publication_retains_native_tas_metadata_and_selection(
     tas_evidence: EvidenceSource,
 ) -> None:
     document = publish(tas_evidence)
-    assert document["schema_version"] == 6
+    assert document["schema_version"] == 7
+    for workload_id, frames in (
+        ("liveaction-span-madrid-v1", 1000),
+        ("realesrgan-x2plus-madrid-v1", 300),
+    ):
+        record = document["methodology"]["adaptive_search_by_workload"][workload_id]
+        assert record["contract"]["search"]["reconnaissance"]["measured_frames"] == frames
+        assert record["sha256"] == hashlib.sha256(Path(record["path"]).read_bytes()).hexdigest()
     assert document["scope"]["participants"] == ["trtvideo", "vstrt", "tas"]
     assert document["environment"]["implementations"]["tas"]["product"] == "TheAnimeScripter"
     workload = document["workloads"][0]
@@ -560,6 +590,35 @@ def test_active_publication_retains_native_tas_metadata_and_selection(
         is False
     )
     assert document["external_output_identity"]["all_candidate_tensor_sets_identical"] is False
+
+
+@pytest.mark.parametrize("field", ["path", "sha256", "search_policy"])
+def test_publication_rejects_misattributed_span_contract(tas_evidence, field):
+    path = tas_evidence.root / "liveaction_span_madrid-1080p/search-state.json"
+    state = json.loads(path.read_text())
+    if field == "search_policy":
+        state[field]["reconnaissance"]["measured_frames"] = 300
+    else:
+        other = json.loads(
+            (tas_evidence.root / "realesrgan_x2plus_madrid-1080p/search-state.json").read_text()
+        )
+        state["contract"][field] = other["contract"][field]
+    write_json(path, state)
+    with pytest.raises(PublicationError, match="Workload tuning contract"):
+        publish(tas_evidence)
+
+
+def test_matching_suite_and_run_counts_cannot_override_span_policy(tas_evidence):
+    directory = (
+        tas_evidence.root
+        / "liveaction_span_madrid-720p/candidates/tas/tas-nvdec-nelux/reconnaissance/performance"
+    )
+    for path in (directory / "suite.json", directory / "run-01/manifest.json"):
+        value = json.loads(path.read_text())
+        value["parameters"]["frames"] = 300
+        write_json(path, value)
+    with pytest.raises(PublicationError, match="parameters changed"):
+        publish(tas_evidence)
 
 
 def test_publication_consumes_matrix_producer_evidence_contract(
@@ -592,8 +651,7 @@ def test_publication_consumes_matrix_producer_evidence_contract(
     assert document["publishable"] is True
     for item in document["publication_matrices"]:
         assert item["evidence"]["document_type"] == "tuned-publication-matrix"
-    for workload in document["workloads"]:
-        base = workload["workload_id"].removesuffix("-v1")
+    for (base, _, _), workload in zip(CANONICAL_WORKLOADS, document["workloads"], strict=True):
         matrix = json.loads((tas_evidence.root / f"{base}-matrix.json").read_text())
         entry = matrix["variants"][workload["variant"]]
         final = workload["final_campaign"]
@@ -926,7 +984,7 @@ def test_publication_rejects_current_metadata_different_from_measurements(
     path = write_json(tmp_path / "changed-implementations.json", metadata)
 
     with pytest.raises(PublicationError, match=f"publication metadata {field} differs"):
-        build_document(tas_evidence, path, Path("benchmarks/tuning/candidates.json"))
+        build_document(tas_evidence, path)
 
 
 @pytest.mark.parametrize("field", ("source_revision", "python", "torch", "tensorrt", "nelux"))

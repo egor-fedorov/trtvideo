@@ -203,6 +203,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   timer. Rotated campaigns measure idle waits with a monotonic clock, including
   on resume; older event logs remain readable. A configurable per-process
   deadline prevents stalled runs from blocking a campaign indefinitely.
+- Published tuned JSON now identifies the search contract per workload. The
+  September RTX 3090 and RTX 4090 snapshots previously described both models
+  with the RealESRGAN contract; only the metadata changed, not the measurements.
 - Stage profiles report an unavailable allocator peak as JSON `null`, not zero.
 - Fixed manual compatibility reports accepting an unrelated engine with the
   same tensor shapes. Reports now verify direct and prepared ONNX builds

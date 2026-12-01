@@ -72,14 +72,21 @@ clean revision, independent candidate provenance, and passing numerical quality
 gates for the active three participants. It records selected execution
 profiles, actual runtime versions, hashed run evidence, and tensor/MP4 identity
 per workload without requiring independently built engines to have either
-equal or different hashes. The diagnostics exporter requires four valid Madrid
+equal or different hashes. In schema 7, look up
+`methodology.adaptive_search_by_workload[workload_id]` for the contract,
+repository-relative path and SHA-256. The exporter uses the workflow matrix
+from the measured checkout (`--contract-root`, default: current directory)
+instead of a single `--tuning-contract`. Each resolution's search state must
+match that contract, and measured candidates must use its stage frame counts.
+The diagnostics exporter requires four valid Madrid
 `trtexec` suites, the matching
 clean environment, a valid Nsight output contract, and retained trace/SQLite
 evidence; overlap and copy findings are recomputed from SQLite.
 
 New sweep figures separate the vs-mlrt stream curve from TAS's categorical
-CPU/NVDEC x FFmpeg/neLux grid. Missing or disqualified configurations are not
-drawn as zero-FPS measurements. Throughput/resource figures select the fastest
+CPU/NVDEC x FFmpeg/neLux grid. Lines connect adjacent measured stream counts
+only, including in the CPU/VRAM panels. Missing or disqualified configurations
+are not drawn as zero-FPS measurements. Throughput/resource figures select the fastest
 external result from that dataset, with its name next to the bars. Historical
 VSGAN snapshots still render with their original stream-curve layout.
 

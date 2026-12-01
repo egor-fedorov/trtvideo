@@ -54,7 +54,7 @@ The retained invalid search point is vs-mlrt at eight streams on RealESRGAN
 </picture>
 
 Lines and bars show one-run reconnaissance: 300 frames for RealESRGAN and
-1000 frames for SPAN. Rings and outlined bars
+1000 frames for SPAN. Lines stop at unmeasured stream counts. Rings and outlined bars
 identify profiles selected after independent 1000-frame confirmation; the
 dashed trtvideo line is the final-campaign median, not a search measurement.
 The vs-mlrt curve uses graph-off profiles; selected profiles are named explicitly.

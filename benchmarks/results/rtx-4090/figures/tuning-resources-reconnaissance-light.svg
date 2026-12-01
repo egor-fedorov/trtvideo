@@ -118,7 +118,7 @@ L 360.747095 102.723267
 L 77.059732 125.917386
 L 122.815758 118.809792
 L 168.571784 112.214909
-L 351.595889 89.878909
+M 351.595889 89.878909
 " clip-path="url(#p860ab719ee)" style="fill: none; stroke: #64748b; stroke-width: 1.5; stroke-linecap: square"/>
     <defs>
      <path id="mf5d8410d91" d="M 0 2.5
@@ -240,7 +240,7 @@ L 773.8325 102.331915
 L 490.145137 128.647561
 L 535.901163 122.137962
 L 581.65719 115.772833
-L 764.681295 89.878909
+M 764.681295 89.878909
 " clip-path="url(#pf7e7171210)" style="fill: none; stroke: #64748b; stroke-width: 1.5; stroke-linecap: square"/>
     <g clip-path="url(#pf7e7171210)">
      <use xlink:href="#mf5d8410d91" x="444.389111" y="135.148661" style="fill: #64748b; stroke: #64748b; stroke-width: 1.4"/>

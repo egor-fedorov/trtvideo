@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "document_type": "published_tuned_results",
   "status": "valid",
   "publishable": true,
@@ -101,65 +101,137 @@
     "stability_policy": "full-range-3-then-consensus-4-of-5",
     "selection_uses_separate_winner_campaign": true,
     "quality_gate_uses_selected_winners": true,
-    "adaptive_search": {
-      "schema_version": 3,
-      "selection": {
-        "metric": "median_end_to_end_fps",
-        "equivalence_margin": 0.01,
-        "max_relative_spread": 0.05,
-        "tie_breaker": {
-          "vstrt": "lowest_num_streams_then_graph_off",
-          "tas": "lowest_median_peak_vram_then_cpu_then_id"
+    "adaptive_search_by_workload": {
+      "realesrgan-x2plus-madrid-v1": {
+        "path": "benchmarks/tuning/candidates.json",
+        "sha256": "131edca5decc06fa51539df1ac2045c148e0fbdf5d3624fe796697b421a0a9bc",
+        "contract": {
+          "schema_version": 3,
+          "selection": {
+            "metric": "median_end_to_end_fps",
+            "equivalence_margin": 0.01,
+            "max_relative_spread": 0.05,
+            "tie_breaker": {
+              "vstrt": "lowest_num_streams_then_graph_off",
+              "tas": "lowest_median_peak_vram_then_cpu_then_id"
+            }
+          },
+          "search": {
+            "minimum_streams": 1,
+            "maximum_streams": 8,
+            "decline_margin": 0.01,
+            "decline_patience": 2,
+            "sentinel_streams": 8,
+            "shortlist_size": 3,
+            "reconnaissance": {
+              "measured_frames": 300,
+              "warmup_frames": 30,
+              "initial_runs": 1,
+              "extra_runs_on_spread": 0,
+              "spread_threshold": 0.01,
+              "max_relative_spread": 0.05,
+              "idle_seconds": 0,
+              "bitrate_validation": false
+            },
+            "confirmation": {
+              "measured_frames": 1000,
+              "warmup_frames": 30,
+              "initial_runs": 3,
+              "extra_runs_on_spread": 2,
+              "spread_threshold": 0.01,
+              "max_relative_spread": 0.05,
+              "idle_seconds": 10,
+              "bitrate_validation": true
+            }
+          },
+          "project_profile": {
+            "backend": "nvcodec",
+            "cuda_graph": false
+          },
+          "implementations": {
+            "vstrt": {
+              "requests": "auto",
+              "vapoursynth_threads": "auto",
+              "probe_cuda_graph": true
+            },
+            "tas": {
+              "decode_methods": [
+                "cpu",
+                "nvdec"
+              ],
+              "writers": [
+                "ffmpeg",
+                "nelux"
+              ],
+              "cuda_graph": true
+            }
+          }
         }
       },
-      "search": {
-        "minimum_streams": 1,
-        "maximum_streams": 8,
-        "decline_margin": 0.01,
-        "decline_patience": 2,
-        "sentinel_streams": 8,
-        "shortlist_size": 3,
-        "reconnaissance": {
-          "measured_frames": 300,
-          "warmup_frames": 30,
-          "initial_runs": 1,
-          "extra_runs_on_spread": 0,
-          "spread_threshold": 0.01,
-          "max_relative_spread": 0.05,
-          "idle_seconds": 0,
-          "bitrate_validation": false
-        },
-        "confirmation": {
-          "measured_frames": 1000,
-          "warmup_frames": 30,
-          "initial_runs": 3,
-          "extra_runs_on_spread": 2,
-          "spread_threshold": 0.01,
-          "max_relative_spread": 0.05,
-          "idle_seconds": 10,
-          "bitrate_validation": true
-        }
-      },
-      "project_profile": {
-        "backend": "nvcodec",
-        "cuda_graph": false
-      },
-      "implementations": {
-        "vstrt": {
-          "requests": "auto",
-          "vapoursynth_threads": "auto",
-          "probe_cuda_graph": true
-        },
-        "tas": {
-          "decode_methods": [
-            "cpu",
-            "nvdec"
-          ],
-          "writers": [
-            "ffmpeg",
-            "nelux"
-          ],
-          "cuda_graph": true
+      "liveaction-span-madrid-v1": {
+        "path": "benchmarks/tuning/span_candidates.json",
+        "sha256": "538aa3d3430bb2451d918a206402fe654bfaac8ff4346d28fa73f7e37e09c898",
+        "contract": {
+          "schema_version": 3,
+          "selection": {
+            "metric": "median_end_to_end_fps",
+            "equivalence_margin": 0.01,
+            "max_relative_spread": 0.05,
+            "tie_breaker": {
+              "vstrt": "lowest_num_streams_then_graph_off",
+              "tas": "lowest_median_peak_vram_then_cpu_then_id"
+            }
+          },
+          "search": {
+            "minimum_streams": 1,
+            "maximum_streams": 8,
+            "decline_margin": 0.01,
+            "decline_patience": 2,
+            "sentinel_streams": 8,
+            "shortlist_size": 3,
+            "reconnaissance": {
+              "measured_frames": 1000,
+              "warmup_frames": 100,
+              "initial_runs": 1,
+              "extra_runs_on_spread": 0,
+              "spread_threshold": 0.01,
+              "max_relative_spread": 0.05,
+              "idle_seconds": 0,
+              "bitrate_validation": true
+            },
+            "confirmation": {
+              "measured_frames": 1000,
+              "warmup_frames": 100,
+              "initial_runs": 3,
+              "extra_runs_on_spread": 2,
+              "spread_threshold": 0.01,
+              "max_relative_spread": 0.05,
+              "idle_seconds": 10,
+              "bitrate_validation": true
+            }
+          },
+          "project_profile": {
+            "backend": "nvcodec",
+            "cuda_graph": false
+          },
+          "implementations": {
+            "vstrt": {
+              "requests": "auto",
+              "vapoursynth_threads": "auto",
+              "probe_cuda_graph": true
+            },
+            "tas": {
+              "decode_methods": [
+                "cpu",
+                "nvdec"
+              ],
+              "writers": [
+                "ffmpeg",
+                "nelux"
+              ],
+              "cuda_graph": true
+            }
+          }
         }
       }
     }

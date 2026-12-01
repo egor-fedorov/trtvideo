@@ -1011,7 +1011,7 @@ L 360.747095 692.213574
    </g>
    <g id="line2d_95">
     <path d="M 214.32781 698.092458
-L 305.839863 684.002796
+M 305.839863 684.002796
 L 351.595889 683.093455
 " clip-path="url(#pfe19e51ad9)" style="fill: none; stroke: #64748b; stroke-width: 1.5; stroke-linecap: square"/>
     <g clip-path="url(#pfe19e51ad9)">
@@ -1134,7 +1134,7 @@ L 773.8325 700.774741
    </g>
    <g id="line2d_109">
     <path d="M 627.413216 701.337387
-L 718.925268 689.015256
+M 718.925268 689.015256
 L 764.681295 683.093455
 " clip-path="url(#pd97ca3ba2f)" style="fill: none; stroke: #64748b; stroke-width: 1.5; stroke-linecap: square"/>
     <g clip-path="url(#pd97ca3ba2f)">
