@@ -396,6 +396,12 @@ PyNvVideoCodec, available VRAM, and free
 space plus write access on the selected filesystem. Use `--gpu-id` and
 `--disk-path` when the defaults do not describe the intended run.
 
+For HDR processing, run `trtvideo doctor --hdr` in the same environment. It
+also initializes the CUDA driver through its Python bindings and queries the
+NVRTC compiler version. An unavailable compiler fails this check, not the
+default SDR check. Neither mode compiles a kernel or processes a frame. Both
+the native GPU installation and the published Docker images target Linux x86_64.
+
 The CUDA line reports the runtime exposed by `cuda-bindings` and the driver
 API version, not the container's toolkit version. These versions can differ;
 the TensorRT line reports the installed TensorRT Python bindings.
