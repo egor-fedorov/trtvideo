@@ -1,4 +1,4 @@
-"""ONNX metadata checks against real protobuf types; no TensorRT or GPU needed."""
+"""Exercise the builder's metadata reader using real ONNX protobufs on CPU."""
 
 import pytest
 

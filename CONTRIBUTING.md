@@ -69,6 +69,15 @@ layers and GPU acceptance criteria are documented in
 Use `make format` to apply repository formatting. Unit tests must remain pure
 Python and must not import TensorRT, CV-CUDA, or PyNvVideoCodec.
 
+To run a single test from the checkout, pass its pytest node ID inside the
+same checks image. For example:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONPATH=/app/src \
+  -v "$PWD:/app" trtvideo:dev python3 -m pytest \
+  tests/integration/test_engine_precision.py::test_non_tensor_and_unset_onnx_values_have_no_tensor_element_type
+```
+
 ## GPU And Benchmark Changes
 
 - Run a short `--max-frames` or benchmark smoke test before a full GPU run.

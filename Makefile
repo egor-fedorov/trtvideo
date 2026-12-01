@@ -110,6 +110,10 @@ test:
 test-unit:
 	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest tests/unit
 
+.PHONY: test-integration
+test-integration:
+	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest tests/integration
+
 test-media-integration:
 	$(DOCKER_RUN) $(DEV_IMAGE) python3 -m pytest -m docker tests/integration
 

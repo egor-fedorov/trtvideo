@@ -5,7 +5,7 @@ The main development checks run through the lightweight Docker image defined in
 PyNvVideoCodec, CV-CUDA, or a compatible Python runtime for `make check`.
 Native package acceptance is a separate test on a Linux GPU host.
 
-`make test` runs the typing contracts, unit tests and GPU-free media integration
+`make test` runs the typing contracts, unit tests and GPU-free integration
 tests in one pytest session. It prints a line per test file and a final count
 and elapsed time. `make check` uses that same session; use `time make check` to
 also time lint, type checking, compilation and the remaining checks.
@@ -48,7 +48,9 @@ mask undeclared host dependencies.
 
 ### Media Integration
 
-The checks image also runs a GPU-free FFmpeg integration test:
+Run all GPU-free integration tests with `make test-integration`. This includes
+reading precision metadata from real ONNX files (including FP32 bindings with
+FP16 weights and non-tensor value info). To run only the FFmpeg tests:
 
 ```bash
 make test-media-integration
@@ -78,9 +80,7 @@ make test-export-integration
 and through the registered PyTorch ONNX exporter. Channel-distinct inputs must
 match PyTorch exactly, and the exported graph must not use the incompatible
 `SpaceToDepth` lowering. No GPU, model weights, or TensorRT engines are needed.
-The same layer checks engine-build precision metadata against real ONNX
-protobufs, including FP32 bindings with FP16 weights and non-tensor value info.
-These tests are not part of `make check` or its media integration layer.
+The exporter tests are not part of `make check`; the ONNX metadata tests are.
 
 ### CLI/Docker Smoke
 
