@@ -1007,6 +1007,8 @@ An SDR super-resolution model is **not** an HDR model just because it accepts
 FP16/FP32. Declare a domain only when the model supports it; see the
 [model contract](docs/MODEL_CONTRACT.md). Missing or mismatched HDR declarations,
 dynamic HDR10+, Dolby Vision, interlaced or changing sequences are rejected.
+`--max-frames` limits the pictures processed, not the initial scan of compressed
+HDR headers: a later message may supply or contradict the metadata for the clip.
 When present, mastering-display metadata is preserved and content-light levels
 are recomputed from the actual encoded output; absent metadata is not invented.
 

@@ -261,11 +261,16 @@ They resample chroma at its declared position and expose nonlinear BT.2020
 RGB to a matching model, without an 8-bit intermediate. The NVDEC producer
 event orders the read; NVENC consumes the output on the same stream.
 
-Compressed HEVC headers are checked before processing. If the source carries
-content-light metadata, a separate pass decodes the staged NVENC output,
-calculates MaxCLL and MaxFALL on the GPU and reads back two scalars. A bitstream
-remux inserts static mastering and regenerated light metadata at random-access
-points. The staged output's signalling is verified before atomic publication.
+Compressed HEVC headers are checked across the entire source before processing,
+even for a frame-limited run. Static metadata may first appear later, and a
+later conflicting message must reject the source before publication.
+In preserve mode, mastering-display metadata alone can be inserted into each
+random-access packet as the timed track is written. If the source also has
+content-light metadata (or only content light), its replacement values are not
+known yet: a separate pass decodes the staged NVENC output, calculates MaxCLL
+and MaxFALL on the GPU and reads back two scalars. A bitstream remux then
+inserts the regenerated light levels and any mastering metadata together.
+All preserve paths verify the finished file's signalling before publication.
 
 The explicit `tonemap` policy exposes SDR RGB to the model, never HDR pixels
 with SDR labels. Its fixed profile converts ST 2084 to absolute display light,

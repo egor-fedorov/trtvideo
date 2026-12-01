@@ -24,7 +24,7 @@ from trtvideo.pipelines.nvcodec import NvcodecPipeline
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.color import ColorContractError
 from trtvideo.video.hdr import HLG, PQ, hdr_contract
-from trtvideo.video.hevc_hdr import inspect_hdr
+from trtvideo.video.hevc_hdr import StaticHdr, inspect_hdr, with_static_sei
 from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor, surface_layout
 from trtvideo.video.probe import probe_video
 
@@ -497,6 +497,79 @@ class HdrColorTest(unittest.TestCase):
                 ):
                     NvcodecPipeline(config).run()
                 self.assertEqual(out.read_bytes(), b"previous output")
+
+    def test_frame_limit_does_not_hide_late_static_hdr(self) -> None:
+        original = self.root / "pq.mp4"
+        clean = command(
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            original,
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+            "-bsf:v",
+            "hevc_mp4toannexb,filter_units=remove_types=39|40",
+            "-f",
+            "hevc",
+            "-",
+        )
+        master = inspect_hdr(original).mastering
+        self.assertIsNotNone(master)
+        expected = StaticHdr(master)
+        out = self.root / "prefix.mp4"
+        config = ProcessConfig(
+            self.root / "pq.engine",
+            self.root / "late.mp4",
+            out,
+            hdr_mode="preserve",
+            codec="hevc",
+            max_frames=3,
+            bitrate_mbps=10,
+            quiet=True,
+        )
+
+        def make_source(first: bytes, second: bytes) -> None:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-y",
+                    "-r",
+                    "24",
+                    "-f",
+                    "hevc",
+                    "-i",
+                    "pipe:0",
+                    "-c:v",
+                    "copy",
+                    str(config.input_path),
+                ],
+                input=first + second,
+                check=True,
+            )
+
+        # All 12 pictures in the first segment precede the first mastering message.
+        make_source(clean, with_static_sei(clean, expected))
+        with (
+            patch.object(HdrFrameProcessor, "measure_light", side_effect=AssertionError),
+            patch("trtvideo.pipelines.nvcodec.signal_static_hdr", side_effect=AssertionError),
+        ):
+            NvcodecPipeline(config).run()
+        self.assertEqual(inspect_hdr(out), expected)
+        self.assertEqual(timeline(out), timeline(config.input_path)[:3])
+
+        before = out.read_bytes()
+        make_source(
+            with_static_sei(clean, StaticHdr(master, (1000, 300))),
+            with_static_sei(clean, StaticHdr(master, (700, 100))),
+        )
+        with self.assertRaisesRegex(PipelineError, "Conflicting or changing static HDR"):
+            NvcodecPipeline(config).run()
+        self.assertEqual(out.read_bytes(), before)
 
     def test_wrong_domain_does_not_replace_output(self) -> None:
         out = self.root / "previous.mp4"

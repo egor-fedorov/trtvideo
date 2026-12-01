@@ -15,6 +15,25 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-01 - Skip the mastering-only HDR track rewrite
+
+HDR preserve now inserts known mastering-display metadata when the encoder
+writes a random-access picture. On an RTX 4060 Ti, four alternating pairs
+against `acaaca2` processed 512 synthetic PQ frames from 1080p to 4K with
+a diagnostic x2 engine. The interval from closing the timed track through
+final mux and validation fell in every pair: **247 to 200 ms** by arm median.
+Paired end-to-end FPS changed by a median **+1.24%** (range -0.41% to +2.38%).
+This is a local finalization saving, not a general model throughput claim.
+All coded pictures, decoded frames, timestamps and per-picture HDR metadata
+matched; the MP4 bytes differ because the old rewrite repeated headers.
+
+With source content-light metadata (CLL), retain the finished-track decode:
+the measured output MaxCLL/MaxFALL was 10000/8492 nits, not the input's
+1000/300. The 120-frame output was byte-identical to baseline. Also retain
+the full compressed input header scan under `--max-frames`: metadata first
+appearing after the requested prefix can change how that prefix is processed.
+[Per-run timings, stage costs and parity evidence](measurements/2026-12-01-hdr-preserve-passes.json).
+
 ## 2026-12-01 - Fusing SDR conversion on SPAN: local prototype
 
 On the RTX 4060 Ti, a diagnostic pair of kernels converted limited-range

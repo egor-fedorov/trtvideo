@@ -1,0 +1,56 @@
+{
+  "scope": "Local HDR preserve diagnostic; not a comparative benchmark campaign",
+  "baseline_revision": "acaaca2",
+  "change": "Insert mastering-only SEI while writing the timed video track",
+  "gpu": "RTX 4060 Ti",
+  "driver": "620.73.04",
+  "tensorrt": "11.5.0.61",
+  "runtime_image_id": "sha256:77aed5b1f0f38d2ecdc50d994aa274a5ef92e4ef70eef289edcdc1d46ee689b3",
+  "engine": "Diagnostic nearest-neighbor x2, FP16, sha256:f975707c1066a358970093c498cd7f8d81c97e6f4a56b0a79eeef9ed3073841e",
+  "input": "Synthetic 1920x1080 PQ HEVC at 24 fps, repeated 65-frame segment, limited BT.2020, left-sited chroma",
+  "output": "3840x2160 Main 10 HEVC, yuv420p10le, limited BT.2020 non-constant/PQ, left-sited chroma, 12 Mbps requested",
+  "input_scan": {
+    "protocol": "Six runs per length after warm-up; rotated order, local storage. Timings include launching FFmpeg; no picture decoding.",
+    "columns": ["frames", "bytes", "total_median_ms", "initial_sps_median_ms", "rest_median_ms"],
+    "rows": [
+      [65, 1674488, 62.5, 32.1, 30.4],
+      [520, 13388768, 66.2, 32.5, 33.6],
+      [4160, 107103176, 88.0, 32.9, 54.9]
+    ]
+  },
+  "mastering_only_pairs": {
+    "input_sha256": "e4fbcd2e67a270210c1e01d33a90b5c04169d18cc9947dd784a5d9d33c6a6a58",
+    "protocol": "17-frame smoke per arm excluded. Four alternating pairs of fresh processes, 512 frames per run, same engine and runtime. Wall time includes process startup and exit; independent verification and hashing excluded. Lifecycle interval is mux_input_closed to mux_completed.",
+    "columns": ["pair", "arm", "process_wall_s", "closed_to_mux_completed_ms"],
+    "runs_in_order": [
+      [1, "before", 5.256067, 263.387],
+      [1, "after", 5.134065, 191.370],
+      [2, "after", 5.111727, 197.969],
+      [2, "before", 5.191735, 242.041],
+      [3, "before", 5.229329, 250.417],
+      [3, "after", 5.181653, 202.023],
+      [4, "after", 5.219097, 204.801],
+      [4, "before", 5.197871, 244.302]
+    ],
+    "mp4_sha256_before": "519284c1dc8e114258045aa8ee220b6c5b437f2a6ec5652947d3b14ecf1dedc6",
+    "mp4_sha256_after": "30653efe5caaab1d397fac5a870976216b48bbaa59b519ddd89d13630c3b6b76",
+    "decoded_framemd5_report_sha256_both_arms": "7753ab7b38a52cf0e45707b7e7fdd6284fa479a3e9b1085b32a7026b4437f4df",
+    "parity": "512 timed frames; identical ordered coded pictures, parameter-set values and per-picture sets of SEI payloads. Mastering present at all 22 random-access pictures. Annex B extraction found 44 vs 22 copies of each VPS/SPS/PPS and fewer duplicate timing SEI. Bitrates: 11552308 vs 11551309 bps; duration 21.333333 s in both."
+  },
+  "stage_diagnostics": {
+    "protocol": "Separate instrumented calls on 120 output frames; median of three per case, in ms. Finalize includes component times; null means not called.",
+    "columns": ["arm", "source_metadata", "finished_decode_and_measure_light", "signal_static_hdr", "remux_including_probe", "inspect_finished_hdr", "finalize_total"],
+    "rows": [
+      ["before", "none", null, 0.02, 77.8, 61.2, 155.1],
+      ["after", "none", null, null, 80.6, 61.2, 158.8],
+      ["before", "mastering", null, 13.8, 95.3, 67.1, 191.0],
+      ["after", "mastering", null, null, 77.6, 61.4, 154.0],
+      ["before", "mastering+CLL", 275.2, 3.6, 81.5, 65.9, 441.7],
+      ["after", "mastering+CLL", 282.4, 3.8, 81.5, 67.3, 450.9]
+    ],
+    "CLL_trace": "Separate Nsight run: light_blocks 120 launches / 74.045 ms GPU activity; light_frame 120 / 0.580 ms. Decode plus measurement is wall time, not the sum of these kernels.",
+    "CLL_input_output_nits": [[1000, 300], [10000, 8492]],
+    "CLL_mp4_sha256_both_arms": "12942ec58660dc63d05c21009143e58b29d14b76ae55a4549aaab30f1240f82c",
+    "no_metadata_mp4_sha256_both_arms": "2bfe4d598dd9b2215f81ef794040f952be2118b19eaf38672d28ddc66c2386e8"
+  }
+}

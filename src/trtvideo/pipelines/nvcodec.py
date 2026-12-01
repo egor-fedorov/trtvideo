@@ -7,6 +7,7 @@ import time
 from collections.abc import Iterator
 from contextlib import nullcontext
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -43,7 +44,7 @@ from trtvideo.video.output import (
     AtomicOutputTransaction,
     MediaPreservationError,
 )
-from trtvideo.video.output.hdr_track import signal_static_hdr
+from trtvideo.video.output.hdr_track import signal_static_hdr, write_hdr_packet
 from trtvideo.video.output.preservation import rotation_args
 from trtvideo.video.output.timed_track import TimedVideoTrack, remux_track
 from trtvideo.video.output.timeline import PacketTimeline
@@ -368,7 +369,16 @@ class NvcodecPipeline:
             Fraction(info.fps_str),
             info.time_base,
         )
-        self._timeline = PacketTimeline(self._track.write)
+        write = self._track.write
+        if (
+            self._hdr
+            and self._hdr.mode == "preserve"
+            and self._static_hdr.mastering is not None
+            and self._static_hdr.light is None
+        ):
+            # Mastering is already known; only content light needs the finished encoded track.
+            write = partial(write_hdr_packet, self._track, self._static_hdr)
+        self._timeline = PacketTimeline(write)
 
     def _resolve_bitrate(self, runtime: CvcudaTensorRTRuntime) -> int:
         info = self._video_info()
@@ -570,23 +580,21 @@ class NvcodecPipeline:
             )
             expected: StaticHdr | None = None
             if self._hdr and self._hdr.mode == "preserve":
-                processor = self._processor()
-                assert isinstance(processor, HdrFrameProcessor)
-                light = (
-                    processor.measure_light(track, timeline.written)
-                    if self._static_hdr.light is not None
-                    else None
-                )
-                expected = StaticHdr(self._static_hdr.mastering, light)
-                track = signal_static_hdr(
-                    track,
-                    track.with_name("signalled.mp4"),
-                    expected,
-                    self._runtime().output_w,
-                    self._runtime().output_h,
-                    Fraction(self._video_info().fps_str),
-                    timeline.written,
-                )
+                expected = self._static_hdr
+                if expected.light is not None:
+                    processor = self._processor()
+                    assert isinstance(processor, HdrFrameProcessor)
+                    light = processor.measure_light(track, timeline.written)
+                    expected = StaticHdr(expected.mastering, light)
+                    track = signal_static_hdr(
+                        track,
+                        track.with_name("signalled.mp4"),
+                        expected,
+                        self._runtime().output_w,
+                        self._runtime().output_h,
+                        Fraction(self._video_info().fps_str),
+                        timeline.written,
+                    )
                 color_args[-1] += (
                     f":chroma_sample_loc_type={2 if self._hdr.chroma == 'topleft' else 0}"
                 )
