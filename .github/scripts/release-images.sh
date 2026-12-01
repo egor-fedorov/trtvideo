@@ -5,6 +5,13 @@ export LC_ALL=C
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
+image_env() {
+    local repository=${1,,} component='[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*'
+    [[ $repository =~ ^${component}/${component}$ ]] || die "Invalid GHCR repository: $1"
+    printf 'IMAGE_NAME=ghcr.io/%s\nMODEL_TOOLS_IMAGE_NAME=ghcr.io/%s-model-tools\n' \
+        "$repository" "$repository"
+}
+
 resolve() {
     python3 "$(dirname "${BASH_SOURCE[0]}")/registry-digest.py" "$1"
 }
@@ -63,6 +70,7 @@ publish() {
 }
 
 case ${1:-} in
+    image-env) [[ $# == 2 ]] || die "image-env OWNER/REPO"; image_env "$2" ;;
     resolve) [[ $# == 2 ]] || die "resolve TAG"; resolve "$2" ;;
     candidate)
         [[ $# == 3 && $3 =~ ^candidate-[0-9]+$ ]] || die "candidate IMAGE@DIGEST candidate-RUN_ID"
@@ -70,5 +78,5 @@ case ${1:-} in
         tag_digest "$2" "$3"
         ;;
     publish) [[ $# == 6 ]] || die "publish PROD@DIGEST TOOLS@DIGEST VERSION REVISION PRERELEASE"; publish "${@:2}" ;;
-    *) die "Expected resolve, candidate or publish" ;;
+    *) die "Expected image-env, resolve, candidate or publish" ;;
 esac

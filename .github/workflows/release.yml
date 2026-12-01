@@ -72,8 +72,6 @@ jobs:
       attestations: write
       artifact-metadata: write
     env:
-      IMAGE_NAME: ghcr.io/${{ github.repository }}
-      MODEL_TOOLS_IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/trtvideo-model-tools
       HAS_NGC_KEY: ${{ secrets.NGC_API_KEY != '' }}
 
     steps:
@@ -83,6 +81,9 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.release.tag_name }}
           persist-credentials: false
+
+      - name: Set lowercase GHCR package names
+        run: bash .github/scripts/release-images.sh image-env "$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
 
       - name: Validate release contract
         id: release

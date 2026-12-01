@@ -82,6 +82,24 @@ def read_tag(repo, tag):
         return None
 
 
+class ImageNamesTest(unittest.TestCase):
+    def test_upstream_and_renamed_fork(self):
+        for repository in ("egor-fedorov/trtvideo", "Mixed-Owner/MyFork"):
+            result = subprocess.check_output(["bash", SCRIPT, "image-env", repository], text=True)
+            image = f"ghcr.io/{repository.lower()}"
+            self.assertEqual(
+                result.splitlines(),
+                [f"IMAGE_NAME={image}", f"MODEL_TOOLS_IMAGE_NAME={image}-model-tools"],
+            )
+
+    def test_invalid_repository_writes_no_environment(self):
+        result = subprocess.run(
+            ["bash", SCRIPT, "image-env", "Owner/Repo\nOTHER=value"], capture_output=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+
+
 class LookupTest(unittest.TestCase):
     def test_only_a_structured_manifest_404_means_absent(self):
         unknown = b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}'
