@@ -253,7 +253,11 @@ docker run --rm --gpus all --network none -v "$PWD/tests/gpu:/checks:ro" -w /che
 The release GPU smoke test generates tiny PQ/HLG Main10 clips rather than
 downloading HDR media. Identity FP32 and nearest-neighbour x2 FP16 engines
 check native P010 against a CPU RGB reference before encoding, including
-adjacent 10-bit values. End-to-end assertions cover Main10 signalling, static
+adjacent 10-bit values. A separate test injects nonuniform RGB directly into the
+model output and compares every encoder sample against an FP64 reference (within
+one code value). It checks that preserve keeps the source's full/limited range
+and left/top-left chroma position, while tonemap always writes limited-range
+left-sited BT.709. End-to-end assertions cover Main10 signalling, static
 SEI, content-light levels from the decoded output, audio and VFR truncation.
 For both transfers the suite also compares the pre-model SDR tensor against
 an independent double-precision reference and checks that H.264 and 8-bit HEVC
