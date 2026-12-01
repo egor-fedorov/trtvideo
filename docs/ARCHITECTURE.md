@@ -17,15 +17,20 @@ The main component boundaries are:
 
 ```text
 src/trtvideo/
-  cli/          argument parsing and command entry points
-  demo/         pinned quick-demo assets, orchestration, and media validation
-  diagnostics/  opt-in stage timing and external profiler markers
-  pipelines/    typed process configuration, orchestration, and reporting
-  runtime/      TensorRT execution, CUDA device identity, and tensor bindings
-  video/        generic video metadata, frame iteration, and output contracts
-    nvcodec/     NVDEC surfaces, CV-CUDA processing, and NVENC policy
-    output/      preservation policy, FFmpeg muxing, and atomic publication
-  models/       model runtime contract (ModelSpec)
+  artifacts.py    staged writes and checks for conflicting artifact paths
+  benchmarking/   lifecycle markers and media output validation
+  cli/            argument parsing and command entry points
+  compatibility/  model check workflow, evidence collection, and issue reports
+  demo/           pinned demo assets, orchestration, and media validation
+  diagnostics/    environment checks, stage timing, and profiler markers
+  models/         ModelSpec, color domains, ONNX bundles, and export conformance
+  pipelines/      typed process configuration, orchestration, and reporting
+  runtime/        TensorRT execution, CUDA device identity, and tensor bindings
+  video/          metadata, frame iteration, and SDR/HDR media contracts
+    hdr.py         HDR input policy and required model domain
+    hevc_hdr.py    static HDR metadata in compressed HEVC headers
+    nvcodec/       decode, SDR frame processing, P010 CUDA kernels, and encode
+    output/        timed tracks, HDR signalling, remux, and atomic publication
 ```
 
 The CLI does not discover models or engines automatically. The user explicitly
@@ -339,12 +344,18 @@ removes the staging file and leaves any previous destination untouched.
 
 ## Profiling And Benchmarking
 
-`--profile` enables `ProfileCollector` and measures:
+`--profile` prints isolated per-stage timings. `--profile-json PATH` enables
+the same collector and writes mean milliseconds per frame under `stage_ms`.
+The four JSON keys, in execution order, depend on the processing path:
 
-- NV12 -> RGB through CV-CUDA;
-- TensorRT inference;
-- RGB -> NV12 through CV-CUDA;
-- the NVENC encode call.
+| Processing path | Convert input | Inference | Convert output | NVENC call |
+|---|---|---|---|---|
+| SDR | `nv12_to_rgb` | `trt` | `rgb_to_nv12` | `encode` |
+| `--hdr-mode preserve` | `p010_to_rgb` | `trt` | `rgb_to_p010` | `encode` |
+| `--hdr-mode tonemap` | `p010_tonemap` | `trt` | `rgb_to_nv12` | `encode` |
+
+Tonemapping is part of the input stage, not a fifth stage. Decoder waits,
+encoder drain, and final remux are outside these four intervals.
 
 GPU stages share five CUDA timing events for the lifetime of the frame loop.
 After every profiled frame, the runtime synchronizes its CUDA stream and adds
