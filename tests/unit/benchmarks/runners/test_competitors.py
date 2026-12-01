@@ -22,6 +22,7 @@ from benchmarks.scripts.runners.vapoursynth_profile import (
     add_execution_profile_arguments,
 )
 from benchmarks.scripts.runners.vapoursynth_suite import (
+    _VspipeProgressObserver,
     run_command_spec,
     suite_implementation_parameters,
 )
@@ -290,6 +291,20 @@ def test_command_pipeline_executes_without_shell(tmp_path: Path) -> None:
     assert result.returncode == 0
     assert stdout.read_text(encoding="utf-8") == "ABC"
     assert stderr.read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize("prefix", [b"", b"Frame: 0/1\rFra"])
+def test_vspipe_records_first_positive_progress_despite_frame_zero(prefix, monkeypatch):
+    observer = _VspipeProgressObserver()
+    ticks = iter([123])
+    monkeypatch.setattr(
+        "benchmarks.scripts.runners.vapoursynth_suite.time.perf_counter_ns", lambda: next(ticks)
+    )
+    observer.feed(prefix)
+    assert observer.first_frame_completed_ns is None
+    observer.feed(b"me: 1/1" if prefix else b"Frame: 0/1\rFrame: 1/1")
+    observer.feed(b"Frame: 1/1")
+    assert observer.first_frame_completed_ns == 123
 
 
 def test_command_pipeline_observes_vspipe_progress(tmp_path: Path) -> None:

@@ -532,7 +532,9 @@ The project records frame boundaries directly from its loop using
 `vspipe --progress` for the first frame and producer-process completion for the
 last boundary; the raw Y4M stream is not proxied through Python. The three scopes
 exhaustively sum to the same external wall time. Each raw manifest records its
-instrumentation method.
+instrumentation method. The first positive vspipe progress count is timestamped
+when received, even if the same read also contains the initial zero count.
+This is not a GPU timestamp and does not change end-to-end FPS.
 
 Project runs also record diagnostic checkpoints inside the coarse startup and
 finalize scopes:
@@ -555,7 +557,8 @@ pipeline construction
 ```
 
 These checkpoints do not change the external wall-time boundaries or headline
-FPS. Raw run manifests publish them under `metrics.lifecycle.detailed`; project
+FPS. Tied timestamps retain pipeline order and produce zero-length intervals.
+Raw run manifests publish them under `metrics.lifecycle.detailed`; project
 suite and campaign summaries publish median checkpoint intervals as
 `median_lifecycle_intervals_sec`. External products retain the common three-scope
 contract because their internal lifecycle is not instrumented by this project.

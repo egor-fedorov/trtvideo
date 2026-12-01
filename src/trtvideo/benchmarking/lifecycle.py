@@ -22,6 +22,28 @@ _RESERVED_CHECKPOINTS = {
     "last_frame_completed",
     "process_finished",
 }
+# Marker JSON objects have no ordering contract. Only use pipeline order to
+# break ties; distinct timestamps are always authoritative.
+_CHECKPOINT_ORDER = (
+    "process_started",
+    "pipeline_created",
+    "video_probed",
+    "preservation_preflight_completed",
+    "runtime_initialized",
+    "decoder_initialized",
+    "encoder_initialized",
+    "first_frame_completed",
+    "last_frame_completed",
+    "frame_loop_completed",
+    "encoder_drained",
+    "mux_input_closed",
+    "mux_completed",
+    "pipeline_finalized",
+    "cleanup_completed",
+    "output_committed",
+    "reporting_started",
+    "process_finished",
+)
 
 
 class LifecycleTimingError(RuntimeError):
@@ -179,7 +201,8 @@ def _detailed_phase_summary(
                 f"Lifecycle checkpoint {name!r} falls outside the measured process"
             )
 
-    ordered = sorted(checkpoints.items(), key=lambda item: (item[1], item[0]))
+    priority = {name: index for index, name in enumerate(_CHECKPOINT_ORDER)}
+    ordered = sorted(checkpoints.items(), key=lambda item: (item[1], priority.get(item[0], 1)))
     intervals_sec = {
         f"{previous_name}_to_{name}": (completed_ns - previous_ns) / 1_000_000_000
         for (previous_name, previous_ns), (name, completed_ns) in zip(
