@@ -257,6 +257,9 @@ file size is required.
 SDR accepts 8-bit `yuv420p`/`nv12`. For explicitly tagged PQ or HLG HEVC
 Main10, the user must select an HDR policy. In preserve mode, pitch-aware
 CUDA kernels unpack and pack MSB-aligned P010 directly on the TensorRT stream.
+The HDR processor loads NVRTC-compiled PTX and launches it through the existing
+`cuda.bindings.driver` API. It acquires the module after surface setup and
+releases it even if final synchronization reports an error.
 They resample chroma at its declared position and expose nonlinear BT.2020
 RGB to a matching model, without an 8-bit intermediate. The NVDEC producer
 event orders the read; NVENC consumes the output on the same stream.

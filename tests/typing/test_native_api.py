@@ -12,6 +12,7 @@ HEADER = """\
 from typing import assert_type
 import cvcuda
 import cuda.bindings.runtime as cudart
+from cuda.bindings import driver
 import PyNvVideoCodec as nvc
 import tensorrt as trt
 from trtvideo.runtime.cuda import CudaEvent, _checked
@@ -58,6 +59,9 @@ VALID = """\
     event = CudaEvent()
     event.record(runtime.stream)
     assert_type(event.elapsed_time(event), float)
+    _, scratch = driver.cuMemAlloc(32)
+    assert_type(scratch, driver.CUdeviceptr)
+    assert_type(driver.cuMemFree(scratch), tuple[driver.CUresult])
     assert_type(builder.create_network(), trt.INetworkDefinition | None)
     assert_type(builder.build_serialized_network(network, config), trt.IHostMemory | None)
     assert_type(config.set_timing_cache(cache, False), bool)
@@ -77,6 +81,8 @@ VALID = """\
 # Representative boundaries, not an exhaustive test of each SDK argument.
 INVALID = """\
     CudaEvent().record("stream")
+    driver.cuMemFree(driver.CUstream(0))
+    driver.cuStreamWaitEvent(driver.CUevent(0), driver.CUevent(0), 0)
     context.set_tensor_address("input", "pointer")
     decoder.get_batch_frames("eight")
     encoder.Encode(123)
@@ -151,6 +157,7 @@ def test_type_only_imports_do_not_require_gpu_libraries() -> None:
             import trtvideo.runtime.buffers
             import trtvideo.video.nvcodec.surface
             import trtvideo.video.nvcodec.frame_processor
+            import trtvideo.video.nvcodec.hdr_processor
             import trtvideo.cli.build_engine
             import trtvideo.diagnostics.profiling
             import benchmarks.scripts.quality.capture_trtvideo

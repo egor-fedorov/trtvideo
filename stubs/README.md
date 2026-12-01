@@ -15,7 +15,7 @@ The baseline declarations were checked against the packages in
 | Package | Version | Signature source |
 |---|---|---|
 | TensorRT | 11.5.0.61 | Installed Python API docstrings and [runtime API](https://docs.nvidia.com/deeplearning/tensorrt/latest/_static/python-api/infer/Core/Runtime.html) |
-| cuda-bindings | 13.5.0 | Installed `cuda.bindings.runtime` signatures/docstrings and [runtime bindings](https://nvidia.github.io/cuda-python/cuda-bindings/latest/module/runtime.html) |
+| cuda-bindings | 13.5.0 | Installed runtime, driver and NVRTC signatures/docstrings; [runtime bindings](https://nvidia.github.io/cuda-python/cuda-bindings/latest/module/runtime.html) |
 | cvcuda-cu13 | 0.19.0 | Installed pybind signatures and [tensor API](https://cvcuda.github.io/CV-CUDA/_python_api/nvcv/tensor.html) |
 | PyNvVideoCodec | 2.2.4 | Installed `ThreadedDecoder.py`, `CreateEncoder`, and encoder pybind signatures |
 
@@ -35,8 +35,11 @@ example, masked arrays and empty-array null pointers are not modeled.
 
 - Declare only verified members and overloads that callers need. Unsupported
   members intentionally cause errors; there is no blanket `__getattr__ -> Any`.
-- CUDA calls return tuples beginning with `cudaError_t`; the adapter preserves
-  the types of the remaining tuple values rather than converting them to `Any`.
+- CUDA runtime, driver and NVRTC calls return tuples beginning with
+  `cudaError_t`, `CUresult` and `nvrtcResult`, respectively. Keep the remaining
+  types intact: a module, stream, event and device allocation are not
+  interchangeable. The HDR launch declaration covers the argument-array
+  address form used by the processor, not every vendor overload.
 - TensorRT declarations cover inference and the engine builder: network/parser,
   builder config, optimization profiles, timing caches, and serialized buffers.
   Object creation can fail; callers must narrow `None` before accessing these

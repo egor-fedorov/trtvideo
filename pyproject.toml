@@ -170,6 +170,8 @@ module = [
     "trtvideo.runtime.*",
     "trtvideo.pipelines.nvcodec",
     "trtvideo.video.nvcodec.frame_processor",
+    "trtvideo.video.nvcodec.hdr_kernels",
+    "trtvideo.video.nvcodec.hdr_processor",
     "trtvideo.video.nvcodec.surface",
     "trtvideo.cli.build_engine",
     "trtvideo.diagnostics.profiling",
