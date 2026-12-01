@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from benchmarks.scripts.runtime.environment import sha256_file
 
 CANONICAL_ROOT = PurePosixPath("artefacts/benchmarks/diagnostics")
 DEFAULT_OUTPUT = Path("benchmarks/results/rtx-3090/diagnostics.json")
@@ -47,7 +49,7 @@ def _load(path: Path) -> dict[str, Any]:
 
 def _digest(path: Path) -> str:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        return sha256_file(path)
     except OSError as exc:
         raise DiagnosticPublicationError(f"Cannot hash {path}: {exc}") from exc
 
@@ -67,19 +69,26 @@ class EvidenceSource:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
 
-    def canonical(self, path: Path) -> str:
+    def _contained(self, path: Path) -> Path:
         try:
-            relative = path.resolve().relative_to(self.root)
-        except ValueError as exc:
-            raise DiagnosticPublicationError(f"Evidence escapes diagnostics root: {path}") from exc
-        return str(CANONICAL_ROOT / PurePosixPath(relative.as_posix()))
+            resolved = path.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise DiagnosticPublicationError(f"Cannot resolve diagnostic artifact: {path}") from exc
+        _require(resolved.is_relative_to(self.root), f"Evidence escapes diagnostics root: {path}")
+        return resolved
 
-    def resolve(self, path: str) -> Path:
+    def canonical(self, path: Path) -> str:
+        return (CANONICAL_ROOT / self._contained(path).relative_to(self.root)).as_posix()
+
+    def resolve(self, path: str | PurePosixPath) -> Path:
         try:
             relative = PurePosixPath(path).relative_to(CANONICAL_ROOT)
         except ValueError as exc:
             raise DiagnosticPublicationError(f"Artifact path escapes diagnostics: {path}") from exc
-        return self.root / Path(*relative.parts)
+        _require(
+            bool(relative.parts) and ".." not in relative.parts, f"Invalid artifact path: {path}"
+        )
+        return self._contained(self.root / relative)
 
 
 def _merge_intervals(intervals: list[Interval]) -> list[Interval]:
@@ -172,8 +181,14 @@ def _copy_rows(
 def analyze_nsight_sqlite(path: Path, *, frames: int) -> dict[str, Any]:
     """Derive frame-loop overlap and copy findings from an Nsight SQLite export."""
     _require(frames > 0, "Nsight frame count must be positive")
+    # A published digest covers the finalized database only, not a live journal.
+    for suffix in ("-wal", "-shm", "-journal"):
+        _require(
+            not os.path.lexists(f"{path}{suffix}"),
+            f"Nsight SQLite is not standalone: {path}{suffix}",
+        )
     try:
-        connection = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)
+        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
     except sqlite3.Error as exc:
         raise DiagnosticPublicationError(f"Cannot open Nsight SQLite {path}: {exc}") from exc
     try:
@@ -271,7 +286,7 @@ def _compact_trtexec(
     workload_id: str,
     variant: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    suite_path = source.root / "trtexec" / f"{base}-{variant}" / "suite.json"
+    suite_path = source.resolve(CANONICAL_ROOT / "trtexec" / f"{base}-{variant}" / "suite.json")
     suite = _load(suite_path)
     _require(suite.get("document_type") == "benchmark-result", f"Invalid suite: {suite_path}")
     _require(suite.get("product") == "trtexec", f"Unexpected product: {suite_path}")
@@ -342,8 +357,9 @@ def _compact_nsight(
     revision: str,
 ) -> tuple[dict[str, Any], str, dict[str, Any]]:
     base, workload_id, variant = NSIGHT_WORKLOAD
-    directory = source.root / "nsight" / f"{base}-{variant}"
-    manifest_path = directory / "manifest.json"
+    manifest_path = source.resolve(
+        CANONICAL_ROOT / "nsight" / f"{base}-{variant}" / "manifest.json"
+    )
     manifest = _load(manifest_path)
     _require(manifest.get("document_type") == "nsight-diagnostic", "Wrong Nsight document")
     _require(manifest.get("scope") == "diagnostic", "Wrong Nsight scope")

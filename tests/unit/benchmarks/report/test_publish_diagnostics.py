@@ -1,10 +1,16 @@
+import hashlib
+import io
 import sqlite3
 from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.report import publish_diagnostics
 from benchmarks.scripts.report.publish_diagnostics import (
+    CANONICAL_ROOT,
     DiagnosticPublicationError,
+    EvidenceSource,
+    _digest,
     _merge_intervals,
     _overlap_duration,
     analyze_nsight_sqlite,
@@ -49,8 +55,75 @@ def test_interval_helpers_account_for_concurrent_work() -> None:
     assert _overlap_duration([(0, 8), (10, 12)], [(4, 11)]) == 5
 
 
-def test_analyze_nsight_sqlite_uses_frame_loop_intervals(tmp_path: Path) -> None:
+def test_digest_uses_bounded_reads_through_the_last_partial_chunk(monkeypatch):
+    payload = b"raw trace record" * 200_000 + b"!"
+
+    class BoundedReader(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 < size < len(payload), "digest must not read the entire trace at once"
+            return super().read(size)
+
+    monkeypatch.setattr(Path, "open", lambda self, mode: BoundedReader(payload))
+    assert _digest(Path("trace.nsys-rep")) == hashlib.sha256(payload).hexdigest()
+
+
+def test_digest_preserves_empty_file_hash_and_reports_io_errors(tmp_path):
     path = tmp_path / "trace.sqlite"
+    with pytest.raises(DiagnosticPublicationError, match="Cannot hash"):
+        _digest(path)
+    path.touch()
+    assert _digest(path) == hashlib.sha256(b"").hexdigest()
+
+
+def test_internal_artifact_alias_roundtrips_to_canonical_target(tmp_path):
+    root = tmp_path / "copy"
+    directory = root / "nsight"
+    directory.mkdir(parents=True)
+    target = directory / "trace.sqlite"
+    target.touch()
+    (root / "alias").symlink_to(directory, target_is_directory=True)
+    source = EvidenceSource(root)
+    assert source.resolve(CANONICAL_ROOT / "alias/trace.sqlite") == target
+    assert source.canonical(target) == str(CANONICAL_ROOT / "nsight/trace.sqlite")
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["/absolute", "another/archive/file", CANONICAL_ROOT, CANONICAL_ROOT / "nsight/../file"],
+)
+def test_reference_must_be_a_canonical_artifact_path(tmp_path, reference):
+    with pytest.raises(DiagnosticPublicationError, match="path"):
+        EvidenceSource(tmp_path).resolve(reference)
+
+
+@pytest.mark.parametrize("entry", ["run.json", "subdir/run.json"])
+def test_reference_must_remain_under_root_after_resolving_links(tmp_path, entry):
+    root = tmp_path / "copy"
+    root.mkdir()
+    if "/" in entry:
+        (root / "subdir").symlink_to(tmp_path, target_is_directory=True)
+    else:
+        (root / entry).symlink_to(tmp_path / entry)
+    with pytest.raises(DiagnosticPublicationError, match="escapes diagnostics root"):
+        EvidenceSource(root).resolve(CANONICAL_ROOT / entry)
+
+
+@pytest.mark.parametrize("kind", ["trtexec", "nsight"])
+def test_fixed_entry_is_checked_before_loading_json(tmp_path, monkeypatch, kind):
+    root = tmp_path / "copy"
+    root.mkdir()
+    (root / kind).symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setattr(publish_diagnostics, "_load", lambda _: pytest.fail("unchecked read"))
+    source = EvidenceSource(root)
+    with pytest.raises(DiagnosticPublicationError, match="escapes diagnostics root"):
+        if kind == "trtexec":
+            publish_diagnostics._compact_trtexec(source, *publish_diagnostics.TRTEXEC_WORKLOADS[0])
+        else:
+            publish_diagnostics._compact_nsight(source, {}, "")
+
+
+def test_analyze_nsight_sqlite_uses_frame_loop_intervals(tmp_path: Path) -> None:
+    path = tmp_path / "trace #1 (50%?).sqlite"
     _write_trace_database(path)
 
     result = analyze_nsight_sqlite(path, frames=2)
@@ -73,4 +146,14 @@ def test_analyze_nsight_sqlite_rejects_missing_tables(tmp_path: Path) -> None:
     sqlite3.connect(path).close()
 
     with pytest.raises(DiagnosticPublicationError, match="lacks tables"):
+        analyze_nsight_sqlite(path, frames=1)
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_unhashed_sqlite_sidecars_are_rejected_before_open(tmp_path, monkeypatch, suffix):
+    path = tmp_path / "trace.sqlite"
+    path.touch()
+    (tmp_path / (path.name + suffix)).touch()
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("unchecked open"))
+    with pytest.raises(DiagnosticPublicationError, match="not standalone"):
         analyze_nsight_sqlite(path, frames=1)

@@ -81,7 +81,11 @@ match that contract, and measured candidates must use its stage frame counts.
 The diagnostics exporter requires four valid Madrid
 `trtexec` suites, the matching
 clean environment, a valid Nsight output contract, and retained trace/SQLite
-evidence; overlap and copy findings are recomputed from SQLite.
+evidence; overlap and copy findings are recomputed from SQLite. Publish from a
+completed, stationary copy of the archive. Every input, including a symlink's
+target, must resolve inside that copy. The SQLite export must be standalone:
+if journal or WAL sidecars are present, obtain a finalized export rather than
+discarding the sidecars.
 
 New sweep figures separate the vs-mlrt stream curve from TAS's categorical
 CPU/NVDEC x FFmpeg/neLux grid. Lines connect adjacent measured stream counts
