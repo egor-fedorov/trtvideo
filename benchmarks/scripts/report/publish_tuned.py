@@ -11,11 +11,11 @@ from typing import Any
 
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.adaptive import resource_medians
+from benchmarks.scripts.workflow.matrix import load_workflow_matrix
 
 CANONICAL_ROOT = PurePosixPath("artefacts/benchmarks/comparative/tuning")
 DEFAULT_OUTPUT = Path("benchmarks/results/rtx-3090/tuned.json")
 DEFAULT_IMPLEMENTATIONS = Path("benchmarks/implementations.json")
-DEFAULT_TUNING_CONTRACT = Path("benchmarks/tuning/candidates.json")
 ACTIVE_IMPLEMENTATIONS = ("trtvideo", "vstrt", "tas")
 EXTERNAL_IMPLEMENTATIONS = ("vstrt", "tas")
 CANONICAL_WORKLOADS = (
@@ -121,6 +121,7 @@ def _candidate_measurement(
     directory: Path,
     stage: str,
     campaign: dict[str, Any],
+    policy: dict[str, Any],
 ) -> dict[str, Any]:
     """Bind resource medians to the exact runs that produced the candidate FPS."""
     suite_path = source.resolve(value.get("evidence", {}).get("suite", ""))
@@ -149,7 +150,11 @@ def _candidate_measurement(
                 raise PublicationError(f"Candidate run {key} changed: {path}")
         if any(
             parameters.get(key) != expected_value or run["parameters"].get(key) != expected_value
-            for key, expected_value in {**profile, "frames": parameters["frames"]}.items()
+            for key, expected_value in {
+                **profile,
+                "frames": policy["measured_frames"],
+                "warmup_frames": policy["warmup_frames"],
+            }.items()
         ):
             raise PublicationError(f"Candidate run parameters changed: {path}")
         environment = run["environment"]
@@ -217,6 +222,7 @@ def _compact_candidate(
     directory: Path,
     stage: str,
     campaign: dict[str, Any],
+    policy: dict[str, Any],
 ) -> dict[str, Any]:
     result = {
         "candidate_id": value["candidate_id"],
@@ -234,7 +240,7 @@ def _compact_candidate(
     if value["status"] == "eligible":
         result.update(
             _candidate_measurement(
-                source, value, directory=directory, stage=stage, campaign=campaign
+                source, value, directory=directory, stage=stage, campaign=campaign, policy=policy
             )
         )
     return result
@@ -636,6 +642,8 @@ def _compact_workload(
     workload_name: str,
     variant: str,
     metadata: dict[str, Any],
+    workload_id: str,
+    contract_record: dict[str, Any],
 ) -> dict[str, Any]:
     directory = source.root / f"{base}-{variant}"
     selection_path = directory / "selection.json"
@@ -698,6 +706,26 @@ def _compact_workload(
     ):
         raise PublicationError(f"Publication matrix session environment differs: {campaign_path}")
     search_state_path = directory / "search-state.json"
+    state = _load(search_state_path)
+    contract = contract_record["contract"]
+    expected_record = {
+        "path": contract_record["path"],
+        "sha256": contract_record["sha256"],
+        "schema_version": contract["schema_version"],
+    }
+    if (
+        any(
+            record.get("workload_id") != workload_id or record.get("variant") != variant
+            for record in (state, selection, campaign)
+        )
+        or state.get("contract") != expected_record
+        or state.get("search_policy") != contract["search"]
+        or state.get("selection_policy") != contract["selection"]
+        or selection.get("selection_policy") != contract["selection"]
+    ):
+        raise PublicationError(
+            f"Workload tuning contract does not match search evidence: {search_state_path}"
+        )
     search = selection["search"]
     return {
         "workload_id": selection["workload_id"],
@@ -725,7 +753,12 @@ def _compact_workload(
             **{
                 key: [
                     _compact_candidate(
-                        source, item, directory=directory, stage=stage, campaign=campaign
+                        source,
+                        item,
+                        directory=directory,
+                        stage=stage,
+                        campaign=campaign,
+                        policy=contract["search"][stage],
                     )
                     for item in selection[key]
                 ]
@@ -815,14 +848,31 @@ def _implementation_metadata(path: Path) -> dict[str, Any]:
 def build_document(
     source: EvidenceSource,
     implementations_path: Path,
-    tuning_contract_path: Path,
+    contract_root: Path = Path("."),
 ) -> dict[str, Any]:
     workload_specs = _workloads_for_source(source)
     metadata = _implementation_metadata(implementations_path)
-    workloads = [
-        _compact_workload(source, base, workload_name, variant, metadata)
-        for base, workload_name, variant in workload_specs
-    ]
+    matrix = load_workflow_matrix(contract_root / "benchmarks/workflows/canonical.json")
+    by_base = {Path(spec.manifest).stem: spec for spec in matrix.workloads}
+    contracts: dict[str, Any] = {}
+    workloads = []
+    for base, workload_name, variant in workload_specs:
+        if base not in by_base:
+            raise PublicationError(f"Missing canonical tuning workload: {base}")
+        spec = by_base[base]
+        workload_id = _load(contract_root / spec.manifest)["id"]
+        if workload_id not in contracts:
+            path = contract_root / spec.tuning_contract
+            contracts[workload_id] = {
+                "path": spec.tuning_contract,
+                "sha256": _digest(path),
+                "contract": _load(path),
+            }
+        workloads.append(
+            _compact_workload(
+                source, base, workload_name, variant, metadata, workload_id, contracts[workload_id]
+            )
+        )
     first_campaign_path = source.resolve(workloads[0]["final_campaign"]["campaign"]["path"])
     raw_campaign = _load(first_campaign_path)
     first_manifest = source.resolve(raw_campaign["rounds"][0]["manifests"]["trtvideo"])
@@ -882,7 +932,7 @@ def build_document(
         raise PublicationError("External provenance is not independent")
 
     return {
-        "schema_version": 6,
+        "schema_version": 7,
         "document_type": "published_tuned_results",
         "status": "valid",
         "publishable": True,
@@ -916,7 +966,7 @@ def build_document(
             "stability_policy": "full-range-3-then-consensus-4-of-5",
             "selection_uses_separate_winner_campaign": True,
             "quality_gate_uses_selected_winners": True,
-            "adaptive_search": _load(tuning_contract_path),
+            "adaptive_search_by_workload": contracts,
         },
         "external_output_identity": {
             "status": "verified",
@@ -943,7 +993,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--implementations", type=Path, default=DEFAULT_IMPLEMENTATIONS)
-    parser.add_argument("--tuning-contract", type=Path, default=DEFAULT_TUNING_CONTRACT)
+    parser.add_argument(
+        "--contract-root",
+        type=Path,
+        default=Path("."),
+        help="Checkout containing the measured workflow matrix and tuning contracts",
+    )
     return parser
 
 
@@ -952,7 +1007,7 @@ def main() -> None:
     document = build_document(
         EvidenceSource(args.source_dir),
         args.implementations,
-        args.tuning_contract,
+        args.contract_root,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
