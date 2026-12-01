@@ -46,3 +46,10 @@ check_artifact() (
 check_artifact wheel --no-index "$out"/*.whl
 # The source install needs an isolated build backend, not runtime dependencies.
 check_artifact sdist --no-cache "$out"/*.tar.gz
+
+# These targets can install the base CLI but neither native runtime extra.
+wheels=("$out"/*.whl)
+for platform in x86_64-pc-windows-msvc aarch64-unknown-linux-gnu; do
+    uv pip install --no-config --python wheel/venv/bin/python --python-platform "$platform" \
+        --dry-run --no-index --no-cache "${wheels[0]}[gpu,demo]"
+done

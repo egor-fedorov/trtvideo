@@ -45,15 +45,15 @@ build-backend = "setuptools.build_meta"
 
 [project.optional-dependencies]
 gpu = [
-    "cuda-bindings>=13,<14",
-    "pynvvideocodec>=2.2.4,<3",
-    "cvcuda-cu13>=0.19,<1",
-    "onnx>=1.16,<2",
+    "cuda-bindings>=13,<14; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "pynvvideocodec>=2.2.4,<3; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "cvcuda-cu13>=0.19,<1; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "onnx>=1.16,<2; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "nvidia-cuda-runtime>=13.5,<13.6; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "nvidia-cuda-nvrtc>=13.5,<13.6; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "tensorrt-cu13==11.5.0.63; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
-demo = ["trtvideo[gpu,export]"]
+demo = ["trtvideo[gpu,export]; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 docker = [
     "cuda-bindings>=13,<14",
     "pynvvideocodec>=2.2.4,<3",
