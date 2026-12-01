@@ -124,7 +124,27 @@ static ONNX, processes eight frames and probes the resulting MP4. The same
 venv must compile the packaged `p010.cu` with NVRTC, launch its HDR light-level
 kernel and return the expected peak and average. Set
 `RUNNER_TEMP` to a directory on disk if `/tmp` is a small tmpfs.
-Separately install the wheel's `demo` extra with CPU PyTorch and run the full demo
+To test a candidate wheel like an end user, start in an unrelated directory
+and point `wheel` at the built file. Do not rely on the checkout's uv sources:
+
+```bash
+uv venv --python 3.12
+wheel=/absolute/path/to/trtvideo-VERSION-py3-none-any.whl
+uv pip install --no-config --python .venv/bin/python --torch-backend cpu "${wheel}[demo]"
+.venv/bin/trtvideo --version
+```
+
+For checkpoint export alone, use `[export]` in place of `[demo]`. If using
+pip, install compatible CPU builds in the same Python 3.12 venv **first**.
+The CPU index is needed only for that step; do not make it the default for
+TensorRT or for the project:
+
+```bash
+python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.15,<2.16' 'torchvision>=0.29.2,<0.30'
+python -m pip install "${wheel}[export]"
+```
+
+On the dedicated GPU, run the full demo
 twice in the same clean workspace. Both reports must be valid; the second run
 must reuse the engine and work without downloads. Never reuse a Docker engine
 or timing cache for this check.

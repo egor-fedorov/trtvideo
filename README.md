@@ -97,8 +97,13 @@ and retried; all 36 retained campaign runs passed. See the
 
 ## Quick Start
 
-Docker is the reference environment. For the same GPU pipeline without Docker,
-see [Native Linux With uv](#native-linux-with-uv).
+These commands use the published Docker release **v0.7.0**. Its
+[versioned README](https://github.com/egor-fedorov/trtvideo/blob/v0.7.0/README.md)
+describes that release; the rest of this README describes `main`. Build from
+source for HDR modes, source VFR timing, or preservation of display rotation
+and non-square pixels; these are not v0.7.0 features. Docker is
+the reference environment for benchmarks and compatibility reports. To run
+without Docker, use the [native Linux checkout](#native-linux-with-uv).
 
 On Linux with an NVIDIA driver and working Docker GPU passthrough, you can try
 the demo in any writable directory. No checkout, weights, or engine needed:
@@ -110,8 +115,8 @@ docker run --rm --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp \
   python3 -m trtvideo.cli.demo --root .demo
 ```
 
-For a local build from `main`, replace the last two lines with
-`trtvideo:model-tools trtvideo demo`.
+The module invocation is intentional: v0.7.0 does not have a public
+`trtvideo demo` subcommand. From a checkout of `main`, use `make demo`.
 The first run downloads the source clip and RealESRGAN weights, builds an
 engine for your GPU, and upscales five seconds of video. Open
 `.demo/output/demo_1440p.mp4` on the host. Rerun from the same directory to
@@ -121,12 +126,12 @@ validation report and cache options.
 **Already have an engine?** Use the smaller production image for your own video:
 
 ```bash
-docker pull ghcr.io/egor-fedorov/trtvideo:latest
+docker pull ghcr.io/egor-fedorov/trtvideo:v0.7.0
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" \
   -v "$PWD:/work" \
   --workdir /work \
-  ghcr.io/egor-fedorov/trtvideo:latest trtvideo \
+  ghcr.io/egor-fedorov/trtvideo:v0.7.0 trtvideo \
   --engine model.engine \
   --input input.mp4 \
   --output output.mp4
@@ -148,35 +153,28 @@ disk space for the unpacked environment and uv cache. Allow access to
 PyPI and NVIDIA's wheel server; the demo also uses the CPU PyTorch index and
 downloads the pinned assets.
 
-**From a checkout today**, use the repository lock:
+**Install from source.** v0.7.0 was a Docker release, not a PyPI release.
+From a fresh checkout, use the repository lock:
 
 ```bash
+git clone https://github.com/egor-fedorov/trtvideo.git
+cd trtvideo
 uv run --locked --no-dev --extra gpu trtvideo doctor
 uv run --locked --no-dev --extra demo trtvideo demo --root .demo-native
 ```
 
-**Once the first Python release is on PyPI**, the install requires no checkout:
-
-```bash
-uv tool install --python 3.12 'trtvideo[gpu]'
-trtvideo doctor
-build-engine model.onnx --output model.engine
-trtvideo --engine model.engine --input input.mp4 --output output.mp4
-```
-
-To try the same five-second demo without installing a persistent command:
-
-```bash
-uvx --python 3.12 --torch-backend cpu --from 'trtvideo[demo]' trtvideo demo
-```
-
-The `gpu` extra does not install PyTorch. `demo` adds CPU model export; video
+The `gpu` extra does not install PyTorch. For `demo` and `export` the lock
+selects CPU PyTorch. If installing a [local wheel](docs/TESTING.md#native-package)
+instead, the wheel does not carry uv's CPU index configuration.
+The `demo` extra adds CPU model export; video
 processing still runs on the GPU. Look for `.demo/output/demo_1440p.mp4` and
 `.demo/demo-result.json`. Use different engine, timing-cache and demo paths
 for native and Docker installs: the native TensorRT wheel is 11.5.0.63, not
 the NGC build. Rebuild engines from the static ONNX when switching runtimes.
 Published benchmarks and compatibility reports still require their Docker
-environments. Windows, WSL and ARM are not validated native targets.
+environments. On platforms other than Linux x86_64 the `gpu` and `demo`
+extras install only the base CLI, not a working inference stack. WSL is not
+a validated target either. Use `trtvideo doctor` to check runtime readiness.
 
 ## Architecture
 
@@ -939,10 +937,11 @@ commands, and artifact layout are documented in
 
 ## CLI Reference
 
-Production image commands:
+Production image commands on `main`:
 
 ```bash
 trtvideo
+trtvideo --version
 trtvideo doctor
 trtvideo compatibility-check # static ONNX
 trtvideo compatibility-report
