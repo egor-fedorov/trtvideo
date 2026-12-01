@@ -24,8 +24,12 @@ make test-unit
 Unit tests must not import TensorRT, CV-CUDA, or PyNvVideoCodec. The
 `NvcodecPipeline` orchestration tests check import without site-packages,
 processor and encoder selection for SDR, HDR preservation and tonemapping,
-and rollback when processing and cleanup both fail. Pixel values and real
-codec sessions are checked separately on a GPU.
+and rollback when processing and cleanup both fail. HDR adapter tests check
+decoder readiness and surface byte strides before native kernels read a frame.
+Track tests pass encoded packets through the HDR rewrite into a recording muxer
+and check timestamps, durations, keyframe flags and failures during finalization.
+They do not validate pixel values, GPU synchronization itself or a real container
+trailer; those require the [GPU smoke tests](#gpu-smoke).
 
 The production reporting contract is kept in this layer: tests cover versioned
 completion/progress serialization, wall-window ETA calculations, timing-scope
