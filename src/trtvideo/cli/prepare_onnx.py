@@ -171,7 +171,9 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> No
         prog=prog, description="Prepare static ONNX models for TensorRT"
     )
     parser.add_argument("onnx_path", help="Path to source ONNX file")
-    parser.add_argument("--output_dir", default="./models/onnx", help="Output directory")
+    parser.add_argument(
+        "--output-dir", "--output_dir", default="./models/onnx", help="Output directory"
+    )
     parser.add_argument("--scale", type=int, default=2, help="Model scale factor (default: 2)")
     parser.add_argument(
         "--precision",

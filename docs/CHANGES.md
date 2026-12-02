@@ -58,7 +58,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 - Exposed the existing model tools and compatibility input preparer as
   `trtvideo export-onnx`, `trtvideo prepare-onnx`, `trtvideo build-engine`, and
-  `trtvideo prepare-compatibility-input`. Their standalone commands still work.
+  `trtvideo prepare-compatibility-input`. Their standalone commands still work. ONNX tools accept
+  `--model-path` (export) and `--output-dir` (export and prepare) as well as
+  the original underscore spellings.
 - Added two explicit policies for progressive HEVC Main10 PQ/HLG inputs:
   `--hdr-mode preserve` requires a hash-bound HDR model declaration and produces
   Main10 with verified color and static HDR signalling, writing mastering-only

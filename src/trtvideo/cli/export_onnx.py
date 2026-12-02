@@ -311,12 +311,14 @@ def build_parser(*, prog: str = "export-onnx") -> argparse.ArgumentParser:
         prog=prog, description="Export a Spandrel-supported image upscaler to static ONNX"
     )
     parser.add_argument(
+        "--model-path",
         "--model_path",
         type=str,
         default="RealESRGAN_x2plus.pth",
         help="Path to .pth weights file",
     )
     parser.add_argument(
+        "--output-dir",
         "--output_dir",
         type=str,
         default="./models/onnx",

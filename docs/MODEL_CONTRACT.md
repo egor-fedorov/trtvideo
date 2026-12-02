@@ -215,7 +215,7 @@ make build
 ```
 
 From the checkout, put your checkpoint at `models/pretrained/model.pth`
-(or change `--model_path`). The host user must be able to write to `models/`.
+(or change `--model-path`). The host user must be able to write to `models/`.
 Export one static FP32 ONNX variant and its source-conformance report:
 
 ```bash
@@ -223,8 +223,8 @@ docker run --rm \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools trtvideo export-onnx \
-  --model_path models/pretrained/model.pth \
-  --output_dir models/onnx \
+  --model-path models/pretrained/model.pth \
+  --output-dir models/onnx \
   --name model \
   --size 1280x720
 ```
@@ -237,7 +237,7 @@ docker run --rm \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools trtvideo prepare-onnx \
   models/onnx/model_720p.onnx \
-  --output_dir models/onnx \
+  --output-dir models/onnx \
   --precision fp16
 ```
 
@@ -271,7 +271,7 @@ docker run --rm \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools trtvideo prepare-onnx \
   models/onnx/model.onnx \
-  --output_dir models/onnx \
+  --output-dir models/onnx \
   --size 1280x720 \
   --scale 2 \
   --precision fp16

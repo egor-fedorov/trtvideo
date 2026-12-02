@@ -619,7 +619,7 @@ docker run --rm \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   trtvideo:model-tools trtvideo export-onnx \
-  --model_path models/pretrained/RealESRGAN_x2plus.pth \
+  --model-path models/pretrained/RealESRGAN_x2plus.pth \
   --name model \
   --size 1280x720
 ```
@@ -938,7 +938,8 @@ benchmark-trtvideo
 
 The standalone commands `export-onnx`, `prepare-onnx`, `build-engine`, and
 `prepare-compatibility-input` remain available for existing scripts. Both
-spellings run the same implementation.
+spellings run the same implementation. Prefer `--model-path` and `--output-dir`;
+`--model_path` and `--output_dir` are retained as aliases.
 
 Use `--help` to view all arguments:
 

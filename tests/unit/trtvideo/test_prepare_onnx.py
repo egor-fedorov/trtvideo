@@ -26,8 +26,9 @@ from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
 from trtvideo.models.onnx_preparation import preparation_path, read_preparation
 
 
+@pytest.mark.parametrize("output_option", ["--output-dir", "--output_dir"])
 def test_preparation_records_each_target_from_original_bundle(
-    tmp_path, make_weighted_onnx, monkeypatch
+    tmp_path, make_weighted_onnx, monkeypatch, output_option
 ):
     source = make_weighted_onnx(tmp_path / "source.onnx", external=True, dynamic=True)
     output = tmp_path / "prepared"
@@ -43,7 +44,7 @@ def test_preparation_records_each_target_from_original_bundle(
             "32x32",
             "--size",
             "64x48",
-            "--output_dir",
+            output_option,
             str(output),
         ],
     )
@@ -101,6 +102,14 @@ def test_export_filename_for_custom_target() -> None:
         )
         == "model_640x360.onnx"
     )
+
+
+@pytest.mark.parametrize(
+    ("model", "output"), [("--model-path", "--output-dir"), ("--model_path", "--output_dir")]
+)
+def test_export_parser_accepts_both_path_spellings(model, output) -> None:
+    args = build_parser().parse_args([model, "source.pth", output, "result"])
+    assert (args.model_path, args.output_dir) == ("source.pth", "result")
 
 
 def test_export_parser_defaults_to_all_standard_sizes() -> None:
