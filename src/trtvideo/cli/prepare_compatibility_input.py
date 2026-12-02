@@ -28,10 +28,10 @@ def _size(value: str) -> tuple[int, int]:
     return width, height
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, prog: str = "prepare-compatibility-input") -> argparse.ArgumentParser:
     """Create the low-level input preparation parser."""
     parser = argparse.ArgumentParser(
-        prog="prepare-compatibility-input",
+        prog=prog,
         description="Prepare and validate a 120-frame SDR H.264 compatibility input",
     )
     parser.add_argument(
@@ -56,9 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-compatibility-input") -> int:
     """Prepare one input or report a contract failure."""
-    args = build_parser().parse_args(argv)
+    args = build_parser(prog=prog).parse_args(argv)
     width, height = args.size
     manifest = args.manifest or Path(f"{args.output}.input.json")
     source_cache = args.source_cache

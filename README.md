@@ -618,7 +618,7 @@ the container uses your UID/GID so you own the generated files on the host.
 docker run --rm \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
-  trtvideo:model-tools export-onnx \
+  trtvideo:model-tools trtvideo export-onnx \
   --model_path models/pretrained/RealESRGAN_x2plus.pth \
   --name model \
   --size 1280x720
@@ -640,7 +640,7 @@ Convert it to mixed FP16 without resizing it:
 docker run --rm \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
-  trtvideo:model-tools prepare-onnx \
+  trtvideo:model-tools trtvideo prepare-onnx \
   models/onnx/model_720p.onnx \
   --precision fp16
 ```
@@ -669,7 +669,7 @@ and replaced only after a successful build.
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
-  trtvideo:latest build-engine \
+  trtvideo:latest trtvideo build-engine \
   models/onnx/model_720p_fp16.onnx \
   -o models/engines/model_720p.engine \
   --timing-cache models/cache/trt.cache
@@ -699,7 +699,7 @@ profile is provided:
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
-  trtvideo:latest build-engine \
+  trtvideo:latest trtvideo build-engine \
   models/onnx/model.onnx \
   -o models/engines/model_dynamic_720p.engine \
   --min-shape input:1x3x360x640 \
@@ -917,8 +917,8 @@ trtvideo --version
 trtvideo doctor
 trtvideo compatibility-check # static ONNX
 trtvideo compatibility-report
-prepare-compatibility-input
-build-engine
+trtvideo prepare-compatibility-input
+trtvideo build-engine
 ```
 
 The model-tools image built from this source additionally enables checkpoint
@@ -926,8 +926,8 @@ and dynamic ONNX compatibility checks and provides:
 
 ```bash
 trtvideo demo
-export-onnx
-prepare-onnx
+trtvideo export-onnx
+trtvideo prepare-onnx
 ```
 
 The internal benchmark image additionally provides:
@@ -936,6 +936,10 @@ The internal benchmark image additionally provides:
 benchmark-trtvideo
 ```
 
+The standalone commands `export-onnx`, `prepare-onnx`, `build-engine`, and
+`prepare-compatibility-input` remain available for existing scripts. Both
+spellings run the same implementation.
+
 Use `--help` to view all arguments:
 
 ```bash
@@ -943,12 +947,12 @@ docker run --rm trtvideo:latest trtvideo --help
 docker run --rm trtvideo:latest trtvideo doctor --help
 docker run --rm trtvideo:latest trtvideo compatibility-check --help
 docker run --rm trtvideo:latest trtvideo compatibility-report --help
-docker run --rm trtvideo:latest prepare-compatibility-input --help
+docker run --rm trtvideo:latest trtvideo prepare-compatibility-input --help
 docker run --rm trtvideo:benchmark benchmark-trtvideo --help
 docker run --rm trtvideo:model-tools trtvideo demo --help
-docker run --rm trtvideo:model-tools export-onnx --help
-docker run --rm trtvideo:model-tools prepare-onnx --help
-docker run --rm trtvideo:latest build-engine --help
+docker run --rm trtvideo:model-tools trtvideo export-onnx --help
+docker run --rm trtvideo:model-tools trtvideo prepare-onnx --help
+docker run --rm trtvideo:latest trtvideo build-engine --help
 ```
 
 ## Encoding

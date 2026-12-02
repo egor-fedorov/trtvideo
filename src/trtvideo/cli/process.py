@@ -14,10 +14,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="trtvideo",
         description="GPU-resident TensorRT video processing",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Run 'trtvideo demo' with the demo extra or model-tools image to try a sample, "
-            "'trtvideo doctor' to check the static runtime environment, or "
-            "use 'trtvideo compatibility-check --help' to prepare model evidence."
+            "Subcommands (trtvideo COMMAND --help):\n"
+            "  Getting started: demo, doctor\n"
+            "  Compatibility: compatibility-check, compatibility-report\n"
+            "  Input preparation: prepare-compatibility-input\n"
+            "  Model tools: export-onnx, prepare-onnx, build-engine"
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version()}")

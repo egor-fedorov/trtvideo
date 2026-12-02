@@ -64,6 +64,26 @@ def test_public_demo_help_needs_no_model_tools(monkeypatch, capsys) -> None:
     assert "usage: trtvideo demo" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("command", "option"),
+    [
+        ("export-onnx", "--conformance-report"),
+        ("prepare-onnx", "--precision"),
+        ("build-engine", "--min-shape"),
+        ("prepare-compatibility-input", "--source-cache"),
+    ],
+)
+def test_tool_help_is_discoverable_without_native_dependencies(command, option, capsys):
+    for arguments in (["--help"], [command, "--help"]):
+        with pytest.raises(SystemExit) as exc:
+            main(arguments)
+        assert exc.value.code == 0
+        captured = capsys.readouterr()
+        assert command in captured.out and not captured.err
+    assert f"usage: trtvideo {command} " in captured.out
+    assert option in captured.out
+
+
 def test_dispatcher_routes_doctor_arguments(monkeypatch) -> None:
     received: list[str] = []
 

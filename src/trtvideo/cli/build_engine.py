@@ -15,7 +15,7 @@ import json
 import os
 import shlex
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -482,10 +482,11 @@ def build_engine(
     return True
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> None:
     from trtvideo.models.color_domain import COLOR_DOMAINS
 
     parser = argparse.ArgumentParser(
+        prog=prog,
         description="Build a TensorRT engine from ONNX.",
         epilog="Video processing requires static shapes. Dynamic profiles are for other consumers.",
     )
@@ -533,7 +534,7 @@ def main() -> None:
     )
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.no_manifest and args.model_color_domain:
         parser.error("--model-color-domain requires an engine manifest")
     if args.gpu_id < 0 or (args.fresh_timing_cache and not args.timing_cache):

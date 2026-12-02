@@ -14,6 +14,7 @@ import argparse
 import os
 import sys
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
@@ -165,8 +166,10 @@ def save_static_variant(
     onnx_module.save(model, output_path)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Prepare static ONNX models for TensorRT")
+def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> None:
+    parser = argparse.ArgumentParser(
+        prog=prog, description="Prepare static ONNX models for TensorRT"
+    )
     parser.add_argument("onnx_path", help="Path to source ONNX file")
     parser.add_argument("--output_dir", default="./models/onnx", help="Output directory")
     parser.add_argument("--scale", type=int, default=2, help="Model scale factor (default: 2)")
@@ -188,7 +191,7 @@ def main() -> None:
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         _prepare(args)
     except OnnxBundleError as exc:

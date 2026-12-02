@@ -196,7 +196,7 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "$PWD:/work" \
   --workdir /work \
-  trtvideo:latest prepare-compatibility-input \
+  trtvideo:latest trtvideo prepare-compatibility-input \
   --output videos/compatibility-input.mp4 \
   --manifest videos/compatibility-input.json
 ```
@@ -222,7 +222,7 @@ Export one static FP32 ONNX variant and its source-conformance report:
 docker run --rm \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
-  trtvideo:model-tools export-onnx \
+  trtvideo:model-tools trtvideo export-onnx \
   --model_path models/pretrained/model.pth \
   --output_dir models/onnx \
   --name model \
@@ -235,7 +235,7 @@ Create the tested mixed-FP16 graph while retaining FP32 bindings:
 docker run --rm \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
-  trtvideo:model-tools prepare-onnx \
+  trtvideo:model-tools trtvideo prepare-onnx \
   models/onnx/model_720p.onnx \
   --output_dir models/onnx \
   --precision fp16
@@ -247,7 +247,7 @@ Compile the static engine on the target GPU:
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
-  trtvideo:latest build-engine \
+  trtvideo:latest trtvideo build-engine \
   models/onnx/model_720p_fp16.onnx \
   --output models/engines/model_720p.engine \
   --timing-cache models/cache/trt.cache
@@ -269,7 +269,7 @@ graph as follows:
 docker run --rm \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
-  trtvideo:model-tools prepare-onnx \
+  trtvideo:model-tools trtvideo prepare-onnx \
   models/onnx/model.onnx \
   --output_dir models/onnx \
   --size 1280x720 \
