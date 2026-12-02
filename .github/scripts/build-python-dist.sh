@@ -15,7 +15,7 @@ cd "$work"
 unset PYTHONPATH TRTVIDEO_IMAGE_VARIANT
 
 check_artifact() (
-    local name=$1 site
+    local name=$1 site command
     shift
     mkdir "$name"
     cd "$name"
@@ -31,7 +31,18 @@ check_artifact() (
     test "$(venv/bin/trtvideo --version)" = "trtvideo $version"
     venv/bin/build-engine --help >/dev/null
     venv/bin/export-onnx --help >/dev/null
+    for command in compatibility-check compatibility-report prepare-compatibility-input; do
+        venv/bin/trtvideo "$command" --help >/dev/null
+    done
+    # Native installs expose the commands, not image provenance for public evidence.
     local status=0
+    venv/bin/trtvideo compatibility-check --onnx missing.onnx --model-name test \
+        --model-source https://example.org/model --model-license MIT --output-dir report \
+        --dry-run 2>error || status=$?
+    test "$status" = 2
+    grep -Fq 'published trtvideo image' error
+    test ! -e report
+    status=0
     venv/bin/export-onnx --output_dir exported 2>error || status=$?
     test "$status" = 2
     grep -Fq 'trtvideo[export]' error

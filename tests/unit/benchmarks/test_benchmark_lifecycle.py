@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.runtime.lifecycle import (
+    load_frame_markers,
+    median_detailed_phase_intervals,
+    summarize_lifecycle,
+)
 from trtvideo.benchmarking.lifecycle import (
     FrameLifecycleMarkers,
     LifecycleRecorder,
     LifecycleTimingError,
-    load_frame_markers,
-    median_detailed_phase_intervals,
-    summarize_lifecycle,
     write_frame_markers,
 )
 
@@ -47,6 +50,23 @@ def test_lifecycle_markers_round_trip(tmp_path: Path) -> None:
     assert load_frame_markers(path) == markers()
 
 
+def test_harness_reads_schema_one_without_phase_checkpoints(tmp_path: Path) -> None:
+    path = tmp_path / "v1.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "clock": "time.perf_counter_ns",
+                "first_frame_completed_ns": 2000000000,
+                "last_frame_completed_ns": 11000000000,
+                "processed_frames": 10,
+                "instrumentation": "test-frame-loop",
+            }
+        )
+    )
+    assert load_frame_markers(path) == markers()
+
+
 def test_lifecycle_recorder_emits_production_markers(tmp_path: Path) -> None:
     ticks = iter([1_100_000_000, 2_000_000_000, 3_000_000_000])
     path = tmp_path / "lifecycle.json"
@@ -57,6 +77,9 @@ def test_lifecycle_recorder_emits_production_markers(tmp_path: Path) -> None:
     recorder.mark_frame_completed()
     recorder.write(2)
 
+    payload = json.loads(path.read_text())
+    assert payload["schema_version"] == 2
+    assert payload["clock"] == "time.perf_counter_ns"
     assert load_frame_markers(path) == FrameLifecycleMarkers(
         first_frame_completed_ns=2_000_000_000,
         last_frame_completed_ns=3_000_000_000,

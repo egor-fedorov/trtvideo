@@ -8,6 +8,7 @@ import pytest
 
 from benchmarks.scripts.runtime import video_suite
 from benchmarks.scripts.runtime.cpu import ChildCpuSnapshot, ChildCpuUsage
+from benchmarks.scripts.runtime.validation import OutputContract
 from benchmarks.scripts.runtime.video_suite import (
     ProcessInvocation,
     ProcessResult,
@@ -16,7 +17,6 @@ from benchmarks.scripts.runtime.video_suite import (
     run_video_measurement,
 )
 from trtvideo.benchmarking.lifecycle import FrameLifecycleMarkers
-from trtvideo.benchmarking.validation import OutputContract
 
 
 class FakeSampler:

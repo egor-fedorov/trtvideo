@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from trtvideo.benchmarking.validation import OutputContract, validate_output_probe
+from benchmarks.scripts.runtime.validation import OutputContract, validate_output_probe
 
 
 def canonical_probe(frames: int = 48) -> tuple[dict, list[dict]]:

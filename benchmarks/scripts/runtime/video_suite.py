@@ -17,6 +17,10 @@ from benchmarks.scripts.runtime.environment import (
     sha256_file,
     write_json,
 )
+from benchmarks.scripts.runtime.lifecycle import (
+    median_detailed_phase_intervals,
+    summarize_lifecycle,
+)
 from benchmarks.scripts.runtime.nvml import NvmlSampler, summarize_samples, write_samples
 from benchmarks.scripts.runtime.process import ProcessResult as ProcessResult
 from benchmarks.scripts.runtime.suite import (
@@ -27,13 +31,8 @@ from benchmarks.scripts.runtime.suite import (
     report_publishability_errors,
     suite_publishability_errors,
 )
-from trtvideo.benchmarking.lifecycle import (
-    FrameLifecycleMarkers,
-    LifecycleTimingError,
-    median_detailed_phase_intervals,
-    summarize_lifecycle,
-)
-from trtvideo.benchmarking.validation import OutputContract, validate_output
+from benchmarks.scripts.runtime.validation import OutputContract, validate_output
+from trtvideo.benchmarking.lifecycle import FrameLifecycleMarkers, LifecycleTimingError
 
 ManifestCommand = list[str] | list[list[str]]
 ProcessExecutor = Callable[[Path, Path], "ProcessResult"]

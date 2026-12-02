@@ -12,8 +12,10 @@ from benchmarks.scripts.runtime.environment import (
     collect_environment,
     sanitize_command,
 )
+from benchmarks.scripts.runtime.lifecycle import load_frame_markers
 from benchmarks.scripts.runtime.process import run_logged
 from benchmarks.scripts.runtime.suite import SuitePolicy
+from benchmarks.scripts.runtime.validation import OutputContract
 from benchmarks.scripts.runtime.video_suite import (
     ProcessInvocation,
     ProcessResult,
@@ -24,8 +26,6 @@ from benchmarks.scripts.runtime.video_suite import (
     run_video_measurement,
     run_video_suite,
 )
-from trtvideo.benchmarking.lifecycle import load_frame_markers
-from trtvideo.benchmarking.validation import OutputContract
 from trtvideo.video.nvcodec.encoder import NvencCbrContract, gop_size_for_one_second
 from trtvideo.video.probe import probe_video
 

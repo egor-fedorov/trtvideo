@@ -46,8 +46,9 @@ from benchmarks.scripts.runtime.environment import (
     sha256_file,
     write_json,
 )
+from benchmarks.scripts.runtime.lifecycle import median_detailed_phase_intervals
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
-from trtvideo.benchmarking.lifecycle import LifecycleTimingError, median_detailed_phase_intervals
+from trtvideo.benchmarking.lifecycle import LifecycleTimingError
 
 INFERENCE_PARITY_GAP = "Shared-input TensorRT inference parity is not verified yet"
 PREPROCESSING_DIAGNOSTIC_GAP = "Production preprocessing diagnostics are not recorded yet"
