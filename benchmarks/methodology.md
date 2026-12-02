@@ -176,8 +176,9 @@ canonical model/precision and encoder are normalized in both profiles, so
 VapourSynth threads or `num_streams` in a TAS profile, and its native CUDA
 Graph is not disabled merely to match the project.
 
-`execution_profile` is the canonical scheduling-profile name across Make,
-runner CLIs, manifests, quality evidence, and campaign aggregation.
+`python3.12 -m benchmarks step` accepts `--profile`; runner CLIs use
+`--execution-profile`. Manifests, quality evidence, and campaign aggregation
+record it as `execution_profile`.
 Diagnostic/reference roles remain explicit in document types, implementation
 metadata, and report structure rather than in the scheduling profile.
 

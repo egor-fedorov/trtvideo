@@ -181,7 +181,7 @@ the other metadata and mount arguments from the command above:
 IMAGE=ghcr.io/egor-fedorov/trtvideo:vX.Y.Z
 
 docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD:/work" \
   --workdir /work \
   "$IMAGE" trtvideo compatibility-check \
@@ -203,7 +203,7 @@ timestamps and media metadata, and writes a hash-bound attribution manifest:
 
 ```bash
 docker run --rm \
-  --user "$(id -u):$(id -g)" \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD:/work" \
   --workdir /work \
   trtvideo:latest trtvideo prepare-compatibility-input \
@@ -389,7 +389,7 @@ line for automatic lookup, or change its path if you used `build-engine --manife
 
 ```bash
 docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD:/work" \
   --workdir /work \
   trtvideo:latest trtvideo \
@@ -419,7 +419,7 @@ IMAGE=ghcr.io/egor-fedorov/trtvideo:vX.Y.Z
 
 docker pull "$IMAGE"
 docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e TRTVIDEO_IMAGE_REF="$IMAGE" \
   -v "$PWD:/work" \
   --workdir /work \

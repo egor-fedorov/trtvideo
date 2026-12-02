@@ -109,9 +109,9 @@ This tests the project path, not competitor parity or publishable throughput.
 
 For a new TAS integration, begin with a SPAN 720p smoke and its full quality
 gates before renting a long campaign. Use `build-tas`, `build-tas-engine`, and
-`run-tas` for low-level diagnosis; `TAS_ENGINE` supplies the separately built
-engine, while `--decode-method nvdec --writer nelux` selects the I/O
-path in tuned mode. Never bypass failed quality, allow backend fallback, or
+`run-tas` for low-level diagnosis. The matrix selects the separately built engine;
+override it with `--tas-engine PATH` if needed. Use
+`--profile tuned --decode-method nvdec --writer nelux` to select that I/O path. Never bypass failed quality, allow backend fallback, or
 enable TAS's no-output benchmark mode to obtain an FPS point.
 
 ## Selecting A Subset
@@ -231,9 +231,15 @@ revision, and selected combinations. Resume rejects any mismatch and skips only
 steps explicitly recorded as successful. It does not infer completion from
 arbitrary files.
 
-An unrecorded smoke attempt is short: resume moves its existing output to a
-sibling `.retries/` directory and reruns it, even if a suite file was written.
-Winner quality is resumed at the tensor or product stage. A successful stage
+For an unrecorded smoke, project measurement, trtexec or Nsight diagnostic,
+resume archives the nonempty output directory under its sibling `.retries/`
+and repeats the step. An unrecorded comparative quality step repeats both gates:
+the tensor and product-output directories are archived separately, even if one
+already contains a report. A comparative campaign that has not started yet
+starts normally; existing campaigns still require their matching config and
+journal. The workflow never archives an entire campaign to bypass these checks.
+
+Tuned winner quality is resumed at the tensor or product stage. A successful stage
 has a `stage-complete.json` receipt tied to the selection; resume verifies the
 live preflight identity, selected profiles, reports and retained file hashes
 before skipping it. An unfinished stage without a receipt is archived and
@@ -251,8 +257,8 @@ benchmarks/bin/run-benchmark.sh project \
 
 Low-level campaign and tuned targets maintain their own append-only evidence.
 If they request extra rounds, rerun the same goal with `--resume`. If a target
-reports a partial output directory, remove only the directory named in that
-error and resume.
+reports a partial output directory, move only the named attempt aside and
+resume; retain it with the other evidence.
 
 Do not resume after changing source, the matrix, profile, or selected artifacts.
 Commit the new state, rebuild from a clean revision, and start a separate
