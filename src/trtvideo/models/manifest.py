@@ -1,5 +1,6 @@
 """Minimal model contracts for single-frame upscale tasks."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -36,6 +37,45 @@ class ModelSpec:
     postprocess: str = "float_0_1_to_uint8"
 
 
+def static_upscale_scale(
+    input_shape: Sequence[int],
+    output_shape: Sequence[int],
+) -> int:
+    """Return the uniform integer scale represented by two RGB NCHW shapes."""
+    if len(input_shape) != 4 or len(output_shape) != 4:
+        raise ValueError(
+            f"Expected rank-4 NCHW tensors, got {list(input_shape)} -> {list(output_shape)}"
+        )
+    if any(
+        not isinstance(dimension, int) or isinstance(dimension, bool) or dimension <= 0
+        for dimension in (*input_shape, *output_shape)
+    ):
+        raise ValueError(
+            f"Expected static positive tensor shapes, got {list(input_shape)} -> "
+            f"{list(output_shape)}"
+        )
+
+    in_n, in_c, in_h, in_w = input_shape
+    out_n, out_c, out_h, out_w = output_shape
+    if (in_n, in_c, out_n, out_c) != (1, 3, 1, 3):
+        raise ValueError(
+            "Expected batch-1 RGB input/output tensors, got "
+            f"{list(input_shape)} -> {list(output_shape)}"
+        )
+    if out_h % in_h != 0 or out_w % in_w != 0:
+        raise ValueError(
+            "Output shape must be an integer spatial scale of the input, got "
+            f"{list(input_shape)} -> {list(output_shape)}"
+        )
+    scale_h = out_h // in_h
+    scale_w = out_w // in_w
+    if scale_h != scale_w:
+        raise ValueError(
+            f"Output scale must be uniform, got {scale_w}x horizontally and {scale_h}x vertically"
+        )
+    return scale_h
+
+
 def make_upscale_model_spec(
     *,
     name: str,
@@ -47,35 +87,7 @@ def make_upscale_model_spec(
     output_dtype: TensorDType = "fp32",
 ) -> ModelSpec:
     """Create and validate a minimal single-frame upscale model spec."""
-    if len(input_shape) != 4 or len(output_shape) != 4:
-        raise ValueError(
-            f"Upscale models must use NCHW rank-4 tensors, got {input_shape} -> {output_shape}."
-        )
-
-    in_n, in_c, in_h, in_w = input_shape
-    out_n, out_c, out_h, out_w = output_shape
-
-    if any(dim <= 0 for dim in (*input_shape, *output_shape)):
-        raise ValueError(
-            f"Static positive tensor shapes are required, got {input_shape} -> {output_shape}."
-        )
-    if in_n != 1 or out_n != 1:
-        raise ValueError(f"Only batch=1 upscale models are supported, got {in_n} -> {out_n}.")
-    if in_c != 3 or out_c != 3:
-        raise ValueError(
-            f"Only RGB 3-channel upscale models are supported, got {in_c} -> {out_c}."
-        )
-    if out_h % in_h != 0 or out_w % in_w != 0:
-        raise ValueError(
-            "Output shape must be an integer upscale of input, "
-            f"got {input_shape} -> {output_shape}."
-        )
-
-    scale_h = out_h // in_h
-    scale_w = out_w // in_w
-    if scale_h != scale_w:
-        raise ValueError(f"Non-uniform upscale is not supported, got scale {scale_w}x{scale_h}.")
-
+    scale = static_upscale_scale(input_shape, output_shape)
     return ModelSpec(
         name=name,
         task="upscale",
@@ -99,5 +111,5 @@ def make_upscale_model_spec(
                 value_range="0_1",
             ),
         ),
-        scale=scale_h,
+        scale=scale,
     )

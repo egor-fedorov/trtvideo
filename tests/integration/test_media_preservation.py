@@ -7,11 +7,16 @@ import numpy as np
 import pytest
 
 from tests.gpu.matroska_fixture import make_matroska_pair
+from trtvideo.benchmarking.validation import OutputContract, probe_output, validate_output_probe
+from trtvideo.compatibility import input as compatibility_input
 from trtvideo.compatibility.input import (
+    CompatibilityInputError,
     InputPreparation,
     input_manifest_evidence,
     prepare_input,
 )
+from trtvideo.compatibility.media import inspect_media
+from trtvideo.demo import DemoError
 from trtvideo.demo import media as demo_media
 from trtvideo.demo.config import (
     DEMO_AUDIO_CHANNELS,
@@ -650,6 +655,63 @@ def test_self_contained_demo_input_passes_its_media_contract(
     assert observed["height"] == 720
     assert observed["frames"] == DEMO_FRAMES
     assert minimum_audio_si_sdr_db >= _MIN_BROADBAND_AUDIO_SI_SDR_DB
+
+
+def test_video_only_clip_keeps_workflow_specific_validation(tmp_path, monkeypatch):
+    source = tmp_path / "source.mp4"
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=128x72:r=24",
+            "-frames:v",
+            "4",
+            "-c:v",
+            "libx264",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            str(source),
+        ]
+    )
+    request = InputPreparation(
+        source=source,
+        output=tmp_path / "input.mp4",
+        manifest=tmp_path / "input.json",
+        width=128,
+        height=72,
+        frames=4,
+    )
+    observed = prepare_input(request)["observed"]
+    assert observed["full_decode"] and observed["audio_streams"] == 0
+
+    probe, packets, error = probe_output(request.output)
+    contract = OutputContract(width=128, height=72, frames=4, fps="24/1")
+    result = validate_output_probe(probe, packets, contract=contract, decode_error=error)
+    assert result["valid"], result["errors"]
+    inspection = inspect_media(request.output, collect_packets=True, full_decode=True)
+    assert inspection.decode_error is None and inspection.packets == tuple(packets)
+    assert inspection.probe["chapters"] == [] and "chapters" not in probe
+    with pytest.raises(DemoError, match="audio stream count"):
+        validate_demo_video(request.output, DemoVideoContract(width=128, height=72, frames=4))
+
+    packets[1]["pts"] = True
+    monkeypatch.setattr(
+        compatibility_input,
+        "_run_json",
+        lambda cmd: {"packets": packets} if "-show_packets" in cmd else probe,
+    )
+    with pytest.raises(CompatibilityInputError, match="video PTS"):
+        compatibility_input._validate_prepared_video(request.output, request, DisplayGeometry())
 
 
 def test_compatibility_input_is_decodable_and_bound_to_its_manifest(tmp_path: Path) -> None:

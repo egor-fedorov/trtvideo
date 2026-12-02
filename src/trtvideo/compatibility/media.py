@@ -16,6 +16,12 @@ from trtvideo.compatibility.evidence import file_identity
 from trtvideo.models.manifest import ModelSpec
 from trtvideo.video.color import ColorContractError, SdrColorContract
 from trtvideo.video.geometry import DisplayGeometry
+from trtvideo.video.inspection import (
+    counted_streams_command,
+    first_invalid_timestamp,
+    full_decode_command,
+    video_packets_command,
+)
 from trtvideo.video.metadata import VideoMetadata
 
 
@@ -68,37 +74,14 @@ def inspect_media(
     """Inspect one media file without retaining its filesystem path."""
     identity = file_identity(path)
     probe = _run_json(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-count_frames",
-            "-show_streams",
-            "-show_format",
-            "-show_chapters",
-            "-of",
-            "json",
-            str(path),
-        ],
+        counted_streams_command(path, include_format=True, include_chapters=True),
         private_path=path,
     )
 
     packets: tuple[dict[str, Any], ...] = ()
     if collect_packets:
         packet_probe = _run_json(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_packets",
-                "-show_entries",
-                "packet=pts,dts,pts_time,dts_time,duration_time,flags",
-                "-of",
-                "json",
-                str(path),
-            ],
+            video_packets_command(path),
             private_path=path,
         )
         raw_packets = packet_probe.get("packets", [])
@@ -112,21 +95,7 @@ def inspect_media(
     if full_decode:
         try:
             decoded = subprocess.run(
-                [
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-xerror",
-                    "-i",
-                    str(path),
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "0:a?",
-                    "-f",
-                    "null",
-                    "-",
-                ],
+                full_decode_command(path, "0:v:0", "0:a?"),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -186,16 +155,6 @@ def _fps(stream: dict[str, Any]) -> Fraction | None:
 
 def _frame_count(stream: dict[str, Any]) -> int | None:
     return _parse_int(stream.get("nb_read_frames") or stream.get("nb_frames"))
-
-
-def _strictly_increasing(packets: tuple[dict[str, Any], ...], key: str) -> bool:
-    previous: int | None = None
-    for packet in packets:
-        current = _parse_int(packet.get(key))
-        if current is None or (previous is not None and current <= previous):
-            return False
-        previous = current
-    return bool(packets)
 
 
 def _nonvideo_inventory(inspection: MediaInspection) -> list[dict[str, Any]]:
@@ -313,9 +272,12 @@ def validate_media(
     output_rate = _fps(output_stream)
     if input_rate is None or output_rate != input_rate:
         errors.append(f"output FPS: expected {input_rate!s}, got {output_rate!s}")
-    if not _strictly_increasing(output_inspection.packets, "pts"):
+    packets = output_inspection.packets
+    pts_monotonic = bool(packets) and first_invalid_timestamp(packets, "pts") is None
+    dts_monotonic = bool(packets) and first_invalid_timestamp(packets, "dts") is None
+    if not pts_monotonic:
         errors.append("output video PTS are not strictly increasing")
-    if not _strictly_increasing(output_inspection.packets, "dts"):
+    if not dts_monotonic:
         errors.append("output video DTS are not strictly increasing")
     if output_inspection.decode_error is not None:
         errors.append(f"full output decode failed: {output_inspection.decode_error}")
@@ -395,8 +357,8 @@ def validate_media(
             "nonvideo_streams": output_nonvideo,
             "chapter_count": (len(output_chapters) if isinstance(output_chapters, list) else None),
             "packet_count": len(output_inspection.packets),
-            "pts_monotonic": _strictly_increasing(output_inspection.packets, "pts"),
-            "dts_monotonic": _strictly_increasing(output_inspection.packets, "dts"),
+            "pts_monotonic": pts_monotonic,
+            "dts_monotonic": dts_monotonic,
             "full_decode": output_inspection.decode_error is None,
         },
         "errors": errors,

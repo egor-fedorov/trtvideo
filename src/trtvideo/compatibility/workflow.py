@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from trtvideo import package_version
@@ -35,6 +35,7 @@ from trtvideo.compatibility.input import (
 )
 from trtvideo.diagnostics.doctor import DoctorReport, run_doctor
 from trtvideo.models.export_conformance import EXPORT_SCALE_METADATA_KEY
+from trtvideo.models.manifest import static_upscale_scale
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
 from trtvideo.models.onnx_preparation import preparation_path
 from trtvideo.runtime.build_device import inspect_build_device
@@ -246,17 +247,14 @@ def inspect_onnx_contract(path: Path) -> OnnxContract:
     metadata_scale = _onnx_metadata_scale({item.key: item.value for item in model.metadata_props})
     inferred_scale = metadata_scale
     if fully_static:
-        input_h, input_w = _static_spatial(input_shape)
-        output_h, output_w = _static_spatial(output_shape)
-        if output_h % input_h or output_w % input_w:
-            raise CompatibilityWorkflowError("ONNX output is not an integer spatial upscale")
-        height_scale = output_h // input_h
-        width_scale = output_w // input_w
-        if height_scale != width_scale or height_scale <= 0:
-            raise CompatibilityWorkflowError("ONNX must use one uniform positive spatial scale")
-        if metadata_scale is not None and metadata_scale != height_scale:
+        try:
+            inferred_scale = static_upscale_scale(
+                cast(tuple[int, ...], input_shape), cast(tuple[int, ...], output_shape)
+            )
+        except ValueError as exc:
+            raise CompatibilityWorkflowError(str(exc)) from exc
+        if metadata_scale is not None and metadata_scale != inferred_scale:
             raise CompatibilityWorkflowError("ONNX shape and scale metadata disagree")
-        inferred_scale = height_scale
     elif all(dimension is not None for dimension in input_shape):
         raise CompatibilityWorkflowError(
             "Partially dynamic ONNX output is unsupported; use a consistently dynamic graph"

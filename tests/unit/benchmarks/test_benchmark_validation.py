@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from trtvideo.benchmarking.validation import OutputContract, validate_output_probe
 
 
@@ -69,6 +71,15 @@ def test_validate_output_probe_rejects_non_monotonic_timestamps() -> None:
     assert result["valid"] is False
     assert result["checks"]["dts_monotonic"] is False
     assert any("index 20" in error for error in result["errors"])
+
+
+@pytest.mark.parametrize("tick", [True, 1.25, "1.25", None])
+def test_invalid_timestamp_reports_exact_packet_index(tick: object) -> None:
+    probe, packets = canonical_probe()
+    packets[1]["pts"] = tick
+    result = validate_output_probe(probe, packets, contract=contract())
+    assert result["checks"]["dts_monotonic"]
+    assert result["errors"] == ["pts_monotonic: invalid packet at index 1"]
 
 
 def test_validate_output_probe_rejects_missing_keyframes() -> None:

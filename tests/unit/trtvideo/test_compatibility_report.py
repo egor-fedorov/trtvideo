@@ -245,6 +245,23 @@ def test_media_validation_binds_video_to_engine_contract(tmp_path: Path) -> None
     assert result["output"]["video"]["video_bitrate_bps"] == 4_000_000
 
 
+@pytest.mark.parametrize("tick", [True, 1.25])
+def test_report_marks_non_integer_tick_invalid(tmp_path: Path, tick: object) -> None:
+    engine, _ = _write_engine(tmp_path)
+    _, model = engine_evidence(engine)
+    source = _inspection(
+        name="in.mp4", width=1280, height=720, frames=4, codec="h264", packets=False
+    )
+    output = _inspection(
+        name="out.mp4", width=2560, height=1440, frames=4, codec="h264", packets=True
+    )
+    output.packets[1]["pts"] = tick
+    result = validate_media(source, output, model=model, expected_frames=4)
+    assert not result["output"]["pts_monotonic"]
+    assert result["output"]["dts_monotonic"]
+    assert result["errors"] == ["output video PTS are not strictly increasing"]
+
+
 def _export_entry(path: Path) -> dict:
     identity = inspect_onnx_bundle(path).identity()
     return {

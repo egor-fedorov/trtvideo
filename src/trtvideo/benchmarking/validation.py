@@ -10,6 +10,13 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from trtvideo.video.inspection import (
+    counted_streams_command,
+    first_invalid_timestamp,
+    full_decode_command,
+    video_packets_command,
+)
+
 
 class OutputValidationError(RuntimeError):
     """Raised when FFmpeg cannot inspect a benchmark output."""
@@ -53,52 +60,14 @@ def _run_json_command(command: list[str]) -> dict[str, Any]:
 
 def probe_output(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
     """Decode and inspect an output without including validation in timed work."""
-    decode_command = [
-        "ffmpeg",
-        "-v",
-        "error",
-        "-xerror",
-        "-i",
-        str(path),
-        "-map",
-        "0:v:0",
-        "-f",
-        "null",
-        "-",
-    ]
+    decode_command = full_decode_command(path, "0:v:0")
     decode = subprocess.run(decode_command, capture_output=True, text=True, check=False)
     decode_error = decode.stderr.strip() or None
     if decode.returncode != 0 and decode_error is None:
         decode_error = f"ffmpeg decode exited with code {decode.returncode}"
 
-    probe = _run_json_command(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-count_frames",
-            "-show_streams",
-            "-show_format",
-            "-of",
-            "json",
-            str(path),
-        ]
-    )
-    packet_probe = _run_json_command(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_packets",
-            "-show_entries",
-            "packet=pts,dts,pts_time,dts_time,duration_time,flags",
-            "-of",
-            "json",
-            str(path),
-        ]
-    )
+    probe = _run_json_command(counted_streams_command(path, include_format=True))
+    packet_probe = _run_json_command(video_packets_command(path))
     packets = packet_probe.get("packets", [])
     if not isinstance(packets, list):
         raise OutputValidationError("ffprobe packets field is not a list")
@@ -131,21 +100,6 @@ def _check_equal(
     checks[name] = passed
     if not passed:
         errors.append(f"{name}: expected {expected!r}, got {actual!r}")
-
-
-def _timestamps_are_monotonic(
-    packets: list[dict[str, Any]],
-    key: str,
-) -> tuple[bool, int | None]:
-    previous: int | None = None
-    for index, packet in enumerate(packets):
-        value = _parse_int(packet.get(key))
-        if value is None:
-            return False, index
-        if previous is not None and value <= previous:
-            return False, index
-        previous = value
-    return True, None
 
 
 def validate_output_probe(
@@ -230,15 +184,15 @@ def validate_output_probe(
             f"got {duration!r}"
         )
 
-    pts_monotonic, bad_pts_index = _timestamps_are_monotonic(packets, "pts")
-    dts_monotonic, bad_dts_index = _timestamps_are_monotonic(packets, "dts")
+    bad_pts_index = first_invalid_timestamp(packets, "pts")
+    bad_dts_index = first_invalid_timestamp(packets, "dts")
     if contract.require_monotonic_pts:
-        checks["pts_monotonic"] = pts_monotonic
-        if not pts_monotonic:
+        checks["pts_monotonic"] = bad_pts_index is None
+        if bad_pts_index is not None:
             errors.append(f"pts_monotonic: invalid packet at index {bad_pts_index}")
     if contract.require_monotonic_dts:
-        checks["dts_monotonic"] = dts_monotonic
-        if not dts_monotonic:
+        checks["dts_monotonic"] = bad_dts_index is None
+        if bad_dts_index is not None:
             errors.append(f"dts_monotonic: invalid packet at index {bad_dts_index}")
 
     keyframe_indices = [
