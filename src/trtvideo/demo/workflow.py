@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shlex
@@ -13,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from trtvideo.artifacts import sha256_file
 from trtvideo.cli.export_onnx import (
     PIXEL_UNSHUFFLE_EXPORT_METADATA_KEY,
     PIXEL_UNSHUFFLE_EXPORT_METADATA_VALUE,
@@ -62,14 +62,6 @@ from trtvideo.models.export_conformance import (
 from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _run(command: list[str]) -> None:
     print(f"\n$ {shlex.join(command)}", flush=True)
     try:
@@ -79,7 +71,7 @@ def _run(command: list[str]) -> None:
 
 
 def _verify_pinned_asset(path: Path, *, size_bytes: int, sha256: str) -> bool:
-    return path.is_file() and path.stat().st_size == size_bytes and _sha256_file(path) == sha256
+    return path.is_file() and path.stat().st_size == size_bytes and sha256_file(path) == sha256
 
 
 def verify_pinned_weights(path: Path) -> bool:
@@ -204,7 +196,7 @@ def _valid_export_conformance(paths: DemoPaths) -> bool:
             source_size_bytes=MODEL_SIZE_BYTES,
             exported_files={
                 paths.fp32_onnx.name: (
-                    _sha256_file(paths.fp32_onnx),
+                    sha256_file(paths.fp32_onnx),
                     paths.fp32_onnx.stat().st_size,
                 )
             },
@@ -226,8 +218,8 @@ def _valid_engine_cache(paths: DemoPaths, device: BuildDevice) -> bool:
     return (
         isinstance(manifest, dict)
         and device.matches(manifest)
-        and manifest.get("engine_sha256") == _sha256_file(paths.engine)
-        and manifest.get("model_sha256") == _sha256_file(paths.fp16_onnx)
+        and manifest.get("engine_sha256") == sha256_file(paths.engine)
+        and manifest.get("model_sha256") == sha256_file(paths.fp16_onnx)
         and isinstance(manifest.get("input"), dict)
         and manifest["input"].get("shape") == [1, 3, DEMO_INPUT_HEIGHT, DEMO_INPUT_WIDTH]
         and isinstance(manifest.get("output"), dict)
@@ -291,7 +283,7 @@ def _valid_input_cache(paths: DemoPaths) -> bool:
         return False
     return (
         all(manifest.get(key) == value for key, value in _input_manifest_contract(paths).items())
-        and manifest.get("input_sha256") == _sha256_file(paths.input_video)
+        and manifest.get("input_sha256") == sha256_file(paths.input_video)
         and manifest.get("input_size_bytes") == paths.input_video.stat().st_size
     )
 
@@ -299,7 +291,7 @@ def _valid_input_cache(paths: DemoPaths) -> bool:
 def _write_input_manifest(paths: DemoPaths) -> None:
     manifest = {
         **_input_manifest_contract(paths),
-        "input_sha256": _sha256_file(paths.input_video),
+        "input_sha256": sha256_file(paths.input_video),
         "input_size_bytes": paths.input_video.stat().st_size,
     }
     paths.input_manifest.write_text(
@@ -411,7 +403,7 @@ def _write_report(
     def asset(path: Path) -> dict[str, Any]:
         return {
             "path": path.relative_to(paths.root).as_posix(),
-            "sha256": _sha256_file(path),
+            "sha256": sha256_file(path),
             "size_bytes": path.stat().st_size,
         }
 

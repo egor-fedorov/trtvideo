@@ -16,12 +16,11 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from trtvideo import package_version
-from trtvideo.artifacts import staged_outputs, write_atomic_text
+from trtvideo.artifacts import sha256_file, staged_outputs, write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     file_identity,
     public_value,
-    sha256_file,
     validate_command_log,
 )
 from trtvideo.compatibility.input import (

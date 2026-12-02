@@ -16,6 +16,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, cast
 
+from trtvideo.artifacts import sha256_file
 from trtvideo.cli.prepare_onnx import TARGETS, TargetSpec, parse_size
 from trtvideo.models.export_conformance import (
     EXPORT_CONTRACT_METADATA_KEY,
@@ -28,7 +29,6 @@ from trtvideo.models.export_conformance import (
     conformance_report_path,
     deterministic_probe,
     infer_upscale_scale,
-    sha256_file,
     write_conformance_report,
 )
 

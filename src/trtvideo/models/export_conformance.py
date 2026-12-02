@@ -10,7 +10,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-from trtvideo.artifacts import write_atomic_text
+from trtvideo.artifacts import sha256_file, write_atomic_text
 from trtvideo.models.onnx_bundle import inspect_onnx_bundle
 
 EXPORT_CONFORMANCE_DOCUMENT_TYPE = "model-export-conformance"
@@ -70,15 +70,6 @@ def infer_upscale_scale(
             f"Output scale must be uniform, got {scale_w}x horizontally and {scale_h}x vertically"
         )
     return scale_h
-
-
-def sha256_file(path: Path) -> str:
-    """Return the SHA256 digest of one model artifact."""
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def export_tool_versions() -> dict[str, str]:

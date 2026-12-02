@@ -13,13 +13,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from trtvideo.artifacts import staged_outputs, validate_destinations
+from trtvideo.artifacts import sha256_file, staged_outputs, validate_destinations
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     file_identity,
     load_json_object,
     public_value,
-    sha256_file,
 )
 from trtvideo.demo.config import (
     VIDEO_AUTHOR,

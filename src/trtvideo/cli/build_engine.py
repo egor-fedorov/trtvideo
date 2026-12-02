@@ -22,13 +22,12 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from trtvideo.artifacts import staged_outputs, validate_destinations
+from trtvideo.artifacts import sha256_file, staged_outputs, validate_destinations
 from trtvideo.models.color_domain import rgb_processing_versions
 from trtvideo.models.onnx_bundle import (
     OnnxBundleError,
     OnnxIdentity,
     inspect_onnx_bundle,
-    sha256_file,
 )
 from trtvideo.models.onnx_preparation import Preparation, preparation_path, read_preparation
 from trtvideo.runtime.build_device import BuildDevice, inspect_build_device

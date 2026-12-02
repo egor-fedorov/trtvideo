@@ -1,5 +1,6 @@
 """Validate and publish related files without losing prior outputs on I/O errors."""
 
+import hashlib
 import os
 import shutil
 import stat
@@ -7,6 +8,15 @@ from collections.abc import Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+def sha256_file(path: Path) -> str:
+    """Return a file digest without loading the complete artifact into memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def write_atomic_text(path: Path, text: str) -> None:
