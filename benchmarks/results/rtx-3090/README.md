@@ -232,5 +232,5 @@ and quality crops, but not the full MP4 or FP32 tensor captures; pixel metrics
 were not independently rerun during publication. Their recorded gate results
 and hashes remain inspectable. Large runtime artifacts are not added to Git.
 
-Regenerate all light/dark figure pairs with `make -C benchmarks figures`;
-`make -C benchmarks figures-check` checks byte-for-byte reproducibility.
+Regenerate all light/dark figure pairs with `make figures`;
+`make figures-check` checks byte-for-byte reproducibility.

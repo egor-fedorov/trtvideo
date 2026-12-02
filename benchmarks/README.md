@@ -41,18 +41,20 @@ than relabeling a column.
   machine-readable sanitized snapshots; large raw artifacts remain under
   ignored `artefacts/`.
 
-The benchmark workflow is separated from the root `Makefile`:
+Run from the checkout with Python 3.10, 3.11 or 3.12. The CLI uses the standard
+library on the host; GPU dependencies stay in Docker. For example:
 
 ```bash
-make -C benchmarks help
+python3.12 -m benchmarks step --help
+python3.12 -m benchmarks tuned --workload span --variant 720p --dry-run
 ```
 
 Published figures are generated from the privacy-reviewed JSON snapshot rather
 than maintained by hand:
 
 ```bash
-make -C benchmarks figures
-make -C benchmarks figures-check
+make figures
+make figures-check
 ```
 
 A completed copied session is converted into compact tuned and diagnostic
@@ -60,11 +62,11 @@ publication snapshots by benchmark-specific exporters. Source paths are
 relative to the repository root:
 
 ```bash
-make -C benchmarks publish-tuned \
-  TUNED_PUBLICATION_SOURCE=artefacts/benchmarks/session/comparative/tuning
+python3.12 -m benchmarks step publish-tuned \
+  --source-dir artefacts/benchmarks/session/comparative/tuning --output benchmarks/results/rtx-3090/tuned.json
 
-make -C benchmarks publish-diagnostics \
-  DIAGNOSTICS_PUBLICATION_SOURCE=artefacts/benchmarks/session/diagnostics
+python3.12 -m benchmarks step publish-diagnostics \
+  --source-dir artefacts/benchmarks/session/diagnostics --output benchmarks/results/rtx-3090/diagnostics.json
 ```
 
 The tuned exporter requires both valid Madrid cross-resolution matrices, one
@@ -92,7 +94,7 @@ CPU/NVDEC x FFmpeg/neLux grid. Lines connect adjacent measured stream counts
 only, including in the CPU/VRAM panels. Missing or disqualified configurations
 are not drawn as zero-FPS measurements. Throughput/resource figures select the fastest
 external result from that dataset, with its name next to the bars. Historical
-VSGAN snapshots still render with their original stream-curve layout.
+VSGAN snapshots can be reproduced with the renderer at Git revision `b5bf437`.
 
 The GPU reports also include separate reconnaissance and confirmation resource
 figures for all measured vs-mlrt and TAS configurations. Export recomputes CPU
@@ -109,7 +111,7 @@ to choose a project-only, upstream-default, tuned, or diagnostic workflow.
 The runbook covers [host requirements](GPU_RUNBOOK.md#requirements),
 [model and resolution filters](GPU_RUNBOOK.md#selecting-a-subset),
 [resume](GPU_RUNBOOK.md#resume-and-recovery), and [raw results](GPU_RUNBOOK.md#results).
-The Make targets below are a reference for individual stages, not a checklist
+The individual CLI steps below are a reference for individual stages, not a checklist
 for a full campaign.
 
 ## Comparison Matrix
@@ -138,15 +140,9 @@ contribute FPS values to a campaign. The canonical diagnostic trace uses SPAN
 at 1080p because its lighter inference makes pipeline gaps more visible:
 
 ```bash
-make -C benchmarks plan-nsight \
-  MANIFEST=benchmarks/workloads/liveaction_span_madrid.json \
-  VARIANT=1080p \
-  ENGINE=models/benchmarks/liveaction-span/engines/liveaction_span_1080p.engine
+python3.12 -m benchmarks step plan-nsight --workload span
 
-make -C benchmarks profile-nsight \
-  MANIFEST=benchmarks/workloads/liveaction_span_madrid.json \
-  VARIANT=1080p \
-  ENGINE=models/benchmarks/liveaction-span/engines/liveaction_span_1080p.engine
+python3.12 -m benchmarks step profile-nsight --workload span
 ```
 
 The 120-frame trace and CLI reports are written under
@@ -162,7 +158,7 @@ question.
 
 ## Execution Profiles
 
-`EXECUTION_PROFILE` selects the scheduling contract for the complete comparison:
+`--profile` selects the scheduling contract for the complete comparison:
 
 - `upstream-default` is the default and uses the settings recorded from each
   pinned upstream;
@@ -180,30 +176,18 @@ not have synthetic VapourSynth requests, stream counts, or thread counts.
 For example, these commands only generate plans and do not require a GPU:
 
 ```bash
-make -C benchmarks plan-vstrt \
-  EXECUTION_PROFILE=upstream-default \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine
+python3.12 -m benchmarks step plan-vstrt --variant 1080p
 
-make -C benchmarks plan-tas \
-  EXECUTION_PROFILE=upstream-default \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
+python3.12 -m benchmarks step plan-tas --variant 1080p
 ```
 
 The canonical tuned workflow is manifest-driven:
 
 ```bash
-make -C benchmarks preflight-tas-quality \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
-make -C benchmarks run-tuned-sweep \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
-make -C benchmarks run-tuned-quality \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
-make -C benchmarks run-tuned-campaign \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
+python3.12 -m benchmarks step preflight-tas-quality --variant 1080p
+python3.12 -m benchmarks step run-tuned-sweep --variant 1080p
+python3.12 -m benchmarks step run-tuned-quality --variant 1080p
+python3.12 -m benchmarks step run-tuned-campaign --variant 1080p
 ```
 
 To retry an interrupted TAS preflight, archive only the unfinished profile
@@ -245,21 +229,18 @@ implementation-specific completion reason, resource evidence, and shortlist;
 vs-mlrt also records its sentinel and CUDA Graph probe. No TAS graph-off
 configuration is invented by the benchmark adapter.
 
-Run the same four commands independently for 720p, setting `VARIANT=720p`
-and the matching engine paths on each command. A single-resolution tuned
+Run the same four commands independently for 720p, setting `--variant 720p`
+(the matrix supplies the engine paths). A single-resolution tuned
 campaign is evidence, not a publication unit. `verify-tuned-matrix` grants
 publication status only when both 720p and 1080p campaigns and full quality
 reports match the same workload, revision, and GPU contract.
 
 Every profile has isolated artifact directories. A rotated campaign stores an
-immutable `campaign.config.json` and rejects `RESUME=1` if the selected profile
+immutable `campaign.config.json` and rejects `--resume` if the selected profile
 or either runner argument string changes. For example:
 
 ```bash
-make -C benchmarks run-comparative \
-  EXECUTION_PROFILE=upstream-default \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
+python3.12 -m benchmarks step run-comparative --variant 1080p
 ```
 
 `upstream-default` is not automatically the fastest vstrt configuration:
@@ -267,32 +248,28 @@ upstream keeps one TensorRT stream and recommends increasing it when the GPU is
 not saturated. The tuned workflow searches the declared `1..8` range
 adaptively, confirms the strongest candidates from scratch, and records either
 a proven early stop, the upper boundary, or a reproducible resource ceiling.
-Manual `VSTRT_ARGS`/`TAS_ARGS` runs remain diagnostic and do not replace the
+Manual scheduling override runs remain diagnostic and do not replace the
 manifest-driven selection report.
 
-The lower-level tuning CLI accepts `--tas-engine`; Make exposes the same path
-as `TAS_ENGINE`. The campaign CLI records `--tas-arguments`, exposed by Make
-as `TAS_ARGS`. Existing VSGAN workflow state is incompatible with
-the new participant contract. Preserve it in an archive and start new evidence
-rather than editing its configuration to make `--resume` accept it.
+Use `--tas-engine` to override the selected engine. The immutable campaign config
+records the scheduling arguments for both competitors. Do not edit historical state
+to make `--resume` accept a different participant contract.
 
 ## Assets
 
 RealESRGAN is the default workload:
 
 ```bash
-make -C benchmarks build
-make -C benchmarks prepare
-make -C benchmarks verify
+python3.12 -m benchmarks step build
+python3.12 -m benchmarks step prepare
+python3.12 -m benchmarks step verify
 ```
 
 For SPAN:
 
 ```bash
-make -C benchmarks prepare \
-  MANIFEST=benchmarks/workloads/liveaction_span_madrid.json
-make -C benchmarks verify \
-  MANIFEST=benchmarks/workloads/liveaction_span_madrid.json
+python3.12 -m benchmarks step prepare --workload span
+python3.12 -m benchmarks step verify --workload span
 ```
 
 The first run downloads approximately 168 MiB of CC0 live-action source data.
@@ -303,7 +280,7 @@ clips remain in ignored `models/` and `videos/` directories.
 Recreate only the clips without exporting the models again:
 
 ```bash
-make -C benchmarks prepare ARGS=--force-clips
+python3.12 -m benchmarks step prepare -- --force-clips
 ```
 
 SPAN weights use the `CC-BY-NC-SA-4.0` license. The benchmark tooling does not
@@ -312,9 +289,9 @@ redistribute them and records license/attribution data in the asset lock.
 ## Images And Plans
 
 ```bash
-make -C benchmarks build
-make -C benchmarks build-vstrt
-make -C benchmarks build-tas
+python3.12 -m benchmarks step build
+python3.12 -m benchmarks step build-vstrt
+python3.12 -m benchmarks step build-tas
 ```
 
 `build-vstrt` compiles the pinned plugin against the same digest-pinned
@@ -344,10 +321,7 @@ the native per-frame and TensorRT operations are unchanged.
 Build the TAS engine outside timing with the upstream builder:
 
 ```bash
-make -C benchmarks build-tas-engine \
-  VARIANT=720p \
-  ONNX=models/benchmarks/realesrgan-x2plus/onnx/realesrgan_x2plus_720p_fp16.onnx \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_720p.engine
+python3.12 -m benchmarks step build-tas-engine --variant 720p
 ```
 
 The graph is already mixed-FP16 with FP32 boundaries. TAS uses `--half false`
@@ -357,27 +331,14 @@ Command-generation checks do not require a GPU. The future TAS engine path
 must be supplied, but the file itself is optional in dry-run mode:
 
 ```bash
-make -C benchmarks dry-run \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_720p.engine \
-  VARIANT=720p \
-  ARGS="--frames 120 --runs 1 --extra-runs 0 --idle-seconds 0" \
-  TRTEXEC_ARGS="--warmup-ms 250" \
-  VSTRT_ARGS="--warmup-frames 24" \
-  TAS_ARGS="--warmup-frames 24"
+python3.12 -m benchmarks step plan-vstrt --variant 720p -- --frames 120 --warmup-frames 24
+python3.12 -m benchmarks step plan-tas --variant 720p -- --frames 120 --warmup-frames 24
 ```
 
-For SPAN, override the model paths together with `MANIFEST`:
+The matrix selects the correct model and engine paths for both implementations:
 
 ```bash
-MANIFEST=benchmarks/workloads/liveaction_span_madrid.json
-ONNX=models/benchmarks/liveaction-span/onnx/liveaction_span_1080p_fp16.onnx
-ENGINE=models/benchmarks/liveaction-span/engines/liveaction_span_1080p.engine
-TAS_ENGINE=models/benchmarks/liveaction-span/engines/tas/liveaction_span_1080p.engine
-
-make -C benchmarks dry-run \
-  MANIFEST="$MANIFEST" ONNX="$ONNX" ENGINE="$ENGINE" \
-  TAS_ENGINE="$TAS_ENGINE"
+python3.12 -m benchmarks step plan-trtexec --workload span --variant 1080p
 ```
 
 Frame/run parameters may be reduced only for smoke tests. Such a suite can be
@@ -429,10 +390,7 @@ workload-specific performance window.
 Run the canonical campaign after smoke tests:
 
 ```bash
-make -C benchmarks run-comparative \
-  VARIANT=1080p \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
+python3.12 -m benchmarks step run-comparative --variant 1080p
 ```
 
 Results are written to

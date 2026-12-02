@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import argparse
-import json
 import math
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,14 +37,11 @@ from benchmarks.scripts.tuning.contract import (
     TasCandidate,
     TunedCandidate,
     TuningContract,
-    TuningContractError,
-    load_tuning_contract,
 )
 from benchmarks.scripts.tuning.resource_limit import (
     ResourceLimitError,
     validate_cuda_oom_record,
 )
-from benchmarks.scripts.workloads.manifest import load_manifest
 
 PRODUCTS = {
     "vstrt": "vs-mlrt",
@@ -1312,62 +1306,3 @@ def rank_tuned_candidates(
         "errors": errors,
     }
     return report
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--contract",
-        default="benchmarks/tuning/candidates.json",
-    )
-    parser.add_argument("--manifest", required=True)
-    parser.add_argument("--variant", choices=["720p", "1080p"], required=True)
-    parser.add_argument("--sweep-dir", required=True)
-    parser.add_argument("--root", default=".")
-    parser.add_argument("--output", required=True)
-    parser.add_argument(
-        "--disqualifications",
-        default=None,
-        help="Optional full-quality candidate rejection document",
-    )
-    return parser
-
-
-def main() -> None:
-    args = build_parser().parse_args()
-    try:
-        root = Path(args.root).resolve()
-        contract = load_tuning_contract(Path(args.contract))
-        report = rank_tuned_candidates(
-            contract=contract,
-            workload=load_manifest(Path(args.manifest)),
-            variant=args.variant,
-            sweep_dir=Path(args.sweep_dir),
-            root=root,
-            disqualifications=load_disqualifications(
-                Path(args.disqualifications) if args.disqualifications else None,
-                contract=contract,
-            ),
-        )
-        output_path = Path(args.output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
-            encoding="utf-8",
-        )
-    except (
-        ManifestContractError,
-        TuningContractError,
-        TuningEvidenceError,
-        OSError,
-        ValueError,
-    ) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        sys.exit(2)
-    print(f"Tuned candidate selection {report['status']}: {output_path}")
-    if report["status"] != "valid":
-        sys.exit(2)
-
-
-if __name__ == "__main__":
-    main()

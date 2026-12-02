@@ -300,9 +300,9 @@ resolution.
 Canonical benchmark assets are prepared and verified without a GPU:
 
 ```bash
-make -C benchmarks build
-make -C benchmarks prepare
-make -C benchmarks verify
+python3.12 -m benchmarks step build
+python3.12 -m benchmarks step prepare
+python3.12 -m benchmarks step verify
 ```
 
 Preparation runs export conformance once per checkpoint, before engine builds.
@@ -318,11 +318,10 @@ contracts are covered by unit tests.
 On a GPU host, first run a short runner and validation smoke test:
 
 ```bash
-ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine
-make -C benchmarks build-project-engine VARIANT=720p ENGINE="$ENGINE"
-make -C benchmarks run-project VARIANT=720p ENGINE="$ENGINE" \
-  PROJECT_OUTPUT_DIR=artefacts/benchmarks/manual-smoke/realesrgan-720p \
-  ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0 --skip-bitrate-validation"
+python3.12 -m benchmarks step build-project-engine --variant 720p
+python3.12 -m benchmarks step run-trtvideo --variant 720p \
+  --output-dir artefacts/benchmarks/manual-smoke/realesrgan-720p \
+  -- --runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0 --skip-bitrate-validation
 ```
 
 Only this short smoke skips average-bitrate validation. Canonical performance
@@ -331,7 +330,7 @@ and product-output runs keep it enabled.
 Competitor Docker images, dry runs, and GPU acceptance commands are documented
 in `benchmarks/GPU_RUNBOOK.md`. The normal GPU entrypoint is
 `benchmarks/bin/run-benchmark.sh <goal>`; unit tests validate complete matrix
-planning and revision-bound resume without a GPU. Make targets remain the
+planning and revision-bound resume without a GPU. Individual Python CLI steps are the
 low-level test and troubleshooting interface. `project` is a project-only
 regression measurement; only the rotated `comparative` or validated `tuned`
 workflow can produce a competitor claim. A valid run must pass full decode,

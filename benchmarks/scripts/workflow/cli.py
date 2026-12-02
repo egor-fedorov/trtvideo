@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from benchmarks.scripts.campaign.core import PARTICIPANTS
 from benchmarks.scripts.runtime.io import sha256_file
+from benchmarks.scripts.workflow import operations
 from benchmarks.scripts.workflow.matrix import (
-    WorkflowMatrixError,
     load_workflow_matrix,
 )
 from benchmarks.scripts.workflow.orchestrator import (
@@ -78,7 +79,9 @@ def _state_path(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("goal", choices=GOALS)
+    parser.add_argument(
+        "goal", choices=(*GOALS, "step"), help="Use step --help for individual operations"
+    )
     parser.add_argument(
         "--matrix",
         default=DEFAULT_MATRIX,
@@ -114,9 +117,137 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _step(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m benchmarks step", description="Run one benchmark operation"
+    )
+    parser.add_argument("operation", choices=operations.OPERATIONS)
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--matrix", default=DEFAULT_MATRIX)
+    parser.add_argument("--workload", default="realesrgan")
+    parser.add_argument("--variant", choices=("720p", "1080p"), default="1080p")
+    parser.add_argument("--gpu-id", type=int, default=0)
+    parser.add_argument(
+        "--profile", choices=("upstream-default", "tuned"), default="upstream-default"
+    )
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--idle-seconds", type=float, default=10)
+    parser.add_argument("--dry-run", action="store_true")
+    path_flags = (
+        "manifest",
+        "engine",
+        "tas-engine",
+        "onnx",
+        "output-dir",
+        "source-dir",
+        "cache",
+        "contract",
+        "tensor-dir",
+        "product-dir",
+    )
+    parser.add_argument(
+        "--output", help="Publication or matrix JSON file, relative to the checkout"
+    )
+    for flag in path_flags:
+        parser.add_argument("--" + flag, help="Path relative to the repository root")
+    parser.add_argument("--requests")
+    parser.add_argument("--vs-threads")
+    parser.add_argument("--num-streams", type=int)
+    parser.add_argument("--cuda-graph", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--decode-method", choices=("cpu", "nvdec"))
+    parser.add_argument("--writer", choices=("nelux", "ffmpeg"))
+    index = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:index])
+    root = args.root.resolve()
+    if args.gpu_id < 0 or args.idle_seconds < 0:
+        parser.error("--gpu-id and --idle-seconds must be non-negative")
+    (selection,) = load_workflow_matrix(root / args.matrix).select(
+        workload_key=args.workload, variant_name=args.variant
+    )
+    paths = {
+        k: v
+        for k in (flag.replace("-", "_") for flag in path_flags)
+        if (v := getattr(args, k)) is not None
+    }
+    if args.operation.startswith("publish-") or args.operation == "verify-tuned-matrix":
+        if args.output_dir:
+            parser.error("Use --output for a JSON file, not --output-dir")
+        if args.output:
+            paths["output_dir"] = args.output
+    elif args.output:
+        parser.error("--output is for publication and matrix JSON files")
+    if args.output_dir and args.operation in {
+        "quality-gates",
+        "tensor-quality",
+        "product-output-parity",
+    }:
+        parser.error("Use --tensor-dir and/or --product-dir to select quality output directories")
+    if not args.operation.startswith("publish-"):
+        for key in ("output_dir", "tensor_dir", "product_dir"):
+            if key in paths and not (root / paths[key]).resolve().is_relative_to(
+                root / "artefacts"
+            ):
+                parser.error(f"{key} must be inside artefacts/")
+    if argv[index + 1 :] and args.operation not in {
+        *(f"run-{who}" for who in operations.RUNNERS),
+        "prepare",
+        "verify",
+        "build-project-engine",
+        "build-tas-engine",
+        "plan-vstrt",
+        "plan-tas",
+        "plan-nsight",
+        "plan-trtexec",
+        "profile-nsight",
+        "aggregate-campaign",
+        "publish-tuned",
+        "publish-diagnostics",
+    }:
+        parser.error(f"{args.operation} does not accept trailing runner arguments")
+    for path in paths.values():
+        if (
+            Path(path).is_absolute()
+            or ".." in Path(path).parts
+            or not (root / path).resolve().is_relative_to(root)
+        ):
+            parser.error(f"Path outside the checkout: {path}")
+    vs = [
+        x
+        for k in ("requests", "num_streams", "vs_threads")
+        if getattr(args, k) is not None
+        for x in ("--" + k.replace("_", "-"), str(getattr(args, k)))
+    ]
+    if args.cuda_graph is not None:
+        vs.append("--cuda-graph" if args.cuda_graph else "--no-cuda-graph")
+    tas = [
+        x
+        for k in ("decode_method", "writer")
+        if getattr(args, k)
+        for x in ("--" + k.replace("_", "-"), getattr(args, k))
+    ]
+    job = replace(
+        operations.Job.selected(selection, args.gpu_id),
+        profile=args.profile,
+        resume=args.resume,
+        idle_seconds=args.idle_seconds,
+        vstrt_args=tuple(vs),
+        tas_args=tuple(tas),
+        args=tuple(argv[index + 1 :]),
+        **paths,
+    )
+    if args.dry_run:
+        print(f"{args.operation}: {job}")
+        return 0
+    return operations.run(root, args.operation, job)
+
+
 def main() -> None:
-    args = build_parser().parse_args()
     try:
+        if sys.argv[1:2] == ["step"]:
+            if "--help" not in sys.argv[2:]:
+                _require_supported_python()
+            sys.exit(_step(sys.argv[2:]))
+        args = build_parser().parse_args()
         _require_supported_python()
         root = Path(args.root).resolve()
         matrix_path = Path(args.matrix)
@@ -184,8 +315,8 @@ def main() -> None:
     except (
         OSError,
         subprocess.CalledProcessError,
-        WorkflowError,
-        WorkflowMatrixError,
+        RuntimeError,
+        ValueError,
     ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(2)

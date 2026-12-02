@@ -44,7 +44,8 @@ build-dev:
 check-dockerfiles:
 	docker buildx build --check .
 	docker buildx build --check -f docker/checks.Dockerfile .
-	$(MAKE) -C benchmarks check-dockerfiles
+	docker buildx build --check -f benchmarks/docker/tas.Dockerfile .
+	docker buildx build --check -f benchmarks/docker/vstrt.Dockerfile --build-arg BASE_IMAGE="$(file <benchmarks/docker/base-image.txt)" .
 
 build-typecheck-runtime:
 	DOCKER_BUILDKIT=1 docker build \
@@ -71,11 +72,10 @@ demo-clean:
 		{ printf 'Refusing to remove unexpected DEMO_DIR: %s\n' "$(DEMO_DIR)"; exit 2; }
 	rm -rf "$(DEMO_DIR)"
 
-figures:
-	$(MAKE) -C benchmarks figures
-
-figures-check:
-	$(MAKE) -C benchmarks figures-check
+figures figures-check:
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e MPLCONFIGDIR=/tmp/matplotlib \
+		-e XDG_CACHE_HOME=/tmp/cache -v "$(CURDIR):/app$(if $(filter figures-check,$@),:ro)" \
+		$(DEV_IMAGE) python3 -m benchmarks.scripts.report.figures --all $(if $(filter figures-check,$@),--check)
 
 format:
 	$(DOCKER_RUN) $(DEV_IMAGE) ruff check --select I --fix .

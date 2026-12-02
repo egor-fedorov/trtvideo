@@ -3,21 +3,17 @@
 
 from __future__ import annotations
 
-import argparse
 import json
-import subprocess
-import sys
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
 from benchmarks.scripts.campaign.core import (
     CONFIG_NAME,
     EVENT_LOG_NAME,
-    EXECUTION_PROFILES,
     CampaignConfig,
     CampaignEvent,
-    CampaignEventError,
     CampaignStep,
     append_event,
     campaign_steps,
@@ -68,12 +64,7 @@ def _verify_tracked_manifests(
         )
 
 
-def _make_profile_arguments(config: CampaignConfig) -> list[str]:
-    return [
-        f"EXECUTION_PROFILE={config.execution_profile}",
-        f"VSTRT_ARGS={config.implementation_arguments['vstrt']}",
-        f"TAS_ARGS={config.implementation_arguments['tas']}",
-    ]
+RoundRunner = Callable[[str, int], int]
 
 
 def _run_step(
@@ -82,24 +73,10 @@ def _run_step(
     attempt_index: int,
     previous: CampaignEvent | None,
     campaign_dir: Path,
-    benchmarks_dir: Path,
-    make_command: str,
-    make_campaign_dir: str,
-    config: CampaignConfig,
+    run_round: RoundRunner,
     idle_seconds: float,
-    resume: bool,
 ) -> CampaignEvent:
     required_idle = 0.0 if previous is None else idle_seconds
-    command = [
-        make_command,
-        "-C",
-        str(benchmarks_dir),
-        step.target,
-        f"ROUND={step.round_index:02d}",
-        f"CAMPAIGN_DIR={make_campaign_dir}",
-        f"RESUME={int(resume)}",
-        *_make_profile_arguments(config),
-    ]
     idle_started = time.monotonic_ns()
     if previous is not None:
         previous.check_next_wait(idle_started)
@@ -107,13 +84,13 @@ def _run_step(
         time.sleep(required_idle)
     started_clock = time.monotonic_ns()
     started = _utc_now()
-    process = subprocess.run(command, check=False)
+    code = run_round(step.implementation, step.round_index)
     finished_clock = time.monotonic_ns()
     finished = _utc_now()
     manifest_path = campaign_dir / step.manifest_path
     valid_manifest = _manifest_is_valid(manifest_path)
-    completed = process.returncode == 0 and valid_manifest
-    returncode = process.returncode if process.returncode != 0 else (0 if valid_manifest else 2)
+    completed = code == 0 and valid_manifest
+    returncode = code if code != 0 else (0 if valid_manifest else 2)
     return CampaignEvent(
         schema_version=2,
         attempt_index=attempt_index,
@@ -139,12 +116,8 @@ def _run_until(
     *,
     events_path: Path,
     campaign_dir: Path,
-    benchmarks_dir: Path,
-    make_command: str,
-    make_campaign_dir: str,
-    config: CampaignConfig,
+    run_round: RoundRunner,
     idle_seconds: float,
-    resume: bool,
 ) -> list[CampaignEvent]:
     events = load_events(events_path)
     completed = validate_event_prefix(events, idle_seconds=idle_seconds)
@@ -162,12 +135,8 @@ def _run_until(
             attempt_index=len(events) + 1,
             previous=previous,
             campaign_dir=campaign_dir,
-            benchmarks_dir=benchmarks_dir,
-            make_command=make_command,
-            make_campaign_dir=make_campaign_dir,
-            config=config,
+            run_round=run_round,
             idle_seconds=idle_seconds,
-            resume=resume,
         )
         append_event(events_path, event)
         events.append(event)
@@ -180,155 +149,48 @@ def _run_until(
     return completed
 
 
-def _aggregate(
-    *,
+def run_campaign(
     campaign_dir: Path,
-    benchmarks_dir: Path,
-    make_command: str,
-    make_campaign_dir: str,
+    *,
     config: CampaignConfig,
-    request_extra: bool,
+    idle_seconds: float,
+    resume: bool,
+    run_round: RoundRunner,
+    aggregate: Callable[[bool], int],
 ) -> int:
-    command = [
-        make_command,
-        "-C",
-        str(benchmarks_dir),
-        "aggregate-campaign",
-        f"CAMPAIGN_DIR={make_campaign_dir}",
-        *_make_profile_arguments(config),
-    ]
-    returncode = subprocess.run(command, check=False).returncode
-    if returncode != 0 or not request_extra:
-        return returncode
-
-    report_path = campaign_dir / "campaign.json"
-    try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise CampaignRunError(f"Cannot read aggregate campaign status: {report_path}") from exc
-    if not isinstance(report, dict) or not isinstance(report.get("status"), str):
-        raise CampaignRunError(f"Aggregate campaign status is invalid: {report_path}")
-    return 3 if report["status"] == "needs-extra-runs" else 0
-
-
-def run_campaign(args: argparse.Namespace) -> int:
-    campaign_dir = Path(args.campaign_dir).resolve()
-    benchmarks_dir = Path(args.benchmarks_dir).resolve()
+    if idle_seconds < 0:
+        raise CampaignRunError("idle-seconds cannot be negative")
     events_path = campaign_dir / EVENT_LOG_NAME
     config_path = campaign_dir / CONFIG_NAME
-    requested_config = CampaignConfig.create(
-        execution_profile=args.execution_profile,
-        implementation_arguments={"vstrt": args.vstrt_arguments, "tas": args.tas_arguments},
-    )
     if config_path.exists():
-        if not args.resume:
+        if not resume:
             raise CampaignRunError(f"Campaign config already exists; use --resume: {config_path}")
         stored_config = load_campaign_config(config_path)
-        if stored_config != requested_config:
+        if stored_config != config:
             raise CampaignRunError(
                 "Campaign execution profile or runner arguments changed on resume"
             )
     else:
-        if args.resume:
+        if resume:
             raise CampaignRunError(f"Campaign config is missing; cannot resume: {config_path}")
-        write_campaign_config(config_path, requested_config)
+        write_campaign_config(config_path, config)
 
-    if not args.resume and events_path.exists():
+    if not resume and events_path.exists():
         raise CampaignRunError(f"Campaign event log already exists; use --resume: {events_path}")
 
-    completed = _run_until(
-        3,
-        events_path=events_path,
-        campaign_dir=campaign_dir,
-        benchmarks_dir=benchmarks_dir,
-        make_command=args.make_command,
-        make_campaign_dir=args.make_campaign_dir,
-        config=requested_config,
-        idle_seconds=args.idle_seconds,
-        resume=args.resume,
-    )
-    extras_started = len(completed) > len(campaign_steps(3))
-    if extras_started:
-        _run_until(
-            5,
+    def rounds(count: int) -> list[CampaignEvent]:
+        return _run_until(
+            count,
             events_path=events_path,
             campaign_dir=campaign_dir,
-            benchmarks_dir=benchmarks_dir,
-            make_command=args.make_command,
-            make_campaign_dir=args.make_campaign_dir,
-            config=requested_config,
-            idle_seconds=args.idle_seconds,
-            resume=True,
-        )
-        return _aggregate(
-            campaign_dir=campaign_dir,
-            benchmarks_dir=benchmarks_dir,
-            make_command=args.make_command,
-            make_campaign_dir=args.make_campaign_dir,
-            config=requested_config,
-            request_extra=False,
+            run_round=run_round,
+            idle_seconds=idle_seconds,
         )
 
-    status = _aggregate(
-        campaign_dir=campaign_dir,
-        benchmarks_dir=benchmarks_dir,
-        make_command=args.make_command,
-        make_campaign_dir=args.make_campaign_dir,
-        config=requested_config,
-        request_extra=True,
-    )
-    if status == 3:
-        _run_until(
-            5,
-            events_path=events_path,
-            campaign_dir=campaign_dir,
-            benchmarks_dir=benchmarks_dir,
-            make_command=args.make_command,
-            make_campaign_dir=args.make_campaign_dir,
-            config=requested_config,
-            idle_seconds=args.idle_seconds,
-            resume=True,
-        )
-        return _aggregate(
-            campaign_dir=campaign_dir,
-            benchmarks_dir=benchmarks_dir,
-            make_command=args.make_command,
-            make_campaign_dir=args.make_campaign_dir,
-            config=requested_config,
-            request_extra=False,
-        )
-    return status
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run a rotated benchmark campaign")
-    parser.add_argument("--campaign-dir", required=True)
-    parser.add_argument("--make-campaign-dir", required=True)
-    parser.add_argument("--benchmarks-dir", required=True)
-    parser.add_argument("--idle-seconds", required=True, type=float)
-    parser.add_argument("--make-command", default="make")
-    parser.add_argument(
-        "--execution-profile",
-        choices=EXECUTION_PROFILES,
-        required=True,
-    )
-    parser.add_argument("--vstrt-arguments", default="")
-    parser.add_argument("--tas-arguments", default="")
-    parser.add_argument("--resume", action="store_true")
-    return parser
-
-
-def main() -> None:
-    args = build_parser().parse_args()
-    try:
-        if args.idle_seconds < 0:
-            raise CampaignRunError("--idle-seconds cannot be negative")
-        returncode = run_campaign(args)
-    except (CampaignEventError, CampaignRunError, OSError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        sys.exit(2)
-    sys.exit(returncode)
-
-
-if __name__ == "__main__":
-    main()
+    completed = rounds(3)
+    if len(completed) <= len(campaign_steps(3)):
+        status = aggregate(True)
+        if status != 3:
+            return status
+    rounds(5)
+    return aggregate(False)

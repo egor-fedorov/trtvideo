@@ -83,7 +83,6 @@ def test_reconnaissance_stops_at_hashed_resource_ceiling(
     contract = load_tuning_contract(Path("benchmarks/tuning/candidates.json"))
     paths = workflow.WorkflowPaths.resolve(
         root=tmp_path,
-        benchmarks_dir=tmp_path / "benchmarks",
         manifest=tmp_path / "manifest.json",
         sweep_dir=tmp_path / "sweep",
     )
@@ -109,9 +108,9 @@ def test_reconnaissance_stops_at_hashed_resource_ceiling(
     points, reason, early_stop, resource_limit = workflow._run_reconnaissance(
         implementation="vstrt",
         contract=contract,
-        base={},
+        base=workflow.Job("manifest", "720p", "engine", "tas"),
         paths=paths,
-        runner=workflow.MakeRunner(paths),
+        runner=workflow.StageRunner(paths),
         resume=False,
     )
 
@@ -213,7 +212,6 @@ def test_distinct_invalid_product_outputs_remain_candidate_specific(
 def _paths(tmp_path: Path) -> workflow.WorkflowPaths:
     return workflow.WorkflowPaths.resolve(
         root=tmp_path,
-        benchmarks_dir=Path("benchmarks"),
         manifest=Path("manifest.json"),
         sweep_dir=Path("sweep"),
     )
@@ -250,9 +248,9 @@ def test_graph_probes_only_stable_candidates_and_can_return_oom(tmp_path, monkey
         implementation="vstrt",
         reconnaissance=points,
         contract=contract,
-        base={},
+        base=workflow.Job("manifest", "720p", "engine", "tas"),
         paths=paths,
-        runner=workflow.MakeRunner(paths),
+        runner=workflow.StageRunner(paths),
         resume=True,
     )
     assert len(confirmed) == 3
@@ -280,18 +278,18 @@ def test_tas_search_exhausts_grid_then_confirms_best_three(tmp_path, monkeypatch
     points, limits = workflow._run_tas_reconnaissance(
         contract=contract,
         preflight=_preflight(contract),
-        base={},
+        base=workflow.Job("manifest", "720p", "engine", "tas"),
         paths=paths,
-        runner=workflow.MakeRunner(paths),
+        runner=workflow.StageRunner(paths),
         resume=False,
     )
     confirmed, graph, graph_limit = workflow._run_confirmation(
         implementation="tas",
         reconnaissance=points,
         contract=contract,
-        base={},
+        base=workflow.Job("manifest", "720p", "engine", "tas"),
         paths=paths,
-        runner=workflow.MakeRunner(paths),
+        runner=workflow.StageRunner(paths),
         resume=False,
     )
     assert not limits
@@ -318,9 +316,9 @@ def test_tas_oom_excludes_only_affected_io_configuration(tmp_path, monkeypatch) 
     points, limits = workflow._run_tas_reconnaissance(
         contract=contract,
         preflight=_preflight(contract),
-        base={},
+        base=workflow.Job("manifest", "720p", "engine", "tas"),
         paths=paths,
-        runner=workflow.MakeRunner(paths),
+        runner=workflow.StageRunner(paths),
         resume=False,
     )
     assert len(calls) == 4
@@ -343,9 +341,9 @@ def test_tas_thermal_failure_aborts_instead_of_skipping_candidate(tmp_path, monk
         workflow._run_tas_reconnaissance(
             contract=contract,
             preflight=_preflight(contract),
-            base={},
+            base=workflow.Job("manifest", "720p", "engine", "tas"),
             paths=paths,
-            runner=workflow.MakeRunner(paths),
+            runner=workflow.StageRunner(paths),
             resume=True,
         )
 
@@ -353,23 +351,18 @@ def test_tas_thermal_failure_aborts_instead_of_skipping_candidate(tmp_path, monk
 def test_tas_make_arguments_and_cli_engine_are_native(tmp_path) -> None:
     paths = _paths(tmp_path)
     contract = load_tuning_contract(Path("benchmarks/tuning/candidates.json"))
-    base = workflow._base_make_variables(
+    base = workflow._base_job(
         paths,
         variant="720p",
         engine=tmp_path / "model.engine",
         tas_engine=tmp_path / "tas.engine",
         gpu_id=0,
     )
-    variables = workflow._candidate_variables(contract.candidate("tas-nvdec-nelux"), base)
-    assert variables == {
-        "MANIFEST": "manifest.json",
-        "VARIANT": "720p",
-        "ENGINE": "model.engine",
-        "TAS_ENGINE": "tas.engine",
-        "GPU_ID": "0",
-        "EXECUTION_PROFILE": "tuned",
-        "TAS_ARGS": "--decode-method nvdec --writer nelux",
-    }
+    variables = workflow._candidate_job(contract.candidate("tas-nvdec-nelux"), base)
+    assert variables.manifest == "manifest.json" and variables.variant == "720p"
+    assert variables.engine == "model.engine" and variables.tas_engine == "tas.engine"
+    assert variables.profile == "tuned" and variables.gpu_id == 0
+    assert variables.tas_args == ("--decode-method", "nvdec", "--writer", "nelux")
     args = workflow.build_parser().parse_args(
         [
             "sweep",
@@ -416,7 +409,7 @@ def test_sweep_starts_with_only_preflight_then_rejects_changed_resume(
     monkeypatch.setattr(workflow, "_run_confirmation", lambda **k: ([], None, None))
     monkeypatch.setattr(
         workflow,
-        "_write_selection",
+        "write_selection",
         lambda **k: {
             "status": "valid",
             "winners": {

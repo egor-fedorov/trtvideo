@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import pytest
 
 from benchmarks.scripts.workflow.cli import _require_supported_python
 from benchmarks.scripts.workflow.matrix import WorkflowMatrixError, load_workflow_matrix
+from benchmarks.scripts.workflow.operations import Job
 from benchmarks.scripts.workflow.orchestrator import (
     Step,
     WorkflowError,
@@ -23,7 +25,7 @@ MATRIX_PATH = ROOT / "benchmarks/workflows/canonical.json"
 
 
 def _targets(plan: tuple[Step, ...]) -> list[str]:
-    return [step.command[3] for step in plan]
+    return [step.operation for step in plan]
 
 
 def test_canonical_matrix_contains_two_models_and_two_resolutions() -> None:
@@ -65,12 +67,9 @@ def test_project_goal_covers_complete_selected_matrix_without_competitors() -> N
     assert len(plan) == 17
     assert targets.count("prepare") == 2
     assert targets.count("build-project-engine") == 4
-    assert targets.count("run-project") == 8
+    assert targets.count("run-trtvideo") == 8
     smoke_steps = [step for step in plan if step.key.startswith("smoke:")]
-    assert all(
-        any("--skip-bitrate-validation" in argument for argument in step.command)
-        for step in smoke_steps
-    )
+    assert all("--skip-bitrate-validation" in step.job.args for step in smoke_steps)
     assert "build-tas" not in targets
     assert "quality-gates" not in targets
 
@@ -96,8 +95,8 @@ def test_comparative_goal_covers_build_quality_and_campaign() -> None:
     assert "build-tas-engine" in targets
     assert "quality-gates" in targets
     assert targets[-1] == "run-comparative"
-    assert "EXECUTION_PROFILE=upstream-default" in plan[-1].command
-    assert "RESUME=1" in plan[-1].command
+    assert plan[-1].job.profile == "upstream-default"
+    assert plan[-1].job.resume
 
 
 def test_tuned_goal_runs_each_phase_then_verifies_both_model_matrices() -> None:
@@ -135,7 +134,7 @@ def test_tuned_goal_runs_each_phase_then_verifies_both_model_matrices() -> None:
             if ":span-" in step.key
             else "benchmarks/tuning/candidates.json"
         )
-        assert f"TUNING_CONTRACT={expected_contract}" in step.command
+        assert step.job.contract == expected_contract
 
 
 def test_diagnostics_goal_runs_all_ceilings_and_one_nsight_trace() -> None:
@@ -158,13 +157,23 @@ def test_resume_skips_only_successfully_recorded_steps(tmp_path: Path) -> None:
     context = {"goal": "project", "repository_revision": "revision"}
     state = WorkflowState.open(state_path, context=context, resume=False)
     plan = (
-        Step(key="first", label="First", command=("first",)),
-        Step(key="second", label="Second", command=("second",)),
+        Step(
+            key="first",
+            label="First",
+            operation="first",
+            job=Job("manifest", "720p", "engine", "tas"),
+        ),
+        Step(
+            key="second",
+            label="Second",
+            operation="second",
+            job=Job("manifest", "720p", "engine", "tas"),
+        ),
     )
-    executed: list[tuple[str, ...]] = []
+    executed: list[str] = []
 
-    def execute(command: tuple[str, ...], _cwd: Path) -> None:
-        executed.append(command)
+    def execute(command: Step, _cwd: Path) -> None:
+        executed.append(command.operation)
 
     run_plan(
         plan[:1],
@@ -182,7 +191,7 @@ def test_resume_skips_only_successfully_recorded_steps(tmp_path: Path) -> None:
         executor=execute,
     )
 
-    assert executed == [("first",), ("second",)]
+    assert executed == ["first", "second"]
     assert resumed.completed_keys == {"first", "second"}
 
 
@@ -196,7 +205,7 @@ def test_unjournaled_smoke_is_archived_then_rerun(tmp_path, old):
         ),
     )
     step = next(s for s in plan if s.key.startswith("smoke:"))
-    assert "TUNING_RESUME=1" in next(s.command for s in plan if s.key.startswith("tuned:quality:"))
+    assert next(s.job.resume for s in plan if s.key.startswith("tuned:quality:"))
     dest = step.retry_output
     dest.mkdir(parents=True)
     evidence = "log" if old == "partial" else "suite.json"
@@ -210,7 +219,7 @@ def test_unjournaled_smoke_is_archived_then_rerun(tmp_path, old):
 
     for dry_run in [True, False, False]:
         run_plan([step], root=tmp_path, state=state, dry_run=dry_run, executor=execute)
-    assert calls == [step.command]
+    assert calls == [step]
     (saved,) = (dest.parent / ".retries").glob(f"*/{evidence}")
     assert saved.read_text() == old
 
@@ -277,11 +286,11 @@ def test_canonical_matrix_passes_tas_engine_to_every_selected_stage() -> None:
 
     for step in plan:
         if "span-720p" in step.key:
-            assert f"TAS_ENGINE={engine}" in step.command
-    preflight = next(step for step in plan if step.command[3] == "preflight-tas-quality")
-    assert "EXECUTION_PROFILE=tuned" in preflight.command
-    assert "TUNING_CONTRACT=benchmarks/tuning/span_candidates.json" in preflight.command
-    assert any(step.command[3] == "run-tas" for step in plan)
+            assert step.job.tas_engine == engine
+    preflight = next(step for step in plan if step.operation == "preflight-tas-quality")
+    assert preflight.job.profile == "tuned"
+    assert preflight.job.contract == "benchmarks/tuning/span_candidates.json"
+    assert any(step.operation == "run-tas" for step in plan)
 
 
 def test_legacy_workflow_matrix_is_rejected(tmp_path: Path) -> None:
@@ -315,8 +324,8 @@ def test_tas_preflight_failure_stops_sweep_and_can_resume(tmp_path: Path) -> Non
     state = WorkflowState.open(state_path, context=context, resume=False)
     attempted: list[str] = []
 
-    def fail_preflight(command: tuple[str, ...], _cwd: Path) -> None:
-        target = command[3]
+    def fail_preflight(command: Step, _cwd: Path) -> None:
+        target = command.operation
         attempted.append(target)
         if target == "preflight-tas-quality":
             raise subprocess.CalledProcessError(2, command)
@@ -330,8 +339,8 @@ def test_tas_preflight_failure_stops_sweep_and_can_resume(tmp_path: Path) -> Non
     assert "tuned:preflight:span-720p" not in resumed.completed_keys
     attempted.clear()
 
-    def succeed(command: tuple[str, ...], _cwd: Path) -> None:
-        attempted.append(command[3])
+    def succeed(command: Step, _cwd: Path) -> None:
+        attempted.append(command.operation)
 
     run_plan(plan, root=ROOT, state=resumed, dry_run=False, executor=succeed)
 
@@ -341,3 +350,20 @@ def test_tas_preflight_failure_stops_sweep_and_can_resume(tmp_path: Path) -> Non
         "run-tuned-quality",
         "run-tuned-campaign",
     ]
+
+
+@pytest.mark.parametrize(
+    ("goal", "count", "digest"),
+    [
+        ("project", 17, "5f8ab079aa35e9df49bd0a3e0e5720b5ba66716d7ca98d257405d422c11de958"),
+        ("comparative", 35, "c8b16e8f774f32d69999138f164cafebcf350bebec369f4db5c17533367c6fcf"),
+        ("tuned", 45, "0c9816756e6a4147ea08175ae5c61f8d69fc7635b517e54d2d629fbae1133561"),
+        ("diagnostics", 18, "648b4804bfc8b699c0816aceeb064f42e2b2ae534b425fa63d6160c0c35308e6"),
+    ],
+)
+def test_workflow_journal_keys_match_original_campaign_order(goal, count, digest):
+    steps = build_plan(
+        root=ROOT, matrix=load_workflow_matrix(MATRIX_PATH), options=WorkflowOptions(goal)
+    )
+    assert len(steps) == count
+    assert hashlib.sha256("\n".join(step.key for step in steps).encode()).hexdigest() == digest

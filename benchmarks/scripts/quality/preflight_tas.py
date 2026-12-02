@@ -28,6 +28,7 @@ from benchmarks.scripts.quality.model_space import (
 )
 from benchmarks.scripts.quality.product_output import OutputEvidence
 from benchmarks.scripts.runtime.environment import probe_hardware_environment, sha256_file
+from benchmarks.scripts.workflow import operations
 from benchmarks.scripts.workloads.manifest import (
     find_clip_variant,
     find_model_variant,
@@ -589,7 +590,7 @@ def _control_directory(directory: Path, sources: dict[str, Any], root: Path) -> 
     return _verify_record(record, root).parent / directory.name
 
 
-def _verified_make_source(
+def _verified_control(
     stage: str, profiles: dict[str, Any], sources: dict[str, Any], root: Path
 ) -> str:
     if stage not in sources:
@@ -848,54 +849,50 @@ def run_preflight(args: argparse.Namespace) -> dict[str, Any]:
                 not directory.exists() or not any(directory.iterdir()),
                 f"Partial preflight evidence must be archived before retrying: {directory}",
             )
-            variables = {
-                "MANIFEST": manifest.relative_to(root).as_posix(),
-                "VARIANT": args.variant,
-                "ENGINE": identity["files"]["engine"]["path"],
-                "TAS_ENGINE": identity["files"]["tas_engine"]["path"],
-                "GPU_ID": str(args.gpu_id),
-                "EXECUTION_PROFILE": "tuned",
-                "VSTRT_ARGS": VSTRT_ARGS,
-                "TAS_ARGS": (
-                    f"--decode-method {profile['decode_method']} --writer {profile['writer']}"
+            job = operations.Job(
+                manifest.relative_to(root).as_posix(),
+                args.variant,
+                identity["files"]["engine"]["path"],
+                identity["files"]["tas_engine"]["path"],
+                gpu_id=args.gpu_id,
+                profile="tuned",
+                vstrt_args=tuple(VSTRT_ARGS.split()),
+                tas_args=(
+                    "--decode-method",
+                    str(profile["decode_method"]),
+                    "--writer",
+                    str(profile["writer"]),
                 ),
-                "MODEL_SPACE_DIR": (directory / "tensor-quality").relative_to(root).as_posix(),
-                "PRODUCT_OUTPUT_DIR": (directory / "product-output").relative_to(root).as_posix(),
-                "PREFLIGHT_TENSOR_SOURCE": _verified_make_source(
-                    "tensor-quality", profiles, sources, root
+                tensor_dir=(directory / "tensor-quality").relative_to(root).as_posix(),
+                product_dir=(directory / "product-output").relative_to(root).as_posix(),
+                tensor_control=_verified_control("tensor-quality", profiles, sources, root),
+                product_control=_verified_control("product-output", profiles, sources, root),
+                quality_args=(
+                    "--frames",
+                    str(workload["clip"]["frames"]),
+                    "--warmup-frames",
+                    str(workload["benchmark"]["warmup_frames"]),
+                    "--runs",
+                    "1",
+                    "--extra-runs",
+                    "0",
+                    "--idle-seconds",
+                    "0",
+                    "--keep-outputs",
                 ),
-                "PREFLIGHT_PRODUCT_SOURCE": _verified_make_source(
-                    "product-output", profiles, sources, root
-                ),
-                "MODEL_SPACE_ARGS": "",
-                "IMPLEMENTATIONS": identity["files"]["implementations"]["path"],
-                "QUALITY_RUN_ARGS": (
-                    f"--frames {workload['clip']['frames']} "
-                    f"--warmup-frames {workload['benchmark']['warmup_frames']} "
-                    "--runs 1 --extra-runs 0 --idle-seconds 0 --keep-outputs"
-                ),
-                "BENCHMARK_IMAGE": identity["images"]["trtvideo"]["reference"],
-                "VSTRT_IMAGE": identity["images"]["vstrt"]["reference"],
-                "TAS_IMAGE": identity["images"]["tas"]["reference"],
-            }
-            result = subprocess.run(
-                [
-                    "make",
-                    "-C",
-                    str(root / "benchmarks"),
-                    "quality-gates",
-                    "-j1",
-                    *[f"{key}={value}" for key, value in variables.items()],
-                ],
-                cwd=root,
-                check=False,
             )
+            for who, image in identity["images"].items():
+                _require(
+                    image["reference"] == operations.docker.IMAGES[who],
+                    f"Unexpected benchmark image for {who}",
+                )
+            code = operations.run(root, "quality-gates", job)
             profile_result = _profile_result(
                 directory,
                 root=root,
                 identity=identity,
                 candidate_id=candidate_id,
-                returncode=result.returncode,
+                returncode=code,
                 sources=sources,
             )
             _immutable_json(result_path, profile_result)
