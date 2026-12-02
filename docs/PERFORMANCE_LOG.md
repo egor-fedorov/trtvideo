@@ -15,6 +15,35 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-02 - Time to first RealESRGAN demo output
+
+On an RTX 4060 Ti 16 GB and i5-12400F, the five-second Jacqueville demo
+reached a validated MP4 **65.8 s sooner** at builder optimization level 3
+than at the default level 5. Nearly all of that difference was engine build
+time, not video inference.
+
+| Builder level | Docker start to validated report | Build command | Process command |
+|---|---:|---:|---:|
+| 5 (default) | 178.7 s | 116.2 s | 38.2 s |
+| 3 | 112.8 s | 50.2 s | 38.7 s |
+
+One run per setting, in table order, on the same checkout (`4f3b330` tree),
+TensorRT 11.5.0.61, driver 620.73.04, 8 GiB workspace, four OpenMP
+threads. Both runs started a fresh offline container with only the pinned
+weights and source video cached. They prepared the input, exported ONNX,
+built with empty engine, timing and CUDA JIT caches, processed all 120 frames,
+and validated the result. Image pull and asset downloads are not included.
+The only command change was appending `--opt-level 3` to the demo's
+`build-engine` subprocess. Both used the same prepared input and ONNX
+(graph SHA-256 `23babda3822a6a0b0c799d1017b73b9730bc42d8233b02bb266c751f3b5421cb`).
+
+Both outputs passed the demo checks for 2560x1440 at 24 FPS, retained
+limited-range BT.709, and had identical video timestamps and AAC packets.
+All-frame FFmpeg comparison of the decoded pictures gave **44.44 dB PSNR
+and 0.987025 SSIM**: the images were close but not identical. This is not a
+general throughput or quality comparison; the demo and builder defaults
+remain unchanged.
+
 ## 2026-12-02 - SPAN engine builder settings
 
 On one RTX 4060 Ti (16 GB, TensorRT 11.5.0.61, CUDA runtime 13.5),
