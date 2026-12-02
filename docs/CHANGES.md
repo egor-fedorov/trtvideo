@@ -56,6 +56,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Added
 
+- Added `--opt-level` and `--workspace-gib` to `build-engine`; the defaults
+  remain 5 and 8 GiB. New engine manifests record both settings and timing
+  caches are not reused across different settings.
 - Exposed the existing model tools and compatibility input preparer as
   `trtvideo export-onnx`, `trtvideo prepare-onnx`, `trtvideo build-engine`, and
   `trtvideo prepare-compatibility-input`. Their standalone commands still work. ONNX tools accept
