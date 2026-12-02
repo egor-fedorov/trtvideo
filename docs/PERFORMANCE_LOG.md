@@ -15,6 +15,22 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-02 - Count benchmark output frames in the full decode
+
+Validating one retained SPAN output took **2.58 s instead of 19.72 s**
+after removing the second software decode from `ffprobe -count_frames`.
+CPU time (validator and children) fell from **41.16 to 24.03 CPU-s**.
+This saves post-run time; it does not change benchmark FPS or GPU time.
+
+The test ran `validate_output` from `4f3b330` and the single-decode version
+in the same TAS benchmark container (FFmpeg 6.1.1, i5-12400F), without a
+GPU. The Madrid SPAN 720p winner-quality MP4 was 1000 H.264 frames at
+2560x1440/24, SHA-256 `bbab78ba3c8ab14c52e4cac46a20a3cc916da79069db0ecad49042245173b27c`.
+After an unmeasured warmup pair, four pairs alternated order. Wall times were
+19.66–19.79 s before and 2.57–2.60 s after. Both versions matched the
+original media-validation report on every run, including packet and keyframe
+counts, timestamp checks and bitrate.
+
 ## 2026-12-02 - Time to first RealESRGAN demo output
 
 On an RTX 4060 Ti 16 GB and i5-12400F, the five-second Jacqueville demo

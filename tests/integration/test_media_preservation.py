@@ -712,10 +712,71 @@ def test_video_only_clip_keeps_workflow_specific_validation(tmp_path, monkeypatc
     monkeypatch.setattr(
         compatibility_input,
         "_run_json",
-        lambda cmd: {"packets": packets} if "-show_packets" in cmd else probe,
+        lambda cmd: {"packets": packets} if "-show_packets" in cmd else inspection.probe,
     )
     with pytest.raises(CompatibilityInputError, match="video PTS"):
         compatibility_input._validate_prepared_video(request.output, request, DisplayGeometry())
+
+
+def test_benchmark_decode_counts_real_frames_and_rejects_corruption(tmp_path: Path) -> None:
+    clip = tmp_path / "gap.mp4"
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=128x72:r=24",
+            "-vf",
+            "setpts=PTS+gte(N\\,2)*4",
+            "-fps_mode",
+            "passthrough",
+            "-frames:v",
+            "6",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            str(clip),
+        ]
+    )
+    probe, packets, error = probe_output(clip)
+    assert error is None
+    assert len(packets) == probe["decoded_video_frames"] == 6
+    assert int(packets[2]["pts"]) - int(packets[1]["pts"]) > int(packets[1]["pts"]) - int(
+        packets[0]["pts"]
+    )
+    longer = OutputContract(width=128, height=72, frames=7, fps="24/1")
+    result = validate_output_probe(probe, packets, contract=longer)
+    assert not result["checks"]["frame_count"] and not result["checks"]["packet_count"]
+
+    # Damage one encoded sample, leaving the MP4 sample table and timestamps intact.
+    sample = json.loads(
+        _run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_packets",
+                "-show_entries",
+                "packet=pos,size",
+                "-of",
+                "json",
+                str(clip),
+            ]
+        ).stdout
+    )["packets"][2]
+    with clip.open("r+b") as output:
+        output.seek(int(sample["pos"]))
+        output.write(bytes(int(sample["size"])))
+    probe, packets, error = probe_output(clip)
+    assert error and len(packets) == 6
+    assert probe["streams"][0]["nb_frames"] == "6"
+    assert probe["decoded_video_frames"] is None
 
 
 def test_compatibility_input_is_decodable_and_bound_to_its_manifest(tmp_path: Path) -> None:

@@ -4,11 +4,16 @@ import copy
 
 import pytest
 
-from benchmarks.scripts.runtime.validation import OutputContract, validate_output_probe
+from benchmarks.scripts.runtime.validation import (
+    OutputContract,
+    _final_frame_count,
+    validate_output_probe,
+)
 
 
 def canonical_probe(frames: int = 48) -> tuple[dict, list[dict]]:
     probe = {
+        "decoded_video_frames": frames,
         "streams": [
             {
                 "codec_type": "video",
@@ -22,7 +27,7 @@ def canonical_probe(frames: int = 48) -> tuple[dict, list[dict]]:
                 "color_primaries": "bt709",
                 "has_b_frames": 0,
                 "avg_frame_rate": "24/1",
-                "nb_read_frames": str(frames),
+                "nb_frames": str(frames),
                 "duration": str(frames / 24),
                 "bit_rate": "35000000",
             }
@@ -60,6 +65,27 @@ def test_validate_output_probe_accepts_canonical_output() -> None:
     assert result["checks"]["pts_monotonic"] is True
     assert result["checks"]["keyframe_interval"] is True
     assert result["observed"]["keyframe_gaps_frames"] == [24]
+
+
+@pytest.mark.parametrize(
+    ("progress", "expected"),
+    [
+        ("frame=1\nprogress=continue\nframe=48\nprogress=end\n", 48),
+        ("frame=0\nprogress=end\n", 0),
+        ("frame=3\nprogress=continue\nprogress=end\n", None),
+        ("frame=48\n", None),
+        ("frame=N/A\nprogress=end\n", None),
+    ],
+)
+def test_decode_requires_completed_frame_count(progress, expected) -> None:
+    assert _final_frame_count(progress) == expected
+
+
+def test_frame_count_does_not_fall_back_to_container_header() -> None:
+    probe, packets = canonical_probe()
+    probe["decoded_video_frames"] = None
+    result = validate_output_probe(probe, packets, contract=contract())
+    assert result["checks"]["frame_count"] is False
 
 
 def test_validate_output_probe_rejects_non_monotonic_timestamps() -> None:
