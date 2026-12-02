@@ -13,6 +13,7 @@ from benchmarks.scripts.contracts.numbers import is_finite_number
 from benchmarks.scripts.runtime.io import sha256_file
 from benchmarks.scripts.workflow import operations
 from benchmarks.scripts.workflow.matrix import (
+    DEFAULT_MATRIX,
     load_workflow_matrix,
 )
 from benchmarks.scripts.workflow.orchestrator import (
@@ -24,8 +25,6 @@ from benchmarks.scripts.workflow.orchestrator import (
     build_plan,
     run_plan,
 )
-
-DEFAULT_MATRIX = "benchmarks/workflows/canonical.json"
 
 
 def _require_supported_python() -> None:
@@ -310,6 +309,7 @@ def main() -> None:
         run_plan(
             plan,
             root=root,
+            matrix_path=args.matrix,
             state=state,
             dry_run=args.dry_run,
         )

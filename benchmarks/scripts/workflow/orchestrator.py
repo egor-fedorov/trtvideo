@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.workflow import operations
-from benchmarks.scripts.workflow.matrix import WorkflowMatrix
+from benchmarks.scripts.workflow.matrix import DEFAULT_MATRIX, WorkflowMatrix
 from benchmarks.scripts.workflow.operations import Job
 from benchmarks.scripts.workflow.retry import archive_attempt
 
@@ -54,7 +54,7 @@ class Step:
     label: str
     operation: str
     job: Job
-    retry_output: Path | None = None
+    retry_outputs: tuple[Path, ...] = ()
 
 
 def build_plan(*, root: Path, matrix: WorkflowMatrix, options: WorkflowOptions) -> tuple[Step, ...]:
@@ -67,6 +67,10 @@ def build_plan(*, root: Path, matrix: WorkflowMatrix, options: WorkflowOptions) 
         ("trtvideo", "vstrt", "tas") if options.goal in {"tuned", "comparative"} else ("trtvideo",)
     )
     steps = []
+
+    def retry(*directories: str) -> tuple[Path, ...]:
+        return tuple(root / name for name in directories) if options.resume else ()
+
     for who in participants:
         op = "build" if who == "trtvideo" else f"build-{who}"
         key = "benchmark" if who == "trtvideo" else who
@@ -94,7 +98,7 @@ def build_plan(*, root: Path, matrix: WorkflowMatrix, options: WorkflowOptions) 
                     f"Smoke-test {who} on {key}",
                     f"run-{who}",
                     replace(job, output_dir=dest, args=tuple(SMOKE_ARGS.split())),
-                    root / dest if options.resume else None,
+                    retry(dest),
                 )
             )
     if options.goal == "tuned":
@@ -132,16 +136,31 @@ def build_plan(*, root: Path, matrix: WorkflowMatrix, options: WorkflowOptions) 
                         f"{op} on {key}",
                         op,
                         replace(job, resume=options.resume),
+                        retry(job.directory("tensor"), job.directory("product"))
+                        if op == "quality-gates"
+                        else (),
                     )
                 )
     elif options.goal == "project":
         steps.extend(
-            Step(f"project:{key}", f"Benchmark project on {key}", "run-trtvideo", job)
+            Step(
+                f"project:{key}",
+                f"Benchmark project on {key}",
+                "run-trtvideo",
+                job,
+                retry(job.directory("trtvideo")),
+            )
             for key, job in jobs.items()
         )
     else:
         steps.extend(
-            Step(f"diagnostics:trtexec:{key}", f"Run trtexec on {key}", "run-trtexec", job)
+            Step(
+                f"diagnostics:trtexec:{key}",
+                f"Run trtexec on {key}",
+                "run-trtexec",
+                job,
+                retry(job.directory("trtexec")),
+            )
             for key, job in jobs.items()
         )
         key = f"{matrix.nsight_workload}-{matrix.nsight_variant}"
@@ -152,6 +171,7 @@ def build_plan(*, root: Path, matrix: WorkflowMatrix, options: WorkflowOptions) 
                     f"Capture Nsight trace on {key}",
                     "profile-nsight",
                     jobs[key],
+                    retry(jobs[key].directory("nsight")),
                 )
             )
     keys = [step.key for step in steps]
@@ -243,6 +263,7 @@ def run_plan(
     root: Path,
     state: WorkflowState | None,
     dry_run: bool,
+    matrix_path: str = DEFAULT_MATRIX,
     executor: CommandExecutor = execute_command,
 ) -> None:
     """Execute or print a workflow plan, persisting only successful steps."""
@@ -254,6 +275,14 @@ def run_plan(
             continue
         print(f"{prefix} {step.label}", flush=True)
         job = step.job
+        # Resume the workflow, not a campaign that has never been started.
+        if (
+            step.operation == "run-comparative"
+            and job.resume
+            and not (root / (job.output_dir or job.directory("campaign"))).exists()
+        ):
+            job = replace(job, resume=False)
+            step = replace(step, job=job)
         argv = [
             sys.executable,
             "-m",
@@ -262,6 +291,8 @@ def run_plan(
             step.operation,
             "--root",
             str(root),
+            "--matrix",
+            matrix_path,
             "--manifest",
             job.manifest,
             "--variant",
@@ -279,6 +310,8 @@ def run_plan(
             "--profile",
             job.profile,
         ]
+        if job.workload:
+            argv += ["--workload", job.workload]
         if job.output_dir:
             argv += ["--output-dir", job.output_dir]
         if job.resume:
@@ -288,8 +321,8 @@ def run_plan(
         print("  " + shlex.join(argv), flush=True)
         if dry_run:
             continue
-        if step.retry_output is not None:
-            archive_attempt(step.retry_output)
+        for directory in step.retry_outputs:
+            archive_attempt(directory)
         executor(step, root)
         assert state is not None
         state.complete(step.key)

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+DEFAULT_MATRIX = "benchmarks/workflows/canonical.json"
+
 
 class WorkflowMatrixError(RuntimeError):
     """Raised when a workflow matrix is malformed or ambiguous."""
