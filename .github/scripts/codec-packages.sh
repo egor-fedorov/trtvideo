@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run inside the exact production digest; library package suffixes vary by ABI.
+# Run inside each exact candidate digest; library package suffixes vary by ABI.
 set -euo pipefail
 export LC_ALL=C
 dpkg-query -W -f='${db:Status-Status} ${binary:Package} ${Version}\n' ffmpeg 'libx264-*' 'libx265-*' |

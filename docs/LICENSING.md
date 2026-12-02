@@ -94,7 +94,8 @@ immutable digests are recorded with the GitHub release. Publication requires
 `ghcr-release` environment. Both GHCR packages must be public so the release
 job's unauthenticated pull check passes. The release evidence must identify the
 exact FFmpeg, x264 and x265 runtime package versions and corresponding Ubuntu
-source packages.
+source packages. Each release image has its own package inventory; the model-tools
+record does not assume the production versions.
 `make check` remains required. Both signed candidate digests must pass
 [release acceptance](TESTING.md#release-acceptance) before the workflow applies
 user-facing image tags.

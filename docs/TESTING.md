@@ -493,7 +493,7 @@ A published GitHub release uses one trusted `trtvideo-release` GPU runner. Each
 package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
 pass the packaging checks, anonymous pulls and GPU gate before either package
 gets version or commit tags. The digest records, including the installed
-FFmpeg, x264 and x265 runtime packages from the production candidate, must
+FFmpeg, x264 and x265 runtime package versions from each respective candidate, must
 also be ready before tagging. Only the current stable GitHub release updates
 `latest`, after both sets of immutable tags have been verified in the registry.
 See the Actions summary for the digests, GPU, driver and test outcome.

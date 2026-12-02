@@ -16,6 +16,14 @@ resolve() {
     python3 "$(dirname "${BASH_SOURCE[0]}")/registry-digest.py" "$1"
 }
 
+record() {
+    local ref=$1 tag=$2 revision=$3 packages
+    [[ $ref =~ ^[^@]+@sha256:[0-9a-f]{64}$ ]] || die "Expected repository@sha256:digest: $ref"
+    packages=$(docker run --rm --network none -i "$ref" bash -s < "$(dirname "${BASH_SOURCE[0]}")/codec-packages.sh")
+    printf 'image=%s\ndigest=%s\nrelease=%s\nsource_revision=%s\nubuntu_packages:\n%s\n' \
+        "${ref%@*}" "${ref##*@}" "$tag" "$revision" "$packages"
+}
+
 check_source() {
     [[ $1 =~ ^[^@]+@sha256:[0-9a-f]{64}$ ]] || die "Expected repository@sha256:digest: $1"
     local actual
@@ -72,11 +80,12 @@ publish() {
 case ${1:-} in
     image-env) [[ $# == 2 ]] || die "image-env OWNER/REPO"; image_env "$2" ;;
     resolve) [[ $# == 2 ]] || die "resolve TAG"; resolve "$2" ;;
+    record) [[ $# == 4 ]] || die "record IMAGE@DIGEST TAG REVISION"; record "${@:2}" ;;
     candidate)
         [[ $# == 3 && $3 =~ ^candidate-[0-9]+$ ]] || die "candidate IMAGE@DIGEST candidate-RUN_ID"
         check_source "$2"
         tag_digest "$2" "$3"
         ;;
     publish) [[ $# == 6 ]] || die "publish PROD@DIGEST TOOLS@DIGEST VERSION REVISION PRERELEASE"; publish "${@:2}" ;;
-    *) die "Expected image-env, resolve, candidate or publish" ;;
+    *) die "Expected image-env, resolve, record, candidate or publish" ;;
 esac

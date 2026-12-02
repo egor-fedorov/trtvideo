@@ -323,24 +323,13 @@ jobs:
           IMAGE_DIGEST: ${{ steps.production_image.outputs.digest }}
           MODEL_TOOLS_DIGEST: ${{ steps.model_tools_image.outputs.digest }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REVISION: ${{ steps.release.outputs.revision }}
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          cat > trtvideo-image-digest.txt <<EOF
-          image=$IMAGE_NAME
-          digest=$IMAGE_DIGEST
-          release=$RELEASE_TAG
-          source_revision=${{ steps.release.outputs.revision }}
-          ubuntu_packages:
-          EOF
-          docker run --rm --network none -i "$IMAGE_NAME@$IMAGE_DIGEST" bash -s \
-            < "$GITHUB_WORKSPACE/.github/scripts/codec-packages.sh" >> trtvideo-image-digest.txt
-          cat > trtvideo-model-tools-image-digest.txt <<EOF
-          image=$MODEL_TOOLS_IMAGE_NAME
-          digest=$MODEL_TOOLS_DIGEST
-          release=$RELEASE_TAG
-          source_revision=${{ steps.release.outputs.revision }}
-          EOF
+          bash .github/scripts/release-images.sh record "$IMAGE_NAME@$IMAGE_DIGEST" "$RELEASE_TAG" "$REVISION" \
+            > "$RUNNER_TEMP/trtvideo-image-digest.txt"
+          bash .github/scripts/release-images.sh record "$MODEL_TOOLS_IMAGE_NAME@$MODEL_TOOLS_DIGEST" "$RELEASE_TAG" "$REVISION" \
+            > "$RUNNER_TEMP/trtvideo-model-tools-image-digest.txt"
 
       - name: Verify both digests on GPU, then promote without rebuilding
         env:

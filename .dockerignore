@@ -6,6 +6,8 @@ venv/
 .venv/
 .claude/
 .codex/
+.agents/
+tests/.tmp/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
