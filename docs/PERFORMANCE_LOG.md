@@ -15,6 +15,30 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-02 - SPAN engine builder settings
+
+On one RTX 4060 Ti (16 GB, TensorRT 11.5.0.61, CUDA runtime 13.5),
+lowering the optimization level from 5 to 3 roughly halved one cold build
+of the same SPAN 720p mixed-FP16 graph. The three engine-only throughput
+ranges overlap. These are local observations, not end-to-end video FPS.
+
+| Optimization level / workspace | Cold build | Engine throughput, three runs (queries/s) | Decoded video vs default (PSNR / SSIM) |
+|---|---:|---|---|
+| 5 / 8 GiB (project default) | 99.9 s | 35.21, 35.11, 35.09 | Reference |
+| 3 / 8 GiB | 50.0 s | 35.25, 35.15, 35.12 | Identical on all 24 frames |
+| 5 / 1 GiB | 92.5 s | 35.12, 35.04, 34.99 | 43.37 dB / 0.986312 |
+
+Builds ran once per setting, in table order, each in a fresh container
+without a saved timing or CUDA JIT cache. Times include container startup.
+The ONNX was `liveaction_span_720p_fp16.onnx`, SHA-256
+`24e89c6b0fea7b0fd11c02ca0f45fed82d0d94c5df7450461702a3c0d9589d0a`.
+Each engine ran three times with `trtexec --loadEngine=... --warmUp=1000
+--duration=4 --noDataTransfers`. FFmpeg PSNR/SSIM used the first 24 frames
+of the prepared Jacqueville demo after identical processing and encoding;
+all outputs had the same timestamps. This compares final pictures, not
+pre-encode tensors. A 1 GiB workspace cap on this card does not simulate
+an 8 GB GPU. Neither the demo nor the benchmark defaults changed.
+
 ## 2026-12-01 - Single decode for product-output quality metrics
 
 On an i5-12400F with FFmpeg n9.1, comparing the retained RealESRGAN 1080p

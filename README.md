@@ -666,9 +666,9 @@ TensorRT version and GPU class.
 `build-engine --gpu-id N` and `trtvideo --gpu-id N` both use the visible CUDA
 index (default 0). For example, with `CUDA_VISIBLE_DEVICES=2,0`, index 1
 selects the second visible card (physical index 0). The optional timing cache
-is reusable across models on the same device and stack. Keep its `.json`
-receipt alongside it: a legacy cache without a receipt is regenerated once,
-and replaced only after a successful build.
+is reusable across models on the same device and stack at the same builder
+settings. Keep its `.json` receipt alongside it: a missing, legacy, or
+mismatched receipt starts a fresh cache, replaced only after a successful build.
 
 ```bash
 docker run --rm --gpus all \
@@ -680,6 +680,11 @@ docker run --rm --gpus all \
   --timing-cache models/cache/trt.cache
 ```
 
+For a quick iteration, try adding `--opt-level 3` (range 0–5, project default 5).
+If GPU memory is tight, try `--workspace-gib 1` (default 8). This limits scratch
+space for tactic selection, not total VRAM. A lower limit can rule out a fast
+tactic or leave no usable tactic; check the resulting engine on your workload.
+
 `build-engine` automatically creates a sidecar manifest next to the engine:
 
 ```text
@@ -687,7 +692,8 @@ models/engines/model_720p.engine.json
 ```
 
 The sidecar stores the ONNX hash, engine hash, TensorRT version, precision,
-input/output shapes, profile, and builder flags. If you select another location
+input/output shapes, profile, builder flags, optimization level and workspace
+limit in bytes. If you select another location
 with `build-engine --manifest PATH`, pass `--engine-manifest PATH` to
 `trtvideo` when processing. Without a sidecar the runtime assumes an SDR model;
 to preserve HDR, keep the [matching color declaration](docs/MODEL_CONTRACT.md#engine-color-declaration).

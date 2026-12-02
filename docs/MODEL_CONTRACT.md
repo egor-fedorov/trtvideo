@@ -298,8 +298,10 @@ Use the same visible `--gpu-id` for building and processing. The engine
 sidecar records the builder's GPU UUID, name, compute capability and CUDA
 runtime version in addition to TensorRT. These identify the local build;
 the UUID is not included in community report summaries. A requested timing cache
-has its own `<cache>.json` receipt binding its bytes to this GPU and stack,
-not to a single model. Missing or mismatched receipts start a fresh cache;
+has its own `<cache>.json` receipt binding its bytes to this GPU, stack,
+`builder_optimization_level` and `workspace_limit_bytes`, not to a single
+model. Changing `--opt-level` or `--workspace-gib` starts a fresh cache.
+Legacy receipts without the settings also start fresh on the next build;
 `--fresh-timing-cache` explicitly ignores an existing cache on rebuild.
 Older compatibility journals that recorded a different build command cannot
 be resumed with this version: start in a new output directory.

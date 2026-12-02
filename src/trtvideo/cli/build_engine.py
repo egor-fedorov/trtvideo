@@ -16,6 +16,7 @@ import os
 import shlex
 import sys
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,6 +37,27 @@ if TYPE_CHECKING:
 TRT_LOGGER: trt.Logger | None = None
 ShapeArg = tuple[str, tuple[int, ...]]
 ProfileShapes = tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]
+
+
+@dataclass(frozen=True)
+class BuilderSettings:
+    opt_level: int = 5
+    workspace_gib: int = 8
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.opt_level <= 5:
+            raise ValueError("--opt-level must be between 0 and 5")
+        if not 0 < self.workspace_gib < 1 << 34:
+            raise ValueError("--workspace-gib must be positive and fit in a 64-bit byte count")
+
+    def metadata(self) -> dict[str, int]:
+        return {
+            "builder_optimization_level": self.opt_level,
+            "workspace_limit_bytes": self.workspace_gib << 30,
+        }
+
+
+DEFAULT_SETTINGS = BuilderSettings()
 
 
 def _load_tensorrt() -> trt.Logger:
@@ -194,7 +216,11 @@ def _engine_io_precision(input_dtype: trt.DataType, output_dtype: trt.DataType) 
 
 
 def load_timing_cache(
-    config: trt.IBuilderConfig, timing_cache_path: str | None, device: BuildDevice, fresh: bool
+    config: trt.IBuilderConfig,
+    timing_cache_path: str | None,
+    device: BuildDevice,
+    fresh: bool,
+    settings: BuilderSettings = DEFAULT_SETTINGS,
 ) -> None:
     """Attach an optional TensorRT timing cache to the builder config."""
     if timing_cache_path is None:
@@ -208,8 +234,9 @@ def load_timing_cache(
             record = None
         if (
             isinstance(record, dict)
-            and record.get("schema_version") == 1
+            and record.get("schema_version") == 2
             and device.matches(record)
+            and all(record.get(k) == v for k, v in settings.metadata().items())
         ):
             candidate = Path(timing_cache_path).read_bytes()
             if hashlib.sha256(candidate).hexdigest() == record.get("sha256"):
@@ -260,6 +287,7 @@ def write_engine_manifest(
     io_precision: str,
     timing_cache_path: str | None,
     device: BuildDevice,
+    settings: BuilderSettings,
     color_domains: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """Write a sidecar manifest with engine compatibility metadata."""
@@ -287,7 +315,7 @@ def write_engine_manifest(
         },
         "input_profile": profile_manifest(profile_shapes),
         "builder_flags": [],
-        "builder_optimization_level": 5,
+        **settings.metadata(),
         "timing_cache": timing_cache_path,
         "preprocess_version": preprocess,
         "postprocess_version": postprocess,
@@ -314,6 +342,7 @@ def build_engine(
     *,
     gpu_id: int = 0,
     fresh_timing_cache: bool = False,
+    settings: BuilderSettings = DEFAULT_SETTINGS,
     color_domains: tuple[str, ...] = (),
 ) -> bool:
     """Compile an ONNX file to a TensorRT engine.
@@ -385,14 +414,15 @@ def build_engine(
     if config is None:
         print("  ERROR: Failed to create TensorRT builder config.", file=sys.stderr)
         return False
-    load_timing_cache(config, timing_cache_path, device, fresh_timing_cache)
-
-    # 8 GB workspace for intermediate buffers during optimization
-    config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 8 << 30)  # 8 GB
-
-    # Optimization level 5 — maximum (more kernel variants, longer compilation)
-    config.builder_optimization_level = 5
-    print("  Optimization level: 5 (maximum)")
+    workspace_bytes = settings.workspace_gib << 30
+    config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_bytes)
+    if config.get_memory_pool_limit(trt.MemoryPoolType.WORKSPACE) != workspace_bytes:
+        raise ValueError(f"TensorRT did not apply --workspace-gib {settings.workspace_gib}")
+    config.builder_optimization_level = settings.opt_level
+    load_timing_cache(config, timing_cache_path, device, fresh_timing_cache, settings)
+    print(
+        f"  Optimization level: {settings.opt_level}; workspace limit: {settings.workspace_gib} GiB"
+    )
 
     input_tensor = network.get_input(0)
     output_tensor = network.get_output(0)
@@ -469,8 +499,9 @@ def build_engine(
             staged[cache_record].write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         **device.metadata(),
+                        **settings.metadata(),
                         "sha256": sha256_file(staged[cache_dest]),
                     },
                     indent=2,
@@ -494,6 +525,7 @@ def build_engine(
                 io_precision=io_precision,
                 timing_cache_path=timing_cache_path,
                 device=device,
+                settings=settings,
                 color_domains=color_domains,
             )
     print(f"  Engine saved: {engine_path} ({size_mb:.1f} MB)")
@@ -514,6 +546,20 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
     )
     parser.add_argument("onnx", help="Path to ONNX file")
     parser.add_argument("--gpu-id", type=int, default=0, help="Visible CUDA GPU index (default: 0)")
+    parser.add_argument(
+        "--opt-level",
+        type=int,
+        default=DEFAULT_SETTINGS.opt_level,
+        choices=range(6),
+        help="TensorRT tactic search level (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--workspace-gib",
+        type=int,
+        default=DEFAULT_SETTINGS.workspace_gib,
+        metavar="GiB",
+        help="Tactic workspace in whole GiB; not a total VRAM cap (default: %(default)s)",
+    )
     parser.add_argument(
         "--fresh-timing-cache", action="store_true", help="Do not load the existing --timing-cache"
     )
@@ -557,6 +603,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
     args = parser.parse_args(argv)
+    try:
+        settings = BuilderSettings(args.opt_level, args.workspace_gib)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.no_manifest and args.model_color_domain:
         parser.error("--model-color-domain requires an engine manifest")
     if args.gpu_id < 0 or (args.fresh_timing_cache and not args.timing_cache):
@@ -600,6 +650,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
             manifest_path=manifest_path,
             gpu_id=args.gpu_id,
             fresh_timing_cache=args.fresh_timing_cache,
+            settings=settings,
             color_domains=tuple(args.model_color_domain or ()),
         )
     except (OSError, ValueError, RuntimeError) as exc:
