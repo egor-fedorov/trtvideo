@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import subprocess
 import sys
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -59,6 +57,7 @@ from trtvideo.models.export_conformance import (
     export_tool_versions,
     validate_conformance_report,
 )
+from trtvideo.pinned_assets import download_verified, matches_pin
 from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
 
 
@@ -70,18 +69,14 @@ def _run(command: list[str]) -> None:
         raise DemoError(f"command failed: {shlex.join(command)}") from exc
 
 
-def _verify_pinned_asset(path: Path, *, size_bytes: int, sha256: str) -> bool:
-    return path.is_file() and path.stat().st_size == size_bytes and sha256_file(path) == sha256
-
-
 def verify_pinned_weights(path: Path) -> bool:
     """Return whether cached model weights exactly match the pinned source."""
-    return _verify_pinned_asset(path, size_bytes=MODEL_SIZE_BYTES, sha256=MODEL_SHA256)
+    return matches_pin(path, size_bytes=MODEL_SIZE_BYTES, sha256=MODEL_SHA256)
 
 
 def verify_pinned_video(path: Path) -> bool:
     """Return whether the cached live-action source matches the pinned transcode."""
-    return _verify_pinned_asset(path, size_bytes=VIDEO_SIZE_BYTES, sha256=VIDEO_SHA256)
+    return matches_pin(path, size_bytes=VIDEO_SIZE_BYTES, sha256=VIDEO_SHA256)
 
 
 def _download_pinned_asset(
@@ -93,31 +88,19 @@ def _download_pinned_asset(
     sha256: str,
     force: bool,
 ) -> None:
-    if _verify_pinned_asset(path, size_bytes=size_bytes, sha256=sha256):
+    if matches_pin(path, size_bytes=size_bytes, sha256=sha256):
         print(f"Using verified {label}: {path}")
         return
     if path.exists() and not force:
         raise DemoError(f"cached {label} is invalid: {path}. Rerun with --force to replace it.")
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(f"{path.suffix}.part")
-    partial.unlink(missing_ok=True)
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "trtvideo-demo/1"},
-    )
     print(f"Downloading pinned {label} ({size_bytes / 1e6:.1f} MB)...")
     try:
-        with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as output:
-            while chunk := response.read(8 * 1024 * 1024):
-                output.write(chunk)
+        download_verified(
+            path, url=url, user_agent="trtvideo-demo/1", size_bytes=size_bytes, sha256=sha256
+        )
     except OSError as exc:
         raise DemoError(f"{label} download failed: {exc}") from exc
-
-    if not _verify_pinned_asset(partial, size_bytes=size_bytes, sha256=sha256):
-        partial.unlink(missing_ok=True)
-        raise DemoError(f"downloaded {label} failed size/SHA256 verification")
-    os.replace(partial, path)
     print(f"Verified {label}: {path}")
 
 
