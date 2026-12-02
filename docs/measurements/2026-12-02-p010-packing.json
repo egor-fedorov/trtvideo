@@ -1,0 +1,33 @@
+{
+  "scope": "Local HDR output-packing diagnostic, not a publication suite",
+  "gpu": "RTX 4060 Ti",
+  "driver": "620.73.04",
+  "power_limit_w": 165,
+  "isolated": {
+    "fixture": "Seeded 3840x2160 FP16 RGB to left-sited limited PQ P010",
+    "profiler": "Nsight Compute 2026.4, no cache or clock control",
+    "rotated_observations_per_arm": 6,
+    "median": {
+      "current": {"kernel_ms": 0.369, "dram_read_mb": 50.04, "dram_write_mb": 26.85},
+      "split_y_uv": {"kernel_ms": 0.523, "dram_read_mb": 100.59, "dram_write_mb": 36.65},
+      "shared_tile": {"kernel_ms": 0.296, "dram_read_mb": 51.13, "dram_write_mb": 18.09}
+    },
+    "split_note": "Sum of the two kernels within each repetition, excluding launch gap; decimal MB",
+    "common_output_sha256": "8ac7a5a8f529ed6b0fd866e3a0d408c3ffb7c16f57244dfe2b9f9a250ff8748d"
+  },
+  "unprofiled_pairs": {
+    "fixture": "1080p PQ input, diagnostic x2 nearest-neighbour FP16 engine, 4K HEVC Main10 output",
+    "timer": "process lifetime",
+    "frames_per_process": 512,
+    "fps": [
+      {"first": "current", "current": 91.992788, "tile": 99.796326},
+      {"first": "tile", "current": 99.707329, "tile": 99.278343},
+      {"first": "current", "current": 99.562558, "tile": 99.683966},
+      {"first": "tile", "current": 99.741226, "tile": 99.329004}
+    ],
+    "median_paired_tile_fps_change_percent": -0.15,
+    "common_mp4_sha256": "36fb46b900e6907f0ca038ae06198f76dbc3b9a417f269a68a84f404605c1973"
+  },
+  "limitation": "Under full-pipeline profiling, decoded video diverged from the unprofiled baseline starting at frame index 5. Cause unknown; exclude those videos from parity and throughput evidence.",
+  "decision": "Keep the current production kernel for the tested workload."
+}

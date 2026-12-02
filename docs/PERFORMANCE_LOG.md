@@ -15,6 +15,20 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-02 - Keep the current 4K P010 packing kernel on RTX 4060 Ti
+
+A shared-memory tile reduced isolated kernel time from **0.369 to 0.296 ms**.
+Splitting luma and chroma instead increased it to 0.523 ms and roughly doubled
+DRAM reads. Neither finding alone establishes a throughput gain.
+
+On the same 1080p PQ clip and diagnostic x2 engine, four unprofiled pairs of
+512-frame processes alternated current/tile order. Tile FPS changed by
++8.48%, -0.43%, +0.12% and -0.41% (median **-0.15%**, first pair retained).
+All eight MP4 files were byte-identical. Keep the existing kernel on this
+evidence; no production change or new public FPS claim. Full-pipeline Nsight
+captures changed decoded frames and were excluded from parity and throughput.
+See the [kernel counters, paired FPS and output hashes](measurements/2026-12-02-p010-packing.json).
+
 ## 2026-12-02 - CUDA wait policy on RTX 4060 Ti
 
 Blocking the host thread while it waited for the GPU freed nearly one CPU
