@@ -30,6 +30,12 @@ from trtvideo.demo.config import (
 from trtvideo.demo.media import build_live_action_input_command
 from trtvideo.pinned_assets import download_verified, matches_pin
 from trtvideo.video.geometry import DEFAULT_GEOMETRY, DisplayGeometry
+from trtvideo.video.inspection import (
+    counted_streams_command,
+    first_invalid_timestamp,
+    full_decode_command,
+    video_packets_command,
+)
 
 INPUT_SCHEMA_VERSION = 1
 FIXTURE_CONTRACT_VERSION = "jacqueville-live-action-sdr-v1"
@@ -181,19 +187,7 @@ def input_command(
 def _validate_prepared_video(
     path: Path, request: InputPreparation, geometry: DisplayGeometry
 ) -> dict[str, Any]:
-    probe = _run_json(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-count_frames",
-            "-show_streams",
-            "-show_format",
-            "-of",
-            "json",
-            str(path),
-        ]
-    )
+    probe = _run_json(counted_streams_command(path, include_format=True))
     streams = probe.get("streams")
     if not isinstance(streams, list):
         raise CompatibilityInputError("Prepared input has no stream inventory")
@@ -227,21 +221,7 @@ def _validate_prepared_video(
         errors.append(str(exc))
     if request.uses_pinned_source and len(audios) != 1:
         errors.append(f"audio stream count: expected 1, got {len(audios)}")
-    packet_payload = _run_json(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_packets",
-            "-show_entries",
-            "packet=pts,dts",
-            "-of",
-            "json",
-            str(path),
-        ]
-    )
+    packet_payload = _run_json(video_packets_command(path, "pts,dts"))
     packets = packet_payload.get("packets")
     if not isinstance(packets, list) or len(packets) != request.frames:
         errors.append(
@@ -250,13 +230,7 @@ def _validate_prepared_video(
         )
         packets = []
     for field in ("pts", "dts"):
-        try:
-            values = [int(packet[field]) for packet in packets]
-        except (KeyError, TypeError, ValueError):
-            values = []
-        if len(values) != request.frames or any(
-            current <= previous for previous, current in zip(values, values[1:], strict=False)
-        ):
+        if len(packets) != request.frames or first_invalid_timestamp(packets, field) is not None:
             errors.append(f"video {field.upper()} are not strictly increasing")
     expected_duration = request.frames / 24
     try:
@@ -285,7 +259,7 @@ def _validate_prepared_video(
             errors.append("pinned input license/source attribution is missing")
     try:
         decoded = subprocess.run(
-            ["ffmpeg", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
+            full_decode_command(path),
             capture_output=True,
             text=True,
             check=False,

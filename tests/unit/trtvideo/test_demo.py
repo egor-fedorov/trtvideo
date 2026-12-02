@@ -216,9 +216,10 @@ def test_demo_probe_accepts_video_with_source_audio() -> None:
     assert observed["timestamps"] == "strictly_monotonic"
 
 
-def test_demo_probe_rejects_non_monotonic_timestamps() -> None:
+@pytest.mark.parametrize("tick", [0, True, 1.25])
+def test_demo_probe_rejects_invalid_timestamps(tick: object) -> None:
     probe, packets = _valid_probe()
-    packets[-1]["dts"] = packets[-2]["dts"]
+    packets[1]["dts"] = tick
 
     with pytest.raises(DemoError, match="DTS"):
         validate_demo_probe(

@@ -31,6 +31,12 @@ from trtvideo.demo.config import (
     DemoPaths,
     DemoVideoContract,
 )
+from trtvideo.video.inspection import (
+    counted_streams_command,
+    first_invalid_timestamp,
+    full_decode_command,
+    video_packets_command,
+)
 
 _X264_PARAMS = (
     "keyint=24:min-keyint=24:scenecut=0:bframes=0:"
@@ -145,33 +151,8 @@ def _run_json(command: list[str]) -> dict[str, Any]:
 
 
 def _probe_video(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    probe = _run_json(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-count_frames",
-            "-show_streams",
-            "-of",
-            "json",
-            str(path),
-        ]
-    )
-    packet_probe = _run_json(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_packets",
-            "-show_entries",
-            "packet=pts,dts,flags",
-            "-of",
-            "json",
-            str(path),
-        ]
-    )
+    probe = _run_json(counted_streams_command(path))
+    packet_probe = _run_json(video_packets_command(path, "pts,dts,flags"))
     packets = packet_probe.get("packets", [])
     if not isinstance(packets, list):
         raise DemoError("ffprobe packets field is not a list")
@@ -287,19 +268,6 @@ def validate_demo_color_preservation(
     return ratios
 
 
-def _strictly_increasing(packets: list[dict[str, Any]], key: str) -> bool:
-    previous: int | None = None
-    for packet in packets:
-        try:
-            current = int(packet[key])
-        except (KeyError, TypeError, ValueError):
-            return False
-        if previous is not None and current <= previous:
-            return False
-        previous = current
-    return True
-
-
 def _stream_inventory(
     streams: list[dict[str, Any]],
     errors: list[str],
@@ -351,9 +319,9 @@ def _validate_video_stream(
         errors.append(f"frame count: expected {contract.frames}, got {frame_count}")
     if len(packets) != contract.frames:
         errors.append(f"packet count: expected {contract.frames}, got {len(packets)}")
-    if not _strictly_increasing(packets, "pts"):
+    if first_invalid_timestamp(packets, "pts") is not None:
         errors.append("video PTS are not strictly increasing")
-    if not _strictly_increasing(packets, "dts"):
+    if first_invalid_timestamp(packets, "dts") is not None:
         errors.append("video DTS are not strictly increasing")
     if not packets or "K" not in str(packets[0].get("flags", "")):
         errors.append("first video packet is not a keyframe")
@@ -392,21 +360,7 @@ def validate_demo_video(path: Path, contract: DemoVideoContract) -> dict[str, An
     """Fully decode and validate one demo input/output."""
     try:
         subprocess.run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-xerror",
-                "-i",
-                str(path),
-                "-map",
-                "0:v",
-                "-map",
-                "0:a?",
-                "-f",
-                "null",
-                "-",
-            ],
+            full_decode_command(path, "0:v", "0:a?"),
             check=True,
             capture_output=True,
             text=True,
