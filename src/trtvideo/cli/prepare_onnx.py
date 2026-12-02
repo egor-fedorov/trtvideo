@@ -44,11 +44,16 @@ def parse_size(size: str) -> TargetSpec:
         w_str, h_str = normalized.split("x", 1)
         w, h = int(w_str), int(h_str)
     except ValueError:
-        print(f"ERROR: Invalid --size '{size}'. Expected WIDTHxHEIGHT, e.g. 1280x720.")
+        print(
+            f"ERROR: Invalid --size '{size}'. Expected WIDTHxHEIGHT, e.g. 1280x720.",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     if w <= 0 or h <= 0:
-        print(f"ERROR: Invalid --size '{size}'. Width and height must be positive.")
+        print(
+            f"ERROR: Invalid --size '{size}'. Width and height must be positive.", file=sys.stderr
+        )
         sys.exit(1)
 
     name = f"{w}x{h}"
@@ -124,7 +129,8 @@ def convert_to_mixed_precision(source_path: str, output_path: str) -> None:
     except ImportError as exc:
         print(
             "ERROR: FP16 ONNX conversion requires onnxconverter-common. "
-            "Install the Docker/runtime dependencies or the export extra."
+            "Install the Docker/runtime dependencies or the export extra.",
+            file=sys.stderr,
         )
         raise SystemExit(1) from exc
 
@@ -202,7 +208,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> No
 
 def _prepare(args: argparse.Namespace) -> None:
     if not os.path.exists(args.onnx_path):
-        print(f"ERROR: File not found: {args.onnx_path}")
+        print(f"ERROR: File not found: {args.onnx_path}", file=sys.stderr)
         sys.exit(1)
 
     def log(*a, **kw):

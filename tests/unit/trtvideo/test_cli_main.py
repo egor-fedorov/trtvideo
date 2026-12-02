@@ -84,6 +84,19 @@ def test_tool_help_is_discoverable_without_native_dependencies(command, option, 
     assert option in captured.out
 
 
+@pytest.mark.parametrize("command", ["export-onnx", "prepare-onnx", "build-engine"])
+def test_missing_source_only_writes_to_stderr(command, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("trtvideo.cli.export_onnx.missing_export_modules", lambda: [])
+    missing = str(tmp_path / "missing")
+    args = ["--model-path", missing] if command == "export-onnx" else [missing]
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--quiet", *args])
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "ERROR:" in captured.err and missing in captured.err
+
+
 def test_dispatcher_routes_doctor_arguments(monkeypatch) -> None:
     received: list[str] = []
 

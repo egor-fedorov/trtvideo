@@ -357,7 +357,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "export-onnx") -> Non
         )
 
     if not os.path.exists(args.model_path):
-        print(f"ERROR: File {args.model_path} not found.")
+        print(f"ERROR: File {args.model_path} not found.", file=sys.stderr)
         sys.exit(1)
 
     def log(*a, **kw):

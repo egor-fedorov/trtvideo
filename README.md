@@ -939,7 +939,9 @@ benchmark-trtvideo
 The standalone commands `export-onnx`, `prepare-onnx`, `build-engine`, and
 `prepare-compatibility-input` remain available for existing scripts. Both
 spellings run the same implementation. Prefer `--model-path` and `--output-dir`;
-`--model_path` and `--output_dir` are retained as aliases.
+`--model_path` and `--output_dir` are retained as aliases. The model tools write
+progress and results to stdout, and errors and warnings to stderr. Check the
+exit code for success.
 
 Use `--help` to view all arguments:
 
