@@ -71,6 +71,36 @@ def test_cuda_check_rejects_unavailable_gpu() -> None:
     assert all("GPU 1 is unavailable" in result.detail for result in results)
 
 
+@pytest.mark.parametrize(
+    ("operation", "failed"),
+    [
+        ("cudaGetDeviceCount", {"GPU", "CUDA", "VRAM"}),
+        ("cudaSetDevice", {"GPU", "CUDA", "VRAM"}),
+        ("cudaGetDeviceProperties", {"GPU"}),
+        ("cudaRuntimeGetVersion", {"CUDA"}),
+        ("cudaDriverGetVersion", {"CUDA"}),
+        ("cudaMemGetInfo", {"VRAM"}),
+    ],
+)
+def test_cuda_failure_is_scoped_to_its_dependents(monkeypatch, operation, failed):
+    monkeypatch.setattr(_FakeCudaRuntime, operation, staticmethod(lambda *_: (999,)))
+    results = check_cuda(0, importer=lambda _: _FakeCudaRuntime)
+    assert [r.component for r in results] == ["GPU", "CUDA", "VRAM"]
+    assert {r.component for r in results if not r.passed} == failed
+    assert {r.detail for r in results if not r.passed} == {f"{operation} failed: 999"}
+    assert not DoctorReport(results).ready
+
+
+def test_cuda_binding_import_failure_is_reported_for_all_cuda_checks():
+    def unavailable(_):
+        raise ImportError("CUDA bindings not installed")
+
+    results = check_cuda(0, importer=unavailable)
+    assert results == tuple(
+        CheckResult(c, False, "CUDA bindings not installed") for c in ("GPU", "CUDA", "VRAM")
+    )
+
+
 def test_docker_marker_avoids_daemon_probe(tmp_path: Path) -> None:
     marker = tmp_path / ".dockerenv"
     marker.touch()

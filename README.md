@@ -401,6 +401,11 @@ NVRTC compiler version. An unavailable compiler fails this check, not the
 default SDR check. Neither mode compiles a kernel or processes a frame. Both
 the native GPU installation and the published Docker images target Linux x86_64.
 
+If CUDA cannot select the requested device, the GPU, CUDA and VRAM checks all
+fail. After selection they report independently: a failed memory query does
+not invalidate a detected GPU name or API version. Any failed required check
+still makes the command exit nonzero.
+
 The CUDA line reports the runtime exposed by `cuda-bindings` and the driver
 API version, not the container's toolkit version. These versions can differ;
 the TensorRT line reports the installed TensorRT Python bindings.

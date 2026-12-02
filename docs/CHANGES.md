@@ -177,6 +177,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Fixed
 
+- After device selection, `trtvideo doctor` reports GPU identity, CUDA versions,
+  and VRAM independently instead of marking all three as failed on one bad query.
 - Model preparation and engine build diagnostics now go to stderr rather than
   stdout, including native ONNX parse failures and profile guidance.
 - Model manifests reject non-integer tensor dimensions, and media validation no
