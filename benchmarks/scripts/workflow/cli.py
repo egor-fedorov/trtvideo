@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from benchmarks.scripts.campaign.core import PARTICIPANTS
+from benchmarks.scripts.contracts.numbers import is_finite_number
 from benchmarks.scripts.runtime.io import sha256_file
 from benchmarks.scripts.workflow import operations
 from benchmarks.scripts.workflow.matrix import (
@@ -159,8 +160,8 @@ def _step(argv: list[str]) -> int:
     index = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:index])
     root = args.root.resolve()
-    if args.gpu_id < 0 or args.idle_seconds < 0:
-        parser.error("--gpu-id and --idle-seconds must be non-negative")
+    if args.gpu_id < 0 or not is_finite_number(args.idle_seconds) or args.idle_seconds < 0:
+        parser.error("--gpu-id and --idle-seconds must be finite and non-negative")
     (selection,) = load_workflow_matrix(root / args.matrix).select(
         workload_key=args.workload, variant_name=args.variant
     )

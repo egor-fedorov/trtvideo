@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from benchmarks.scripts.workflow.cli import _require_supported_python
+from benchmarks.scripts.workflow.cli import _require_supported_python, _step
 from benchmarks.scripts.workflow.matrix import WorkflowMatrixError, load_workflow_matrix
 from benchmarks.scripts.workflow.operations import Job
 from benchmarks.scripts.workflow.orchestrator import (
@@ -367,3 +367,10 @@ def test_workflow_journal_keys_match_original_campaign_order(goal, count, digest
     )
     assert len(steps) == count
     assert hashlib.sha256("\n".join(step.key for step in steps).encode()).hexdigest() == digest
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_step_rejects_nonfinite_idle_even_in_dry_run(value, capsys):
+    with pytest.raises(SystemExit) as exc:
+        _step(["run-tas", "--dry-run", f"--idle-seconds={value}"])
+    assert exc.value.code == 2 and "--idle-seconds must be finite" in capsys.readouterr().err

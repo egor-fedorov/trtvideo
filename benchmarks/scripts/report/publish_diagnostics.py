@@ -372,7 +372,11 @@ def _compact_nsight(
     _require(manifest.get("profile", {}).get("returncode") == 0, "Nsight command failed")
     validation = manifest.get("profile", {}).get("output_validation", {})
     _require(validation.get("valid") is True, "Nsight output validation failed")
-    _require(all(validation.get("checks", {}).values()), "Nsight output checks are incomplete")
+    checks = validation.get("checks")
+    _require(
+        isinstance(checks, dict) and bool(checks) and all(v is True for v in checks.values()),
+        "Nsight output checks are incomplete",
+    )
 
     environment = manifest["environment"]
     _require(_source_is_clean(environment), "Nsight source is dirty")

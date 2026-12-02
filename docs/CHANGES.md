@@ -198,7 +198,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - `build-engine` now explains before compiling a dynamic profile that video processing requires a static engine. Dynamic profiles remain available for other TensorRT consumers.
 - Tuned confirmation excludes a candidate with verified excessive spread
   without aborting healthy alternatives. A proven OOM in the CUDA Graph
-  probe is retained without an FPS point. Resume preserves unrecorded smoke
+  probe or before the first in-process NVML sample is retained without an FPS
+  point; the latter requires clean boundary samples. Resume preserves unrecorded smoke
   attempts and reuses verified winner-quality stages.
 - Ignore embedded cover art when selecting the source video for inference
   or preparing a custom compatibility input.
@@ -249,7 +250,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   September RTX 3090 and RTX 4090 snapshots previously described both models
   with the RealESRGAN contract; only the metadata changed, not the measurements.
 - Diagnostic publication checks archive paths before opening evidence, requires
-  a standalone Nsight SQLite export, and hashes large trace files in chunks.
+  explicit passing output checks and a standalone Nsight SQLite export, and
+  hashes large trace files in chunks. Benchmark numeric parameters and JSON
+  reports reject non-finite numbers.
   Previously published results do not need to be regenerated.
 - Stage profiles report an unavailable allocator peak as JSON `null`, not zero.
 - Fixed manual compatibility reports accepting an unrelated engine with the

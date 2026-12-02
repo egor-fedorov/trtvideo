@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_object
 
 
@@ -35,7 +36,7 @@ def benchmark_value(
 ) -> int | float:
     """Resolve a numeric CLI override against the canonical workload."""
     value = override if override is not None else benchmark.get(key)
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+    if not is_finite_number(value) or value < 0:
         raise CompetitorError(f"Invalid benchmark value for {key}: {value!r}")
     return value
 
@@ -46,11 +47,11 @@ def benchmark_parameters(args: argparse.Namespace, manifest: dict[str, Any]) -> 
     max_relative_spread = getattr(args, "max_relative_spread", None)
     if max_relative_spread is None:
         max_relative_spread = benchmark.get("spread_threshold", 0.05)
-    if not isinstance(max_relative_spread, (int, float)) or isinstance(
-        max_relative_spread,
-        bool,
-    ):
-        raise CompetitorError("max relative spread must be numeric")
+    if not is_finite_number(max_relative_spread):
+        raise CompetitorError("max relative spread must be finite")
+    interval = benchmark.get("nvml_sample_interval_ms", 100)
+    if not is_integer(interval) or interval <= 0:
+        raise CompetitorError("nvml_sample_interval_ms must be a positive integer")
     values = {
         "frames": int(benchmark_value(args.frames, benchmark, "measured_frames")),
         "warmup_frames": int(benchmark_value(args.warmup_frames, benchmark, "warmup_frames")),
@@ -71,7 +72,7 @@ def benchmark_parameters(args: argparse.Namespace, manifest: dict[str, Any]) -> 
             )
         ),
         "max_relative_spread": float(max_relative_spread),
-        "nvml_sample_interval_ms": int(benchmark.get("nvml_sample_interval_ms", 100)),
+        "nvml_sample_interval_ms": interval,
     }
     for key in ("frames", "warmup_frames", "initial_runs"):
         if values[key] <= 0:

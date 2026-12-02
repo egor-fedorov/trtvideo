@@ -157,3 +157,22 @@ def test_unhashed_sqlite_sidecars_are_rejected_before_open(tmp_path, monkeypatch
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("unchecked open"))
     with pytest.raises(DiagnosticPublicationError, match="not standalone"):
         analyze_nsight_sqlite(path, frames=1)
+
+
+@pytest.mark.parametrize("checks", [None, {}, [], {"frame_count": 1}, {"packets": False}])
+def test_nsight_requires_nonempty_boolean_checks(tmp_path, monkeypatch, checks):
+    _, workload_id, variant = publish_diagnostics.NSIGHT_WORKLOAD
+    manifest = {
+        "document_type": "nsight-diagnostic",
+        "scope": "diagnostic",
+        "status": "valid",
+        "publishable": False,
+        "errors": [],
+        "workload_id": workload_id,
+        "variant": variant,
+        "benchmark_contract_version": 2,
+        "profile": {"returncode": 0, "output_validation": {"valid": True, "checks": checks}},
+    }
+    monkeypatch.setattr(publish_diagnostics, "_load", lambda _: manifest)
+    with pytest.raises(DiagnosticPublicationError, match="Nsight output checks"):
+        publish_diagnostics._compact_nsight(EvidenceSource(tmp_path), {}, "")

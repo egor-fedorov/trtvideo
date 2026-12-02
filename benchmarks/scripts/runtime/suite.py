@@ -9,6 +9,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TextIO
 
+from benchmarks.scripts.contracts.numbers import is_finite_number
+
 RunManifest = dict[str, Any]
 RunExecutor = Callable[[int], RunManifest]
 MetricReader = Callable[[RunManifest], float]
@@ -37,8 +39,8 @@ class SuitePolicy:
             and not self.spread_threshold <= self.max_relative_spread < 1
         ):
             raise ValueError("max_relative_spread must be at least spread_threshold and below 1")
-        if self.idle_seconds < 0:
-            raise ValueError("idle_seconds cannot be negative")
+        if not is_finite_number(self.idle_seconds) or self.idle_seconds < 0:
+            raise ValueError("idle_seconds must be finite and non-negative")
 
     @classmethod
     def from_parameters(cls, parameters: Mapping[str, Any]) -> SuitePolicy:
