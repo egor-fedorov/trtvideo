@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib
 import importlib.metadata
 import json
@@ -15,24 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.contracts.manifest import hardware_environment
+from benchmarks.scripts.runtime.io import sha256_file as sha256_file
+from benchmarks.scripts.runtime.io import write_json as write_json
 from benchmarks.scripts.runtime.nvml import NvmlSampler
-
-
-def sha256_file(path: Path) -> str:
-    """Hash a file without loading large benchmark assets into memory."""
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def write_json(path: Path, value: dict[str, Any]) -> None:
-    """Write deterministic human-readable JSON."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as output:
-        json.dump(value, output, indent=2, sort_keys=True)
-        output.write("\n")
 
 
 def relative_artifact_path(path: Path, root: Path) -> str:

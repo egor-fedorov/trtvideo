@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import sys
@@ -21,6 +20,7 @@ from benchmarks.scripts.contracts.manifest import (
     validate_run_manifest,
 )
 from benchmarks.scripts.quality.preflight_tas import PreflightError, load_preflight_report
+from benchmarks.scripts.runtime.io import read_verified_json
 from benchmarks.scripts.runtime.suite import compute_suite_statistics, should_extend_suite
 from benchmarks.scripts.tuning.adaptive import (
     CandidatePoint,
@@ -141,9 +141,12 @@ def _verified_quality_report(root: Path, record: Any) -> dict[str, Any]:
     if not isinstance(record, dict):
         raise TuningEvidenceError("TAS preflight is missing hashed quality evidence")
     path = artifact_path(root, record.get("path"), label="TAS preflight quality")
-    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != record.get("sha256"):
-        raise TuningEvidenceError("TAS preflight quality evidence SHA256 changed")
-    return load_json(path)
+    return read_verified_json(
+        path,
+        sha256=record.get("sha256"),
+        label="TAS preflight quality evidence",
+        error=TuningEvidenceError,
+    )
 
 
 def load_tas_preflight(

@@ -92,6 +92,34 @@ def test_quality_frame_indices_remain_on_full_canonical_clip() -> None:
         assert workload["quality"]["product_output"]["frame_indices"] == [0, 499, 999]
 
 
+@pytest.mark.parametrize("section", ["model_space", "product_output"])
+def test_quality_frame_indices_reject_json_booleans(manifest: dict, section: str) -> None:
+    manifest["quality"][section]["frame_indices"][0] = False
+    with pytest.raises(WorkloadError, match="frame_indices"):
+        validate_manifest(manifest)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "invalid"),
+    [
+        ("benchmark", "extra_runs_on_spread", True),
+        ("benchmark", "idle_seconds", float("inf")),
+        ("benchmark", "spread_threshold", False),
+        ("product_thresholds", "psnr_min_db", float("nan")),
+        ("model_thresholds", "rmse", float("inf")),
+    ],
+)
+def test_rejects_non_numeric_policy_values(manifest: dict, section: str, key: str, invalid) -> None:
+    groups = {
+        "benchmark": manifest["benchmark"],
+        "product_thresholds": manifest["quality"]["product_output"]["thresholds"],
+        "model_thresholds": manifest["quality"]["model_space"]["inference"]["output_thresholds"],
+    }
+    groups[section][key] = invalid
+    with pytest.raises(WorkloadError, match=key):
+        validate_manifest(manifest)
+
+
 def test_manifest_rejects_non_sha256(manifest: dict) -> None:
     invalid = copy.deepcopy(manifest)
     invalid["clip"]["source"]["sha256"] = "pending"

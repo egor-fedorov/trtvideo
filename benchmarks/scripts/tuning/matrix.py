@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from pathlib import Path
 from typing import Any
+
+from benchmarks.scripts.contracts.manifest import ManifestContractError, artifact_path
+from benchmarks.scripts.contracts.winner_quality import (
+    WINNER_QUALITY_TYPES,
+    validate_winner_quality,
+)
+from benchmarks.scripts.runtime.io import read_json_object, read_verified_json
 
 REQUIRED_VARIANTS = ("720p", "1080p")
 
@@ -17,30 +23,7 @@ class TunedMatrixError(RuntimeError):
 
 
 def _load_json(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise TunedMatrixError(f"Cannot read JSON {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise TunedMatrixError(f"Expected a JSON object in {path}")
-    return value
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _repo_path(root: Path, value: Any, *, label: str) -> Path:
-    if not isinstance(value, str) or not value:
-        raise TunedMatrixError(f"{label} has no artifact path")
-    path = (root / value).resolve()
-    if path != root and root not in path.parents:
-        raise TunedMatrixError(f"{label} escapes the repository root")
-    return path
+    return read_json_object(path, error=TunedMatrixError)
 
 
 def _verified_artifact(
@@ -51,13 +34,15 @@ def _verified_artifact(
 ) -> tuple[Path, dict[str, Any]]:
     if not isinstance(value, dict):
         raise TunedMatrixError(f"{label} evidence is missing")
-    path = _repo_path(root, value.get("path"), label=label)
-    expected_sha = value.get("sha256")
+    try:
+        path = artifact_path(root, value.get("path"), label=label)
+    except ManifestContractError as exc:
+        raise TunedMatrixError(str(exc)) from exc
     if not path.is_file():
         raise TunedMatrixError(f"{label} artifact is missing: {path}")
-    if not isinstance(expected_sha, str) or _sha256(path) != expected_sha:
-        raise TunedMatrixError(f"{label} SHA256 changed")
-    return path, _load_json(path)
+    return path, read_verified_json(
+        path, sha256=value.get("sha256"), label=label, error=TunedMatrixError
+    )
 
 
 def verify_matrix(
@@ -105,6 +90,13 @@ def verify_matrix(
             raise TunedMatrixError(f"{variant} tuned campaign is not publishable")
         if campaign.get("variant") != variant:
             raise TunedMatrixError(f"{variant} campaign variant changed")
+        workload_id = campaign.get("workload_id")
+        if (
+            not isinstance(workload_id, str)
+            or not workload_id
+            or workload_id != wrapper.get("workload_id")
+        ):
+            raise TunedMatrixError(f"{variant} campaign workload changed or is missing")
         quality = wrapper.get("quality")
         if not isinstance(quality, dict):
             raise TunedMatrixError(f"{variant} full quality evidence is missing")
@@ -112,36 +104,25 @@ def verify_matrix(
         tensor_quality_contract_version = campaign.get("parameters", {}).get(
             "tensor_quality_contract_version"
         )
-        quality_contracts = {
-            "inference_parity": ("valid", True),
-            "preprocessing_diagnostic": ("complete", False),
-            "product_output": ("valid", None),
-        }
-        for name, (expected_status, expected_gate) in quality_contracts.items():
+        for name in WINNER_QUALITY_TYPES:
             quality_path, quality_report = _verified_artifact(
                 root,
                 quality.get(name),
                 label=f"{variant} {name}",
             )
-            if (
-                quality_report.get("status") != expected_status
-                or quality_report.get("publishable") is not True
-                or quality_report.get("variant") != variant
-            ):
-                raise TunedMatrixError(f"{variant} {name} quality evidence is not valid")
-            if (
-                expected_gate is not None
-                and quality_report.get("acceptance_gate") is not expected_gate
-            ):
-                raise TunedMatrixError(f"{variant} {name} acceptance role changed")
-            if (
-                name != "product_output"
-                and quality_report.get("contract_version") != tensor_quality_contract_version
-            ):
-                raise TunedMatrixError(f"{variant} {name} contract version changed")
+            try:
+                validate_winner_quality(
+                    name,
+                    quality_report,
+                    workload_id=workload_id,
+                    variant=variant,
+                    tensor_version=tensor_quality_contract_version,
+                )
+            except ManifestContractError as exc:
+                raise TunedMatrixError(f"{variant}: {exc}: {quality_path}") from exc
             quality_records[name] = {
                 "path": quality_path.relative_to(root).as_posix(),
-                "sha256": _sha256(quality_path),
+                "sha256": quality[name]["sha256"],
             }
 
         environment = campaign.get("environment", {})
@@ -165,7 +146,7 @@ def verify_matrix(
             "winners": wrapper.get("winners"),
             "campaign": {
                 "path": campaign_path.relative_to(root).as_posix(),
-                "sha256": _sha256(campaign_path),
+                "sha256": wrapper["campaign"]["sha256"],
             },
             "quality": quality_records,
         }

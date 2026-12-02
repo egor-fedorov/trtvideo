@@ -35,6 +35,13 @@ def _resolution_evidence(
     for name, (status, acceptance_gate) in quality_contracts.items():
         path = directory / f"{name}.json"
         report = {
+            "document_type": {
+                "product_output": "product-output-parity",
+                "preprocessing_diagnostic": "preprocessing-diagnostic",
+                "inference_parity": "inference-parity",
+            }[name],
+            "workload_id": "workload-v1",
+            "errors": [],
             "status": status,
             "publishable": True,
             "variant": variant,
@@ -108,6 +115,28 @@ def test_tuned_matrix_rejects_missing_resolution(tmp_path: Path) -> None:
             root=tmp_path,
             campaign_reports={"1080p": _resolution_evidence(tmp_path, "1080p")},
         )
+
+
+@pytest.mark.parametrize(
+    ("name", "field", "value"),
+    [
+        ("product_output", "workload_id", "other-workload"),
+        ("product_output", "document_type", "inference-parity"),
+        ("inference_parity", "acceptance_gate", 1),
+        ("inference_parity", "contract_version", 3.0),
+        ("preprocessing_diagnostic", "errors", ["incomplete capture"]),
+    ],
+)
+def test_matrix_rechecks_quality_even_with_matching_hash(tmp_path, name, field, value):
+    reports = {v: _resolution_evidence(tmp_path, v) for v in ("720p", "1080p")}
+    wrapper = json.loads(reports["720p"].read_bytes())
+    record = wrapper["quality"][name]
+    path = tmp_path / record["path"]
+    _write_json(path, {**json.loads(path.read_bytes()), field: value})
+    record["sha256"] = _sha256(path)
+    _write_json(reports["720p"], wrapper)
+    with pytest.raises(TunedMatrixError, match=name):
+        verify_matrix(root=tmp_path, campaign_reports=reports)
 
 
 def test_tuned_matrix_rejects_cross_resolution_revision_drift(

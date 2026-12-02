@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import subprocess
@@ -21,6 +20,7 @@ from benchmarks.scripts.quality.preflight_tas import (
     build_preflight_identity,
     verify_winner_stage,
 )
+from benchmarks.scripts.runtime.io import read_json_object, sha256_file
 from benchmarks.scripts.tuning.adaptive import (
     CandidatePoint,
     has_confirmed_decline,
@@ -69,13 +69,7 @@ def _progress(message: str) -> None:
 
 
 def _load_json(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise TuningWorkflowError(f"Cannot read JSON {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise TuningWorkflowError(f"Expected a JSON object in {path}")
-    return value
+    return read_json_object(path, error=TuningWorkflowError)
 
 
 def _write_json(path: Path, value: dict[str, Any]) -> None:
@@ -98,14 +92,6 @@ def _resume_existing_campaign(campaign_dir: Path, *, workflow_resume: bool) -> b
             f"Tuned winner campaign directory exists without its immutable config: {campaign_dir}"
         )
     return False
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -727,12 +713,15 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
         contract=contract,
         workload=workload,
         variant=args.variant,
-        engine_sha256=_sha256(engine),
-        tas_engine_sha256=_sha256(tas_engine),
-        workload_sha256=_sha256(paths.manifest),
+        engine_sha256=sha256_file(engine),
+        tas_engine_sha256=sha256_file(tas_engine),
+        workload_sha256=sha256_file(paths.manifest),
         gpu_id=args.gpu_id,
     )
-    preflight_record = {"path": paths.relative(preflight_path), "sha256": _sha256(preflight_path)}
+    preflight_record = {
+        "path": paths.relative(preflight_path),
+        "sha256": sha256_file(preflight_path),
+    }
     search_state_path = paths.sweep_dir / "search-state.json"
     if search_state_path.is_file():
         previous = _load_json(search_state_path)
@@ -740,12 +729,12 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
             "tas_preflight": preflight_record,
             "workload_id": workload["id"],
             "variant": args.variant,
-            "workload_sha256": _sha256(paths.manifest),
+            "workload_sha256": sha256_file(paths.manifest),
             "search_policy": contract.search.as_dict(),
             "selection_policy": contract.selection.as_dict(),
             "contract": {
                 "path": paths.relative(_under_root(paths, Path(args.contract), label="contract")),
-                "sha256": _sha256(_under_root(paths, Path(args.contract), label="contract")),
+                "sha256": sha256_file(_under_root(paths, Path(args.contract), label="contract")),
                 "schema_version": contract.schema_version,
             },
         }
@@ -844,10 +833,10 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
         "benchmark_contract_version": workload["benchmark"]["contract_version"],
         "contract": {
             "path": paths.relative(_required_file(paths, Path(args.contract), label="contract")),
-            "sha256": _sha256(_under_root(paths, Path(args.contract), label="contract")),
+            "sha256": sha256_file(_under_root(paths, Path(args.contract), label="contract")),
             "schema_version": contract.schema_version,
         },
-        "workload_sha256": _sha256(paths.manifest),
+        "workload_sha256": sha256_file(paths.manifest),
         "tas_preflight": preflight_record,
         "search_policy": contract.search.as_dict(),
         "selection_policy": contract.selection.as_dict(),
@@ -1041,7 +1030,7 @@ def _quality_stage(
         if path.is_symlink():
             raise TuningWorkflowError(f"Unexpected symlink in winner quality evidence: {path}")
         if path != receipt and path.is_file():
-            files[path.relative_to(directory).as_posix()] = _sha256(path)
+            files[path.relative_to(directory).as_posix()] = sha256_file(path)
     record = {
         "schema_version": 1,
         "target": target,
@@ -1128,7 +1117,7 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
             "PREFLIGHT_TENSOR_SOURCE": "",
             "PREFLIGHT_PRODUCT_SOURCE": "",
         }
-        selection_sha = _sha256(paths.sweep_dir / "selection.json")
+        selection_sha = sha256_file(paths.sweep_dir / "selection.json")
 
         verify = partial(
             verify_winner_stage,
@@ -1206,21 +1195,21 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
             "variant": args.variant,
             "selection": {
                 "path": paths.relative(paths.sweep_dir / "selection.json"),
-                "sha256": _sha256(paths.sweep_dir / "selection.json"),
+                "sha256": sha256_file(paths.sweep_dir / "selection.json"),
             },
             "winners": selection["winners"],
             "quality": {
                 "inference_parity": {
                     "path": paths.relative(inference_report),
-                    "sha256": _sha256(inference_report),
+                    "sha256": sha256_file(inference_report),
                 },
                 "preprocessing_diagnostic": {
                     "path": paths.relative(preprocessing_report),
-                    "sha256": _sha256(preprocessing_report),
+                    "sha256": sha256_file(preprocessing_report),
                 },
                 "product_output": {
                     "path": paths.relative(product_report),
-                    "sha256": _sha256(product_report),
+                    "sha256": sha256_file(product_report),
                 },
             },
         }
@@ -1321,7 +1310,7 @@ def run_winner_campaign(args: argparse.Namespace) -> dict[str, Any]:
         "quality": quality["quality"],
         "campaign": {
             "path": paths.relative(campaign_path),
-            "sha256": _sha256(campaign_path),
+            "sha256": sha256_file(campaign_path),
         },
     }
     _write_json(paths.sweep_dir / "final-campaign.json", report)

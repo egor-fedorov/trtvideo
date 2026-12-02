@@ -9,6 +9,12 @@ import math
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from benchmarks.scripts.contracts.manifest import ManifestContractError
+from benchmarks.scripts.contracts.winner_quality import (
+    WINNER_QUALITY_TYPES,
+    validate_winner_quality,
+)
+from benchmarks.scripts.runtime.io import read_verified_json, sha256_file
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.adaptive import resource_medians
 from benchmarks.scripts.workflow.matrix import load_workflow_matrix
@@ -38,10 +44,6 @@ def _load(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise PublicationError(f"Expected a JSON object: {path}")
     return value
-
-
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class EvidenceSource:
@@ -86,10 +88,9 @@ def _verified_artifact(
     if not isinstance(record, dict) or not isinstance(record.get("path"), str):
         raise PublicationError(f"{label} evidence is missing")
     path = source.resolve(record["path"])
-    report = _load(path)
-    if record.get("sha256") != _digest(path):
-        raise PublicationError(f"{label} SHA256 changed or is missing: {path}")
-    return path, report
+    return path, read_verified_json(
+        path, sha256=record.get("sha256"), label=label, error=PublicationError
+    )
 
 
 def _check_session_environment(
@@ -186,7 +187,7 @@ def _candidate_measurement(
             raise PublicationError(f"Candidate run FPS changed: {path}")
         fps.append(rate)
         manifests.append(run)
-        records.append({"path": source.canonical(path), "sha256": _digest(path)})
+        records.append({"path": source.canonical(path), "sha256": sha256_file(path)})
     statistics = compute_suite_statistics(fps)
     if any(suite["statistics"].get(key) != val for key, val in statistics.items()) or any(
         value.get(key) != statistics[key] for key in ("median_fps", "relative_spread")
@@ -209,7 +210,7 @@ def _candidate_measurement(
             "cpu_accounting": "getrusage(RUSAGE_CHILDREN)",
             "cpu_scope": "measured-child-process-tree",
             "vram_metric": "peak_delta_mib",
-            "suite": {"path": source.canonical(suite_path), "sha256": _digest(suite_path)},
+            "suite": {"path": source.canonical(suite_path), "sha256": sha256_file(suite_path)},
             "runs": records,
         },
     }
@@ -372,7 +373,7 @@ def _compact_inference(
         )
     return {
         "path": source.canonical(path),
-        "sha256": _digest(path),
+        "sha256": sha256_file(path),
         "status": report["status"],
         "contract_version": report["contract_version"],
         "frame_indices": report["frame_indices"],
@@ -406,7 +407,7 @@ def _compact_preprocessing(
         )
     return {
         "path": source.canonical(path),
-        "sha256": _digest(path),
+        "sha256": sha256_file(path),
         "status": report["status"],
         "acceptance_gate": False,
         "contract_version": report["contract_version"],
@@ -422,7 +423,7 @@ def _compact_product_output(
 ) -> dict[str, Any]:
     return {
         "path": source.canonical(path),
-        "sha256": _digest(path),
+        "sha256": sha256_file(path),
         "status": report["status"],
         "comparisons": [
             {
@@ -559,7 +560,7 @@ def _compact_result(
         .get("engine_manifest", {})
         .get("sha256"),
         "run_evidence": [
-            {"path": source.canonical(path), "sha256": _digest(path)} for path in run_paths
+            {"path": source.canonical(path), "sha256": sha256_file(path)} for path in run_paths
         ],
     }
 
@@ -622,7 +623,7 @@ def _output_identity(
     for name, capture in captures.items():
         if not any(
             item["implementation"] == capture["implementation"]
-            and item.get("capture_manifest_sha256") == _digest(capture_paths[name])
+            and item.get("capture_manifest_sha256") == sha256_file(capture_paths[name])
             for item in inference_report["comparisons"]
         ):
             raise PublicationError(f"{name} capture SHA256 differs from inference report")
@@ -644,7 +645,9 @@ def _output_identity(
             next(iter(output_digests.values())) if mp4_outputs_identical else None
         ),
         "candidate_mp4_sha256_by_implementation": output_digests,
-        "capture_manifest_sha256": {name: _digest(path) for name, path in capture_paths.items()},
+        "capture_manifest_sha256": {
+            name: sha256_file(path) for name, path in capture_paths.items()
+        },
         "run_manifest_sha256": {
             item["implementation"]: item["run_manifest_sha256"] for item in comparisons
         },
@@ -680,32 +683,25 @@ def _compact_workload(
         campaign.get("status") != "valid"
         or campaign.get("publishable") is not True
         or campaign.get("execution_profile") != "tuned"
+        or campaign.get("workload_id") != workload_id
         or campaign.get("variant") != variant
     ):
         raise PublicationError(f"Campaign is not publishable: {campaign_path}")
     quality = {}
-    for name, (status, gate) in {
-        "inference_parity": ("valid", True),
-        "preprocessing_diagnostic": ("complete", False),
-        "product_output": ("valid", None),
-    }.items():
+    for name in WINNER_QUALITY_TYPES:
         path, report = _verified_artifact(
             source, matrix_variant.get("quality", {}).get(name), label=name
         )
-        if (
-            report.get("status") != status
-            or report.get("publishable") is not True
-            or report.get("variant") != variant
-            or report.get("workload_id") != campaign["workload_id"]
-        ):
-            raise PublicationError(f"{name} quality evidence is not publishable: {path}")
-        if gate is not None:
-            if report.get("acceptance_gate") is not gate:
-                raise PublicationError(f"{name} acceptance role changed: {path}")
-            if report.get("contract_version") != campaign["parameters"].get(
-                "tensor_quality_contract_version"
-            ):
-                raise PublicationError(f"{name} contract version changed: {path}")
+        try:
+            validate_winner_quality(
+                name,
+                report,
+                workload_id=workload_id,
+                variant=variant,
+                tensor_version=campaign["parameters"].get("tensor_quality_contract_version"),
+            )
+        except ManifestContractError as exc:
+            raise PublicationError(f"{exc}: {path}") from exc
         quality[name] = (path, report)
     inference_path, inference_report = quality["inference_parity"]
     preprocessing_path, preprocessing_report = quality["preprocessing_diagnostic"]
@@ -750,11 +746,11 @@ def _compact_workload(
         "status": "valid",
         "selection": {
             "path": source.canonical(selection_path),
-            "sha256": _digest(selection_path),
+            "sha256": sha256_file(selection_path),
             "policy": selection["selection_policy"],
             "search": {
                 "state_path": source.canonical(search_state_path),
-                "state_sha256": _digest(search_state_path),
+                "state_sha256": sha256_file(search_state_path),
                 "completion": search["completion"],
                 "resource_limits": search["resource_limits"],
                 **(
@@ -795,7 +791,7 @@ def _compact_workload(
             "publishable": campaign["publishable"],
             "campaign": {
                 "path": source.canonical(campaign_path),
-                "sha256": _digest(campaign_path),
+                "sha256": sha256_file(campaign_path),
             },
             "environment": campaign["environment"],
             "parameters": campaign["parameters"],
@@ -880,7 +876,7 @@ def build_document(
             path = contract_root / spec.tuning_contract
             contracts[workload_id] = {
                 "path": spec.tuning_contract,
-                "sha256": _digest(path),
+                "sha256": sha256_file(path),
                 "contract": _load(path),
             }
         workloads.append(
@@ -911,7 +907,7 @@ def build_document(
         if evidence["environment"]["repository_revision"] != revision:
             raise PublicationError(f"Publication matrix revision differs: {path}")
         matrices.append(
-            {"path": source.canonical(path), "sha256": _digest(path), "evidence": evidence}
+            {"path": source.canonical(path), "sha256": sha256_file(path), "evidence": evidence}
         )
 
     identities = [

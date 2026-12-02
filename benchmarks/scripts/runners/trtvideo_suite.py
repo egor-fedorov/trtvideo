@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,6 +11,7 @@ from benchmarks.scripts.runtime.environment import (
     collect_environment,
     sanitize_command,
 )
+from benchmarks.scripts.runtime.io import read_json_object
 from benchmarks.scripts.runtime.lifecycle import load_frame_markers
 from benchmarks.scripts.runtime.process import run_logged
 from benchmarks.scripts.runtime.suite import SuitePolicy
@@ -60,13 +60,7 @@ class BenchmarkConfig:
 
 def load_json(path: Path) -> dict[str, Any]:
     """Load a JSON object with a benchmark-specific error."""
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise BenchmarkError(f"Cannot read JSON {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise BenchmarkError(f"Expected a JSON object in {path}")
-    return value
+    return read_json_object(path, error=BenchmarkError)
 
 
 def validate_config(config: BenchmarkConfig) -> None:
