@@ -294,6 +294,9 @@ directly to `build-engine`.
 When preparation produces an ONNX file, keep the accompanying
 `<output>.onnx.prepare.json` beside it until the engine is built. It records
 the input and output bundle identities, resolution, scale and precision.
+Preparation verifies the staged graph and replaces the previous graph and
+receipt only after conversion succeeds. Use separate output directories to
+keep both variants when preparing different models with the same filename.
 When rebuilding, the engine, requested timing cache and optional manifest
 are staged before replacing the previous files. A cache serialization or
 publication error does not invalidate a previously successful build.
@@ -395,7 +398,7 @@ docker run --rm --gpus all \
   trtvideo:latest trtvideo \
   --engine models/engines/model_720p.engine \
   --engine-manifest models/engines/model_720p.engine.json \
-  --input videos/input-720p.mp4 \
+  --input videos/compatibility-input.mp4 \
   --output videos/output-1440p.mp4 \
   --max-frames 120
 ```
@@ -403,7 +406,10 @@ docker run --rm --gpus all \
 A process exit code is not enough. Fully decode the output and inspect frame
 count, resolution, timestamps, pixel format, color range/space/transfer/
 primaries, bitrate, and duration as described in
-the [testing contract](TESTING.md).
+the [testing contract](TESTING.md). The SDR report inspects the actual video
+track, not attached cover art. It accepts both limited-range 4:2:0 and
+full-range 4:2:0 with matching output tags; the canonical benchmark fixture
+remains limited-range BT.709.
 
 ### Build A Submission Bundle Manually
 
