@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from benchmarks.scripts.tuning import workflow
+from benchmarks.scripts.runtime.io import sha256_file
+from benchmarks.scripts.tuning import rank, workflow
 from benchmarks.scripts.tuning.adaptive import CandidatePoint
 from benchmarks.scripts.tuning.contract import load_tuning_contract
 from benchmarks.scripts.tuning.resource_limit import ResourceLimitEvidence
@@ -388,8 +389,9 @@ def test_legacy_resume_rejected_before_any_work(tmp_path) -> None:
         workflow._verify_resume_schema(tmp_path)
 
 
+@pytest.mark.parametrize("excluded", [None, "tas-nvdec-nelux"])
 def test_sweep_starts_with_only_preflight_then_rejects_changed_resume(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, excluded
 ) -> None:
     contract_path = tmp_path / "contract.json"
     contract_path.write_bytes(Path("benchmarks/tuning/candidates.json").read_bytes())
@@ -401,7 +403,29 @@ def test_sweep_starts_with_only_preflight_then_rejects_changed_resume(
     preflight.parent.mkdir(parents=True)
     preflight.write_text("{}")
     contract = load_tuning_contract(contract_path)
-    monkeypatch.setattr(workflow, "load_tas_preflight", lambda *a, **k: _preflight(contract))
+    report = {
+        "identity": {
+            "workload_id": json.loads(manifest.read_text())["id"],
+            "variant": "720p",
+            "files": {
+                key: {"sha256": sha256_file(path)}
+                for key, path in (
+                    ("engine", tmp_path / "engine"),
+                    ("tas_engine", tmp_path / "tas.engine"),
+                    ("workload_manifest", manifest),
+                )
+            },
+        },
+        "profiles": {
+            c.candidate_id: {
+                "execution_profile": c.execution_profile(),
+                "status": "disqualified" if c.candidate_id == excluded else "valid",
+                "evidence": {"inference": {}, "preprocessing": {}},
+            }
+            for c in contract.for_implementation("tas")
+        },
+    }
+    monkeypatch.setattr(rank, "load_preflight_report", lambda *a, **k: report)
     monkeypatch.setattr(
         workflow, "_run_reconnaissance", lambda **k: ([], "range-exhausted", None, None)
     )
@@ -443,7 +467,7 @@ def test_sweep_starts_with_only_preflight_then_rejects_changed_resume(
     assert state["implementations"]["tas"] == {
         "completion_reason": "grid-exhausted",
         "resource_limits": [],
-        "quality_exclusions": [],
+        "quality_exclusions": [excluded] if excluded else [],
         "reconnaissance": [],
         "shortlist": [],
         "confirmation": [],
