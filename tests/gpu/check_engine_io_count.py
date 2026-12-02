@@ -44,5 +44,9 @@ class EngineIOCountTest(unittest.TestCase):
                     self.assertTrue((root / "model.engine.json").is_file())
                 else:
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn(f"inputs={inputs}, outputs={outputs}", result.stdout)
+                    self.assertIn(f"inputs={inputs}, outputs={outputs}", result.stderr)
                     self.assertEqual(list(root.iterdir()), [source])
+
+
+if __name__ == "__main__":
+    unittest.main()

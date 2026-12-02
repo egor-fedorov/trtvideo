@@ -737,3 +737,7 @@ class HdrColorTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"bt2020-hlg", result.stderr)
         self.assertEqual(out.read_bytes(), b"previous output")
+
+
+if __name__ == "__main__":
+    unittest.main()
