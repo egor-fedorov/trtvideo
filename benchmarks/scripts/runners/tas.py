@@ -32,7 +32,7 @@ from benchmarks.scripts.runners.tas_suite import (
     run_tas_suite,
     suite_implementation_parameters,
 )
-from benchmarks.scripts.runtime.command import CommandSpec, command_spec, display_command
+from benchmarks.scripts.runtime.command import CommandSpec, command_spec, planned_commands
 from benchmarks.scripts.runtime.io import write_json_target, write_summary_target
 from benchmarks.scripts.runtime.suite import SuitePolicy
 from benchmarks.scripts.workloads.manifest import (
@@ -107,19 +107,13 @@ def build_plan(
     input_path = str(Path("/app") / variant["path"])
     onnx_path = str(Path("/app") / model_variant["fp16_path"])
     output_dir = Path(args.output_dir)
-    warmup = build_tas_command(
-        args,
-        manifest,
-        output_path=output_dir / "dry-run-warmup.mp4",
-        frames=parameters["warmup_frames"],
-        profile=profile,
-    )
-    measured = build_tas_command(
-        args,
-        manifest,
-        output_path=output_dir / "dry-run-output.mp4",
-        frames=parameters["frames"],
-        profile=profile,
+    commands = planned_commands(
+        lambda path, frames: build_tas_command(
+            args, manifest, output_path=path, frames=frames, profile=profile
+        ),
+        output_dir,
+        parameters["warmup_frames"],
+        parameters["frames"],
     )
     encoder = NvencCbrContract(
         bitrate_bps=int(variant["benchmark_output"]["bitrate_mbps"] * 1_000_000),
@@ -145,12 +139,7 @@ def build_plan(
         manifest=manifest,
         variant_name=args.variant,
         parameters=parameters,
-        commands={
-            "warmup": warmup,
-            "measured": measured,
-            "warmup_display": display_command(warmup),
-            "measured_display": display_command(measured),
-        },
+        commands=commands,
         assets=[
             asset_requirement(input_path, "input"),
             asset_requirement(onnx_path, "onnx"),

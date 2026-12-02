@@ -90,8 +90,7 @@ class VapourSynthSuiteConfig:
     sample_interval_ms: int
     gpu_id: int
     implementation_parameters: dict[str, Any]
-    warmup_command: CommandFactory
-    measured_command: CommandFactory
+    command: CommandFactory
     keep_outputs: bool = False
 
 
@@ -176,8 +175,8 @@ def _run_one(
     workload = config.workload
     implementation = config.implementation
     paths = VideoRunPaths.create(workload.output_dir, run_index)
-    warmup_spec = config.warmup_command(paths.warmup_output, workload.warmup_frames)
-    measured_spec = config.measured_command(paths.measured_output, workload.frames)
+    warmup_spec = config.command(paths.warmup_output, workload.warmup_frames)
+    measured_spec = config.command(paths.measured_output, workload.frames)
 
     def lifecycle_reader(result: ProcessResult) -> FrameLifecycleMarkers:
         if not isinstance(result, CommandRunResult):

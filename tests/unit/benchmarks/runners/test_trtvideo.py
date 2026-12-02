@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from benchmarks.scripts.runners.trtvideo import build_command
+from benchmarks.scripts.runners.trtvideo import workload_config
 from benchmarks.scripts.runners.trtvideo_suite import (
     PRODUCT_NAME,
     BenchmarkConfig,
@@ -322,16 +322,13 @@ def test_canonical_runner_consumes_manifest_contract() -> None:
         skip_bitrate_validation=False,
     )
 
-    command = build_command(args, manifest)
+    config = workload_config(args, manifest)
 
-    assert command[0] == "benchmark-trtvideo"
-    assert command[command.index("--input") + 1] == (
-        "videos/benchmarks/madrid_2021_05_06_1080p24_h264.mp4"
-    )
-    assert command[command.index("--bitrate-mbps") + 1] == "60"
-    assert command[command.index("--warmup-frames") + 1] == "30"
-    assert command[command.index("--frames") + 1] == "1000"
-    assert command[command.index("--runs") + 1] == "3"
+    assert config.input_path.as_posix() == ("videos/benchmarks/madrid_2021_05_06_1080p24_h264.mp4")
+    assert config.bitrate_mbps == 60
+    assert config.warmup_frames == 30
+    assert config.frames == 1000
+    assert config.initial_runs == 3
 
 
 def test_canonical_runner_preserves_explicit_zero_for_downstream_validation() -> None:
@@ -354,11 +351,11 @@ def test_canonical_runner_preserves_explicit_zero_for_downstream_validation() ->
         skip_bitrate_validation=False,
     )
 
-    command = build_command(args, manifest)
+    config = workload_config(args, manifest)
 
-    assert command[command.index("--warmup-frames") + 1] == "0"
-    assert command[command.index("--frames") + 1] == "0"
-    assert command[command.index("--runs") + 1] == "0"
+    assert config.warmup_frames == 0
+    assert config.frames == 0
+    assert config.initial_runs == 0
 
 
 def test_canonical_runner_can_skip_bitrate_validation_for_smoke() -> None:
@@ -381,6 +378,6 @@ def test_canonical_runner_can_skip_bitrate_validation_for_smoke() -> None:
         skip_bitrate_validation=True,
     )
 
-    command = build_command(args, manifest)
+    config = workload_config(args, manifest)
 
-    assert "--skip-bitrate-validation" in command
+    assert config.validate_bitrate is False

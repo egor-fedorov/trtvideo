@@ -70,7 +70,7 @@ def build_capture_command(
     """Build one raw RGBS vspipe capture command."""
     if shared_input and shared_input_shape is None:
         raise ModelSpaceError("Shared input capture requires its tensor shape")
-    profile = profile or resolve_execution_profile(args, args.implementation)
+    profile = profile or resolve_execution_profile(args)
     command = [
         "vspipe",
         "--start",
@@ -164,7 +164,7 @@ def normalize_vapoursynth_rgbs(
 
 def capture(args: argparse.Namespace) -> Path:
     """Capture production preprocessing or shared-input vstrt inference."""
-    profile = resolve_execution_profile(args, args.implementation)
+    profile = resolve_execution_profile(args)
     root = Path(args.root).resolve()
     manifest = load_manifest(Path(args.manifest))
     implementations = load_json(Path(args.implementations))
