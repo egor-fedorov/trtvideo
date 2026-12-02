@@ -40,6 +40,7 @@ from benchmarks.scripts.runtime.nvml import NvmlError, NvmlSampler
 from benchmarks.scripts.runtime.validation import validate_output
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
 from trtvideo.diagnostics.nvtx import NVTX_ENV
+from trtvideo.video.probe import probe_video
 
 TRACE_APIS = "cuda,nvtx,osrt,nvvideo"
 STATS_REPORTS = (
@@ -363,6 +364,7 @@ def _diagnostic_config(
         workload_manifest=Path(args.manifest),
         variant=args.variant,
         keep_outputs=True,
+        validate_bitrate=False,
     )
 
 
@@ -416,12 +418,7 @@ def run_diagnostic(
         if paths.video.is_file():
             validation = validate_output(
                 paths.video,
-                output_contract(
-                    config,
-                    sidecar,
-                    frames=args.frames,
-                    enforce_bitrate=False,
-                ),
+                output_contract(config, sidecar, probe_video(str(config.input_path))),
             )
         else:
             validation = {
