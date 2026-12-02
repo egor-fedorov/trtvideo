@@ -13,7 +13,6 @@ from trtvideo.cli.export_onnx import (
     PIXEL_UNSHUFFLE_TRANSPOSE_PERMUTATION,
     _validate_channel_major_unshuffle_graph,
     build_parser,
-    export_filename,
     export_filename_for_target,
 )
 from trtvideo.cli.prepare_onnx import (
@@ -88,7 +87,10 @@ def test_failed_conversion_does_not_leave_old_preparation_receipt(
 
 
 def test_export_filename_uses_explicit_model_name() -> None:
-    assert export_filename("liveaction_span", 1080) == "liveaction_span_1080p.onnx"
+    assert (
+        export_filename_for_target("liveaction_span", {"name": "1080p", "h": 1080, "w": 1920})
+        == "liveaction_span_1080p.onnx"
+    )
 
 
 def test_export_filename_for_custom_target() -> None:

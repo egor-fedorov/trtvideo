@@ -72,19 +72,11 @@ class StreamHandle(Protocol):
     def handle(self) -> int: ...
 
 
-@runtime_checkable
-class TorchStreamHandle(Protocol):
-    @property
-    def cuda_stream(self) -> int: ...
-
-
-def _stream_handle(stream: int | StreamHandle | TorchStreamHandle) -> int:
+def _stream_handle(stream: int | StreamHandle) -> int:
     if isinstance(stream, int):
         return stream
     if isinstance(stream, StreamHandle):
         return int(stream.handle)
-    if isinstance(stream, TorchStreamHandle):
-        return int(stream.cuda_stream)
     raise TypeError(f"Unsupported CUDA stream object: {type(stream)!r}")
 
 
@@ -95,7 +87,7 @@ class CudaEvent:
         (self._event,) = _checked(cudart.cudaEventCreate(), "cudaEventCreate")
         self._closed = False
 
-    def record(self, stream: int | StreamHandle | TorchStreamHandle) -> None:
+    def record(self, stream: int | StreamHandle) -> None:
         """Record this event on the supplied CUDA stream."""
         _checked(
             cudart.cudaEventRecord(self._event, _stream_handle(stream)),

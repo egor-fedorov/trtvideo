@@ -299,11 +299,6 @@ def run_export_conformance(model: Any, output_dir: Path) -> dict[str, Any]:
     }
 
 
-def export_filename(model_name: str, height: int) -> str:
-    """Return a deterministic static ONNX filename."""
-    return f"{model_name}_{height}p.onnx"
-
-
 def export_filename_for_target(model_name: str, target: TargetSpec) -> str:
     """Return a deterministic filename for a parsed target resolution."""
     return f"{model_name}_{target['name']}.onnx"

@@ -77,8 +77,7 @@ def test_cuda_events_preserve_stream_interop_and_close_once(cuda_adapter, monkey
     event = adapter.CudaEvent()
     event.record(1)
     event.record(SimpleNamespace(handle=2))
-    event.record(SimpleNamespace(cuda_stream=3))
-    assert records == [(42, 1), (42, 2), (42, 3)]
+    assert records == [(42, 1), (42, 2)]
     assert event.elapsed_time(event) == 1.25
     with pytest.raises(TypeError, match="Unsupported CUDA stream"):
         event.record(object())

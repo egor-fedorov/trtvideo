@@ -100,6 +100,8 @@ GPU-resident video path and does not import PyTorch. It:
   pitch-padded; there is no per-frame layout check or copy;
 - runs inference with `execute_async_v3` on a CUDA stream.
 
+Internal callers write to `gpu_input` and call `execute()`, which returns the pre-bound
+output without waiting; call `synchronize()` before reading it on the host.
 The runtime owns one `cvcuda.Stream` and passes its native handle to TensorRT
 and NVENC. This places preprocess, inference, postprocess, and encode work on
 one ordered GPU stream without host-side waits between stages.
