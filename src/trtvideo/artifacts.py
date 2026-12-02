@@ -19,6 +19,22 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+@contextmanager
+def locked_directory(path: Path, *, wait: bool = True) -> Generator[None, None, None]:
+    """Serialize cooperating publishers without creating or unlinking a lock file (Linux)."""
+    import fcntl
+
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError as exc:
+            raise BlockingIOError(f"Another process is using {path}") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
 def write_atomic_text(path: Path, text: str) -> None:
     """Replace one regular file with complete UTF-8 text; concurrent writers stage separately."""
     path.parent.mkdir(parents=True, exist_ok=True)

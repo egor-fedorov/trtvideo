@@ -121,19 +121,22 @@ def output_path_for_variant(
     return os.path.join(output_dir, f"{basename}{suffix}.onnx")
 
 
-def convert_to_mixed_precision(source_path: str, output_path: str) -> None:
-    """Convert FP32 ONNX to mixed-precision FP16 without running inference."""
+def _fp16_converter() -> Any:
     try:
-        import onnx
         from onnxconverter_common import float16
     except ImportError as exc:
-        print(
-            "ERROR: FP16 ONNX conversion requires onnxconverter-common. "
-            "Install the Docker/runtime dependencies or the export extra.",
-            file=sys.stderr,
-        )
-        raise SystemExit(1) from exc
+        raise OnnxBundleError(
+            "FP16 conversion requires onnxconverter-common. Install trtvideo[export] "
+            "or use the trtvideo-model-tools image."
+        ) from exc
+    return float16
 
+
+def convert_to_mixed_precision(source_path: str, output_path: str) -> None:
+    """Convert FP32 ONNX to mixed-precision FP16 without running inference."""
+    import onnx
+
+    float16 = _fp16_converter()
     model = onnx.load(source_path)
     with warnings.catch_warnings():
         # These messages report the expected clamping of constants below FP16 range.
@@ -215,6 +218,8 @@ def _prepare(args: argparse.Namespace) -> None:
         if not args.quiet:
             print(*a, **kw)
 
+    if args.precision == "fp16":
+        _fp16_converter()  # Fail before reading weights or creating any output.
     import onnx
     from onnx.tools import update_model_dims
 
@@ -251,8 +256,8 @@ def _prepare(args: argparse.Namespace) -> None:
             height=int(h),
             scale=scale,
             precision=args.precision,
-        ):
-            convert_to_mixed_precision(args.onnx_path, out_path)
+        ) as staged:
+            convert_to_mixed_precision(args.onnx_path, str(staged))
         size_mb = os.path.getsize(out_path) / (1024 * 1024)
         log(
             "\nStatic FP16 mixed-precision variant created "
@@ -272,13 +277,6 @@ def _prepare(args: argparse.Namespace) -> None:
             str(target["name"]),
             args.precision,
         )
-        static_path = out_path
-        if args.precision == "fp16":
-            static_path = os.path.join(
-                args.output_dir,
-                f".{basename}_{target['name']}.fp32.tmp.onnx",
-            )
-
         with record_preparation(
             source,
             before,
@@ -287,24 +285,21 @@ def _prepare(args: argparse.Namespace) -> None:
             height=h_in,
             scale=args.scale,
             precision=args.precision,
-        ):
-            try:
-                save_static_variant(
-                    onnx_module=onnx,
-                    update_model_dims_module=update_model_dims,
-                    source_path=args.onnx_path,
-                    output_path=static_path,
-                    inp_name=inp_name,
-                    out_name=out_name,
-                    input_h=h_in,
-                    input_w=w_in,
-                    scale=args.scale,
-                )
-                if args.precision == "fp16":
-                    convert_to_mixed_precision(static_path, out_path)
-            finally:
-                if args.precision == "fp16":
-                    Path(static_path).unlink(missing_ok=True)
+        ) as staged:
+            static_path = staged.with_suffix(".fp32.onnx") if args.precision == "fp16" else staged
+            save_static_variant(
+                onnx_module=onnx,
+                update_model_dims_module=update_model_dims,
+                source_path=args.onnx_path,
+                output_path=str(static_path),
+                inp_name=inp_name,
+                out_name=out_name,
+                input_h=h_in,
+                input_w=w_in,
+                scale=args.scale,
+            )
+            if args.precision == "fp16":
+                convert_to_mixed_precision(str(static_path), str(staged))
 
         size_mb = os.path.getsize(out_path) / (1024 * 1024)
         io_note = " | FP32 I/O kept" if args.precision == "fp16" else ""

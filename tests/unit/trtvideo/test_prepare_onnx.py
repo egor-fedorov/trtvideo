@@ -3,7 +3,9 @@ from __future__ import annotations
 import os
 import sys
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from types import ModuleType
 
 import pytest
@@ -66,12 +68,15 @@ def test_preparation_records_each_target_from_original_bundle(
         build_engine.build_engine(str(graph), str(tmp_path / "model.engine"))
 
 
-def test_failed_conversion_does_not_leave_old_preparation_receipt(
+def test_failed_conversion_preserves_previous_graph_and_receipt(
     tmp_path, make_weighted_onnx, monkeypatch
 ):
     source = make_weighted_onnx(tmp_path / "source.onnx")
     output = tmp_path / "source_fp16.onnx"
-    preparation_path(output).write_text("{}")
+    output.write_bytes(b"previous graph")
+    preparation_path(output).write_bytes(b"previous receipt")
+    monkeypatch.setattr(prepare_onnx, "_fp16_converter", lambda: None)
+    monkeypatch.setattr("trtvideo.models.onnx_preparation.current_fp16_converter", lambda: {})
     monkeypatch.setattr(
         sys,
         "argv",
@@ -79,12 +84,83 @@ def test_failed_conversion_does_not_leave_old_preparation_receipt(
     )
 
     def fail(src, out):
+        Path(out).write_bytes(b"partial output")
         raise RuntimeError("conversion failed")
 
     monkeypatch.setattr(prepare_onnx, "convert_to_mixed_precision", fail)
     with pytest.raises(RuntimeError, match="conversion failed"):
         prepare_onnx.main()
-    assert not preparation_path(output).exists()
+    assert output.read_bytes() == b"previous graph"
+    assert preparation_path(output).read_bytes() == b"previous receipt"
+    assert not list(tmp_path.glob(".trtvideo-*"))
+
+
+def test_missing_fp16_converter_fails_before_reading_graph_or_creating_output(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "source.onnx"
+    source.write_bytes(b"this is not even an ONNX graph")
+    monkeypatch.setitem(sys.modules, "onnxconverter_common", None)
+    with pytest.raises(SystemExit, match=r"trtvideo\[export\].*model-tools"):
+        prepare_onnx.main(
+            [str(source), "--output-dir", str(tmp_path / "out"), "--precision", "fp16"]
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_concurrent_dynamic_conversions_keep_each_graph_bound_to_its_source(
+    tmp_path, make_weighted_onnx, monkeypatch
+):
+    from trtvideo.models import onnx_preparation
+
+    sources = []
+    for i in range(2):
+        directory = tmp_path / str(i)
+        directory.mkdir()
+        sources.append(make_weighted_onnx(directory / "same.onnx", weight=i + 1.0, dynamic=True))
+    monkeypatch.setattr(prepare_onnx, "_fp16_converter", lambda: None)
+    monkeypatch.setattr(
+        onnx_preparation,
+        "current_fp16_converter",
+        lambda: dict(policy_version=1, onnx="1", onnxconverter_common="1", keep_io_types=True),
+    )
+    rendezvous = Barrier(2)
+    intermediate = {}
+
+    def convert(src, out):
+        rendezvous.wait(timeout=10)
+        data = Path(src).read_bytes()
+        intermediate[Path(src)] = data
+        Path(out).write_bytes(data)
+
+    monkeypatch.setattr(prepare_onnx, "convert_to_mixed_precision", convert)
+    directory = tmp_path / "out"
+
+    def prepare(source):
+        prepare_onnx.main(
+            [
+                str(source),
+                "--output-dir",
+                str(directory),
+                "--size",
+                "8x8",
+                "--scale",
+                "1",
+                "--precision",
+                "fp16",
+            ]
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(prepare, sources))
+    assert len(intermediate) == len(set(intermediate.values())) == 2
+    result = directory / "same_8x8_fp16.onnx"
+    receipt = read_preparation(result, inspect_onnx_bundle(result).identity())
+    source = next(s for s in sources if inspect_onnx_bundle(s).identity() == receipt["source"])
+    import onnx
+
+    assert onnx.load(result).graph.initializer == onnx.load(source).graph.initializer
+    assert set(directory.iterdir()) == {result, preparation_path(result)}
 
 
 def test_export_filename_uses_explicit_model_name() -> None:
@@ -92,6 +168,31 @@ def test_export_filename_uses_explicit_model_name() -> None:
         export_filename_for_target("liveaction_span", {"name": "1080p", "h": 1080, "w": 1920})
         == "liveaction_span_1080p.onnx"
     )
+
+
+def test_publication_does_not_overwrite_unrelated_external_weights(tmp_path, make_weighted_onnx):
+    from trtvideo.models.onnx_preparation import record_preparation
+
+    source = make_weighted_onnx(tmp_path / "source.onnx")
+    destination = tmp_path / "shared" / "new.onnx"
+    destination.parent.mkdir()
+    existing = destination.parent / "weights.bin"
+    existing.write_bytes(b"belongs to another model")
+    with (
+        pytest.raises(OnnxBundleError, match="Conflicting external output weights"),
+        record_preparation(
+            source,
+            inspect_onnx_bundle(source).identity(),
+            destination,
+            width=64,
+            height=64,
+            scale=1,
+            precision="fp32",
+        ) as staged,
+    ):
+        make_weighted_onnx(staged, external=True)
+    assert existing.read_bytes() == b"belongs to another model"
+    assert set(destination.parent.iterdir()) == {existing}
 
 
 def test_export_filename_for_custom_target() -> None:

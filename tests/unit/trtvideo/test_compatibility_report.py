@@ -483,8 +483,8 @@ def test_prepared_checkpoint_and_manual_onnx_require_the_matching_export(
     before = inspect_onnx_bundle(original).identity()
     with record_preparation(
         original, before, prepared, width=64, height=64, scale=1, precision="fp32"
-    ):
-        make_weighted_onnx(prepared, external=True)  # Same weights, different serialization.
+    ) as staged:
+        make_weighted_onnx(staged, external=True)  # Same weights, different serialization.
     after = inspect_onnx_bundle(prepared).identity()
     path = Path(f"{checkpoint_request.engine}.json")
     manifest = json.loads(path.read_text())
