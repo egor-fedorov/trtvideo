@@ -15,6 +15,34 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-02 - CUDA wait policy on RTX 4060 Ti
+
+Blocking the host thread while it waited for the GPU freed nearly one CPU
+core on both models. It also cost about 1% of SPAN throughput in each of
+three paired runs. These are **wait policies, not CLI modes**: the regular
+CLI leaves CUDA scheduling at its default (auto on this host). Only the
+diagnostic wrapper requested blocking waits on the inactive primary
+context. Both paths used direct TensorRT enqueue, not CUDA Graph replay.
+
+| Workload | CPU cores (auto / blocking) | End-to-end FPS (auto / blocking) | Paired FPS change, blocking vs auto |
+|---|---:|---:|---:|
+| SPAN 720p, 1000 frames | 1.089 / 0.134 | 32.692 / 32.383 | -1.26%, -0.94%, -1.05% |
+| RealESRGAN x2plus 720p, 120 frames | 1.030 / 0.099 | 3.065 / 3.060 | -0.52%, +0.03%, -0.16% |
+
+Madrid 720p24 to 1440p H.264 at 12 Mbps; RTX 4060 Ti 16 GB at its stock
+165 W limit, i5-12400F, driver 620.73.04, TensorRT 11.5.0.61, checkout
+`5c98bb2`. After a short smoke, three pairs of fresh processes alternated
+order (AB/BA/AB) without a profiler. Cores are process-tree CPU seconds
+divided by elapsed seconds; FPS includes startup and exit. The columns
+give the median for each policy, not the median of the paired differences.
+All six measured MP4s per model matched byte-for-byte, with the expected
+frame count, presentation timestamps and color tags. Power capping occurred;
+thermal and power-brake counters did not increase.
+
+The [issue #9 experiment](https://github.com/egor-fedorov/trtvideo/issues/9#issuecomment-7346041822)
+remains open for RTX 3090 and 4090 replication. This local result does
+not change the production default or the published benchmark numbers.
+
 ## 2026-12-02 - Count benchmark output frames in the full decode
 
 Validating one retained SPAN output took **2.58 s instead of 19.72 s**

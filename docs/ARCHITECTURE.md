@@ -208,12 +208,13 @@ imported by ordinary video inference. The CPU remains the orchestration layer
 and writes compressed packets; full frames do not move between CPU and GPU.
 The intermediate MP4 is placed next to the output and removed after remux or failure.
 
-`GPU-resident` describes frame residency, not a CPU-free execution model. The
-current regular-enqueue path can occupy roughly one host core on launch-heavy
-models because TensorRT submits many kernels from the main thread; the runtime
-also synchronizes once per decoded batch before NVDEC surfaces may be reused.
-[Issue #9](https://github.com/egor-fedorov/trtvideo/issues/9) tracks direct CUDA
-Graph replay and blocking batch waits as separate CPU-overhead reductions.
+`GPU-resident` describes frame residency, not a CPU-free execution model.
+On the RTX 4060 Ti the host can occupy a core waiting for queued GPU work.
+Blocking that thread reduced CPU use without removing the synchronization
+that protects decoder surfaces. The [wait-policy comparison](PERFORMANCE_LOG.md#2026-12-02---cuda-wait-policy-on-rtx-4060-ti)
+uses direct TensorRT enqueue in both arms; it is separate from the CUDA Graph
+replay experiment in [issue #9](https://github.com/egor-fedorov/trtvideo/issues/9).
+The CLI does not expose a wait-policy switch.
 
 NVENC uses no B-frames and uses nominal FPS for rate control and GOP/IDR
 spacing, not for deriving presentation timestamps. This provides a
