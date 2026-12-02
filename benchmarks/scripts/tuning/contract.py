@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
+
 Implementation = Literal["vstrt", "tas"]
 AutoOrInt = Literal["auto"] | int
 DecodeMethod = Literal["cpu", "nvdec"]
@@ -24,19 +26,19 @@ class TuningContractError(ValueError):
 def _auto_or_positive_int(value: Any, *, field: str) -> AutoOrInt:
     if value == "auto":
         return "auto"
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+    if not is_integer(value) or value <= 0:
         raise TuningContractError(f"{field} must be 'auto' or a positive integer")
     return value
 
 
 def _positive_int(value: Any, *, field: str) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+    if not is_integer(value) or value <= 0:
         raise TuningContractError(f"{field} must be a positive integer")
     return value
 
 
 def _fraction(value: Any, *, field: str, allow_zero: bool = True) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
+    if not is_finite_number(value):
         qualifier = "[0, 1)" if allow_zero else "(0, 1)"
         raise TuningContractError(f"{field} must be in {qualifier}")
     lower_ok = value >= 0 if allow_zero else value > 0
@@ -151,13 +153,9 @@ class MeasurementPolicy:
         extra_runs = value.get("extra_runs_on_spread")
         idle_seconds = value.get("idle_seconds")
         bitrate_validation = value.get("bitrate_validation")
-        if not isinstance(extra_runs, int) or isinstance(extra_runs, bool) or extra_runs < 0:
+        if not is_integer(extra_runs) or extra_runs < 0:
             raise TuningContractError(f"{field}.extra_runs_on_spread must be non-negative")
-        if (
-            not isinstance(idle_seconds, (int, float))
-            or isinstance(idle_seconds, bool)
-            or idle_seconds < 0
-        ):
+        if not is_finite_number(idle_seconds) or idle_seconds < 0:
             raise TuningContractError(f"{field}.idle_seconds must be non-negative")
         if not isinstance(bitrate_validation, bool):
             raise TuningContractError(f"{field}.bitrate_validation must be boolean")
@@ -431,7 +429,7 @@ class TuningContract:
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> TuningContract:
-        if value.get("schema_version") != 3:
+        if not is_integer(value.get("schema_version")) or value["schema_version"] != 3:
             raise TuningContractError(
                 "Unsupported tuning contract schema_version; legacy evidence is read-only"
             )

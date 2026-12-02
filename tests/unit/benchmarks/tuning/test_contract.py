@@ -55,6 +55,14 @@ def test_repository_tuning_contract_declares_adaptive_search(
     }
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), 10**400])
+def test_confirmation_rejects_nonfinite_idle_time(value) -> None:
+    document = json.loads(Path("benchmarks/tuning/candidates.json").read_bytes())
+    document["search"]["confirmation"]["idle_seconds"] = value
+    with pytest.raises(TuningContractError, match="idle_seconds"):
+        TuningContract.from_dict(document)
+
+
 def test_candidate_arguments_are_explicit_and_deterministic() -> None:
     contract = load_tuning_contract(Path("benchmarks/tuning/candidates.json"))
 

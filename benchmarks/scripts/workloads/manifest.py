@@ -8,6 +8,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
+
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 EXPORT_CONFORMANCE_CONTRACT_VERSION = 2
 
@@ -81,7 +83,7 @@ def _validate_source(source: dict[str, Any], field: str) -> None:
     checksum = source.get("sha256")
     if not isinstance(checksum, str) or not SHA256_RE.fullmatch(checksum):
         raise WorkloadError(f"Manifest field '{field}.sha256' must be a lowercase SHA256")
-    if not isinstance(source.get("size_bytes"), int) or source["size_bytes"] <= 0:
+    if not is_integer(source.get("size_bytes")) or source["size_bytes"] <= 0:
         raise WorkloadError(f"Manifest field '{field}.size_bytes' must be positive")
     for metadata_key in ("license_reference", "attribution"):
         if not isinstance(source.get(metadata_key), str) or not source[metadata_key]:
@@ -121,7 +123,7 @@ def _validate_model_space_quality(manifest: dict[str, Any], *, clip_frames: int)
     if (
         not isinstance(frame_indices, list)
         or not frame_indices
-        or not all(isinstance(value, int) for value in frame_indices)
+        or not all(is_integer(value) for value in frame_indices)
     ):
         raise WorkloadError(
             "Manifest field 'quality.model_space.frame_indices' must be a non-empty integer array"
@@ -134,7 +136,7 @@ def _validate_model_space_quality(manifest: dict[str, Any], *, clip_frames: int)
         raise WorkloadError(
             "Manifest model-space frame indices must stay inside the canonical clip"
         )
-    if model_space.get("contract_version") != 3:
+    if not is_integer(model_space.get("contract_version")) or model_space["contract_version"] != 3:
         raise WorkloadError("Manifest model-space contract_version must be 3")
 
     inference = _require_dict(model_space, "inference")
@@ -145,7 +147,7 @@ def _validate_model_space_quality(manifest: dict[str, Any], *, clip_frames: int)
     output_thresholds = _require_dict(inference, "output_thresholds")
     for name in ("p99_abs", "rmse", "min_psnr_db"):
         value = output_thresholds.get(name)
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        if not is_finite_number(value) or value <= 0:
             raise WorkloadError(
                 "Manifest field "
                 f"'quality.model_space.inference.output_thresholds.{name}' "
@@ -168,7 +170,7 @@ def _validate_product_output_quality(
     if (
         not isinstance(frame_indices, list)
         or not frame_indices
-        or not all(isinstance(value, int) for value in frame_indices)
+        or not all(is_integer(value) for value in frame_indices)
         or frame_indices != sorted(set(frame_indices))
     ):
         raise WorkloadError(
@@ -183,19 +185,11 @@ def _validate_product_output_quality(
     thresholds = _require_dict(product_output, "thresholds")
     psnr_min_db = thresholds.get("psnr_min_db")
     ssim_min = thresholds.get("ssim_min")
-    if (
-        not isinstance(psnr_min_db, (int, float))
-        or isinstance(psnr_min_db, bool)
-        or psnr_min_db <= 0
-    ):
+    if not is_finite_number(psnr_min_db) or psnr_min_db <= 0:
         raise WorkloadError(
             "Manifest field 'quality.product_output.thresholds.psnr_min_db' must be positive"
         )
-    if (
-        not isinstance(ssim_min, (int, float))
-        or isinstance(ssim_min, bool)
-        or not 0 < ssim_min <= 1
-    ):
+    if not is_finite_number(ssim_min) or not 0 < ssim_min <= 1:
         raise WorkloadError(
             "Manifest field 'quality.product_output.thresholds.ssim_min' must be in (0, 1]"
         )
@@ -212,8 +206,7 @@ def _validate_product_output_quality(
         for field in ("x", "y", "width", "height"):
             value = crop.get(field)
             if (
-                not isinstance(value, (int, float))
-                or isinstance(value, bool)
+                not is_finite_number(value)
                 or value < 0
                 or (field in {"width", "height"} and value <= 0)
                 or value > 1
@@ -225,7 +218,7 @@ def _validate_product_output_quality(
 
 def validate_manifest(manifest: dict[str, Any]) -> None:
     """Validate the canonical workload schema and path boundaries."""
-    if manifest.get("schema_version") != 1:
+    if not is_integer(manifest.get("schema_version")) or manifest["schema_version"] != 1:
         raise WorkloadError("Unsupported workload schema_version")
     if not isinstance(manifest.get("id"), str) or not manifest["id"]:
         raise WorkloadError("Manifest field 'id' is required")
@@ -253,37 +246,29 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         "initial_runs",
         "nvml_sample_interval_ms",
     ):
-        if (
-            not isinstance(benchmark.get(field), int)
-            or isinstance(benchmark[field], bool)
-            or benchmark[field] <= 0
-        ):
+        if not is_integer(benchmark.get(field)) or benchmark[field] <= 0:
             raise WorkloadError(f"Manifest field 'benchmark.{field}' must be positive")
-    if not isinstance(benchmark.get("extra_runs_on_spread"), int) or (
+    if not is_integer(benchmark.get("extra_runs_on_spread")) or (
         benchmark["extra_runs_on_spread"] < 0
     ):
         raise WorkloadError("Manifest field 'benchmark.extra_runs_on_spread' must be non-negative")
-    if not isinstance(benchmark.get("spread_threshold"), (int, float)) or not (
+    if not is_finite_number(benchmark.get("spread_threshold")) or not (
         0 <= benchmark["spread_threshold"] < 1
     ):
         raise WorkloadError("Manifest field 'benchmark.spread_threshold' must be in [0, 1)")
-    if not isinstance(benchmark.get("idle_seconds"), (int, float)) or (
-        benchmark["idle_seconds"] < 0
-    ):
+    if not is_finite_number(benchmark.get("idle_seconds")) or (benchmark["idle_seconds"] < 0):
         raise WorkloadError("Manifest field 'benchmark.idle_seconds' must be non-negative")
 
     model = _require_dict(manifest, "model")
     _validate_source(_require_dict(model, "source"), "model.source")
     if not isinstance(model.get("export_name"), str) or not model["export_name"]:
         raise WorkloadError("Manifest field 'model.export_name' is required")
-    if (
-        not isinstance(model.get("scale"), int)
-        or isinstance(model["scale"], bool)
-        or model["scale"] <= 0
-    ):
+    if not is_integer(model.get("scale")) or model["scale"] <= 0:
         raise WorkloadError("Manifest field 'model.scale' must be a positive integer")
     export_conformance = _require_dict(model, "export_conformance")
-    if export_conformance.get("contract_version") != EXPORT_CONFORMANCE_CONTRACT_VERSION:
+    if not is_integer(export_conformance.get("contract_version")) or (
+        export_conformance["contract_version"] != EXPORT_CONFORMANCE_CONTRACT_VERSION
+    ):
         raise WorkloadError(
             "Manifest model export-conformance contract_version must be "
             f"{EXPORT_CONFORMANCE_CONTRACT_VERSION}"
@@ -299,7 +284,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
     clip = _require_dict(manifest, "clip")
     _validate_source(_require_dict(clip, "source"), "clip.source")
     _validate_relative_path(clip.get("source_path"), "clip.source_path")
-    if clip.get("frames") != 1000:
+    if not is_integer(clip.get("frames")) or clip["frames"] != 1000:
         raise WorkloadError("Canonical workload must contain exactly 1000 frames")
     _validate_model_space_quality(manifest, clip_frames=clip["frames"])
     _validate_product_output_quality(manifest, clip_frames=clip["frames"])
@@ -326,10 +311,10 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
     missing = sorted(required_encode_fields - encode.keys())
     if missing:
         raise WorkloadError(f"Manifest clip.encode fields are missing: {', '.join(missing)}")
-    if not isinstance(encode.get("b_frames"), int) or encode["b_frames"] < 0:
+    if not is_integer(encode.get("b_frames")) or encode["b_frames"] < 0:
         raise WorkloadError("Manifest field 'clip.encode.b_frames' must be non-negative")
     ffprobe_has_b_frames = encode.get("ffprobe_has_b_frames", encode["b_frames"])
-    if not isinstance(ffprobe_has_b_frames, int) or ffprobe_has_b_frames < 0:
+    if not is_integer(ffprobe_has_b_frames) or ffprobe_has_b_frames < 0:
         raise WorkloadError(
             "Manifest field 'clip.encode.ffprobe_has_b_frames' must be non-negative"
         )
@@ -342,7 +327,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
             raise WorkloadError("Model variant names must be unique non-empty strings")
         model_names.add(name)
         for dimension in ("input_width", "input_height"):
-            if not isinstance(variant.get(dimension), int) or variant[dimension] <= 0:
+            if not is_integer(variant.get(dimension)) or variant[dimension] <= 0:
                 raise WorkloadError(f"Model variant '{name}' has invalid {dimension}")
         _validate_relative_path(variant.get("fp32_path"), f"model.{name}.fp32_path")
         _validate_relative_path(variant.get("fp16_path"), f"model.{name}.fp16_path")
@@ -354,19 +339,16 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
             raise WorkloadError("Clip variant names must be unique non-empty strings")
         clip_names.add(name)
         for dimension in ("width", "height"):
-            if not isinstance(variant.get(dimension), int) or variant[dimension] <= 0:
+            if not is_integer(variant.get(dimension)) or variant[dimension] <= 0:
                 raise WorkloadError(f"Clip variant '{name}' has invalid {dimension}")
         _validate_relative_path(variant.get("path"), f"clip.{name}.path")
         benchmark_output = _require_dict(variant, "benchmark_output")
         for dimension in ("width", "height"):
-            if (
-                not isinstance(benchmark_output.get(dimension), int)
-                or benchmark_output[dimension] <= 0
-            ):
+            if not is_integer(benchmark_output.get(dimension)) or benchmark_output[dimension] <= 0:
                 raise WorkloadError(
                     f"Clip variant '{name}' has invalid benchmark_output.{dimension}"
                 )
-        if not isinstance(benchmark_output.get("bitrate_mbps"), (int, float)) or (
+        if not is_finite_number(benchmark_output.get("bitrate_mbps")) or (
             benchmark_output["bitrate_mbps"] <= 0
         ):
             raise WorkloadError(f"Clip variant '{name}' has invalid benchmark_output.bitrate_mbps")
