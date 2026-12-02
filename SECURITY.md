@@ -2,9 +2,9 @@
 
 ## Supported Versions
 
-Before the first public release, security fixes are applied only to `main`.
-After release, `main` and the latest published version are supported. Older
-versions may be asked to reproduce the issue against one of those revisions.
+Security fixes target `main` and the latest published release. If you use an
+older release, a maintainer may ask whether the issue reproduces on a
+supported revision.
 
 ## Reporting A Vulnerability
 
@@ -14,7 +14,8 @@ vulnerability.
 
 Include:
 
-- the affected release, commit, and Docker image reference or digest;
+- the affected release or commit and how it was installed (image digest or
+  native package version);
 - impact and the conditions required to trigger it;
 - minimal reproduction steps or a proof of concept;
 - relevant host, GPU, driver, Docker, CUDA, and TensorRT versions;
@@ -28,3 +29,16 @@ Vulnerabilities originating in TensorRT, CUDA, CV-CUDA, FFmpeg,
 PyNvVideoCodec, Docker, or another dependency should also be reported to the
 appropriate upstream project. Report them here as well when the project's
 default configuration or integration materially changes their impact.
+
+## Dependency Review
+
+When updating dependencies or preparing a release, maintainers review upstream
+advisories against the Python versions pinned in `uv.lock`, the GitHub Actions
+revisions used by workflows, and the OS and runtime packages in each candidate
+image's SBOM. CodeQL checks project code; an SBOM lists components. Neither is
+a vulnerability scan of the shipped images.
+
+For an affected version, record which installs or image digests are exposed.
+Submit a reviewed update to the affected pin and run the applicable checks in
+the [testing guide](docs/TESTING.md). If an upstream fix cannot yet be used,
+document the mitigation or remaining exposure in the private report.

@@ -33,18 +33,22 @@ The base is Ubuntu 24.04 and the image installs the Ubuntu `ffmpeg` package.
 Ubuntu's default FFmpeg binaries include GPL components; the package copyright
 record describes the resulting command-line binaries as GPL-2.0-or-later and
 some library variants as effectively GPL-3.0-or-later. The dependency closure
-also contains the GPL-2.0-or-later `libx264` package.
+also contains the `libx264` and `libx265` runtime libraries. Both list
+GPL-2.0-or-later in their Ubuntu package copyright records. Their inclusion
+in the image does not change the default trtvideo encoder, NVIDIA NVENC.
 
 Exact package versions are recorded in each release SBOM. Package copyright
 and license texts remain under `/usr/share/doc/<package>/copyright` and
 `/usr/share/common-licenses/`. Corresponding Ubuntu source packages are
-available from the [Ubuntu source package archive](https://packages.ubuntu.com/source/noble/ffmpeg)
+available for [FFmpeg](https://packages.ubuntu.com/source/noble/ffmpeg),
+[x264](https://packages.ubuntu.com/source/noble/x264) and
+[x265](https://packages.ubuntu.com/source/noble/x265) from Ubuntu
 and the [Ubuntu package snapshot service](https://snapshot.ubuntu.com/), keyed
 by the versions in that SBOM.
 
 FFmpeg and the Python application are separate programs communicating through
 process and pipe interfaces. The GPL terms still apply to redistribution of the
-FFmpeg and x264 binaries themselves.
+FFmpeg, x264 and x265 binaries themselves.
 
 ### Direct Python Components
 

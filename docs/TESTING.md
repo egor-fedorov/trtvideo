@@ -119,6 +119,12 @@ command, so changes cannot silently diverge from `make demo`.
 
 #### Native package
 
+The wheel exposes the `trtvideo` CLI, not a supported typed Python API.
+The `gpu` extra includes ONNX so the same install can run `build-engine`
+as well as `process`. Processing an existing engine does not read the ONNX
+model. The `docker` and `benchmark` extras are used to assemble repository
+images; native users do not need to select them.
+
 For the native path, build the sdist and wheel with
 `bash .github/scripts/build-python-dist.sh /tmp/trtvideo-dist` (empty destination).
 Run `bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist` on the native
