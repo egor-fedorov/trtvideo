@@ -100,6 +100,47 @@ class ImageNamesTest(unittest.TestCase):
         self.assertEqual(result.stdout, b"")
 
 
+class DigestRecordTest(unittest.TestCase):
+    def test_inventory_comes_from_the_requested_digest_or_fails_closed(self):
+        digest = "sha256:" + "a" * 64
+        image = "ghcr.io/example/tools"
+        ref = f"{image}@{digest}"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            docker = root / "docker"
+            docker.write_text(
+                '#!/bin/sh\ntest "$*" = "run --rm --network none -i $REF bash -s" || exit 2\n'
+                "exec bash -s\n"
+            )
+            dpkg = root / "dpkg-query"
+            dpkg.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "installed ffmpeg 1" "installed libx264-1 2"\n'
+                'test -n "$MISSING_X265" || echo "installed libx265-1 3"\n'
+            )
+            docker.chmod(0o700)
+            dpkg.chmod(0o700)
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "REF": ref}
+            command = ["bash", SCRIPT, "record", ref, f"v{VERSION}", REVISION]
+            record = subprocess.check_output(command, env={**env, "MISSING_X265": ""}, text=True)
+            self.assertEqual(
+                record.splitlines(),
+                [
+                    f"image={image}",
+                    f"digest={digest}",
+                    f"release=v{VERSION}",
+                    f"source_revision={REVISION}",
+                    "ubuntu_packages:",
+                    "  ffmpeg=1",
+                    "  libx264-1=2",
+                    "  libx265-1=3",
+                ],
+            )
+            failed = subprocess.run(command, env={**env, "MISSING_X265": "1"}, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(failed.stdout, b"")
+            self.assertIn(b"Missing installed", failed.stderr)
+
+
 class LookupTest(unittest.TestCase):
     def test_only_a_structured_manifest_404_means_absent(self):
         unknown = b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}'

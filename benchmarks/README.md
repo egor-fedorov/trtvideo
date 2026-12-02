@@ -49,10 +49,12 @@ python3.12 -m benchmarks step --help
 python3.12 -m benchmarks tuned --workload span --variant 720p --dry-run
 ```
 
-Published figures are generated from the privacy-reviewed JSON snapshot rather
-than maintained by hand:
+Figure generation and both publication steps below use the local checks image
+(`trtvideo:dev` by default). Build it from the repository root before using
+either workflow. Figures are generated from the privacy-reviewed JSON snapshots:
 
 ```bash
+make build-dev
 make figures
 make figures-check
 ```

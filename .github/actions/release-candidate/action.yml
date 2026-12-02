@@ -30,6 +30,7 @@ runs:
         IMAGE: ${{ inputs.image }}
         GH_TOKEN: ${{ github.token }}
       run: |
+        set -euo pipefail
         digest=$(bash .github/scripts/release-images.sh resolve "$IMAGE:candidate-$GITHUB_RUN_ID")
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -70,6 +71,7 @@ runs:
         REVISION: ${{ inputs.revision }}
         VERSION: ${{ inputs.version }}
       run: |
+        set -euo pipefail
         gh attestation verify "oci://$REF" --repo "$GITHUB_REPOSITORY" \
           --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
           --source-digest "$REVISION" --source-ref "refs/tags/v$VERSION"
@@ -84,6 +86,7 @@ runs:
         TARGET: ${{ inputs.target }}
         GH_TOKEN: ${{ github.token }}
       run: |
+        set -euo pipefail
         ref="$IMAGE@$DIGEST"
         docker pull "$ref"
         labels=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")

@@ -17,18 +17,21 @@ The main component boundaries are:
 
 ```text
 src/trtvideo/
-  artifacts.py    staged writes and checks for conflicting artifact paths
-  benchmarking/   producer-side frame lifecycle markers
-  cli/            argument parsing and command entry points
-  compatibility/  model check workflow, evidence collection, and issue reports
-  demo/           pinned demo assets, orchestration, and media validation
-  diagnostics/    environment checks, stage timing, and profiler markers
-  models/         ModelSpec, color domains, ONNX bundles, and export conformance
-  pipelines/      typed process configuration, orchestration, and reporting
-  runtime/        TensorRT execution, CUDA device identity, and tensor bindings
-  video/          metadata, frame iteration, and SDR/HDR media contracts
+  artifacts.py      staged writes and checks for conflicting artifact paths
+  pinned_assets.py  verified downloads and cache publication
+  benchmarking/     producer-side frame lifecycle markers
+  cli/              argument parsing and command entry points
+  compatibility/    model check workflow, evidence collection, and issue reports
+  demo/             pinned demo assets, orchestration, and media validation
+  diagnostics/      environment checks, stage timing, and profiler markers
+  models/           ModelSpec, color domains, ONNX bundles, and export conformance
+  pipelines/        typed process configuration, orchestration, and reporting
+  runtime/          TensorRT execution, CUDA device identity, and tensor bindings
+  video/            metadata, frame iteration, and SDR/HDR media contracts
     hdr.py         HDR input policy and required model domain
+    geometry.py    sample aspect ratio and display rotation
     hevc_hdr.py    static HDR metadata in compressed HEVC headers
+    inspection.py  FFmpeg/ffprobe observations for completed media
     nvcodec/       decode, SDR frame processing, P010 CUDA kernels, and encode
     output/        timed tracks, HDR signalling, remux, and atomic publication
 ```
@@ -190,8 +193,7 @@ captured separately as a non-gating preprocessing diagnostic.
 
 Generic video concerns stay directly under `src/trtvideo/video/`:
 `metadata.py` defines `VideoMetadata`, `probe.py` adapts FFprobe into that
-contract, `fps.py` preserves rational frame rates, `frames.py` owns
-implementation-independent iterator limits, and `color.py` owns the normalized
+contract, `fps.py` preserves rational frame rates, and `color.py` owns the normalized
 SDR conversion contract. The `output/` package separates preservation policy,
 timed packet writing, final remux, and atomic publication. NVIDIA-specific
 bitrate, decoder lifetime, encoder policy, CUDA surfaces, and frame processing
@@ -400,11 +402,11 @@ temperature, and throttle state without calls in the per-frame hot path. After
 timing ends, the output is fully decoded and checked with FFmpeg/ffprobe, so
 validation and hashing do not affect end-to-end FPS.
 
-Project and VapourSynth runners share one measurement core for artifact
+The trtvideo, vs-mlrt (VapourSynth) and TheAnimeScripter runners share one measurement core for artifact
 layout, warmup handling, process timing, child CPU accounting, NVML sampling,
 output validation, reproducibility checks, and suite summaries. They retain
-separate command builders and lifecycle adapters because the project emits
-native frame markers while VapourSynth exposes progress and producer-exit
+separate command builders and lifecycle adapters: trtvideo and the TAS adapter
+emit frame markers, while VapourSynth exposes progress and producer-exit
 boundaries. The goal coordinator under `benchmarks/scripts/workflow/` reads a
 strict workload/resolution matrix and expands `project`, `comparative`, `tuned`,
 or `diagnostics` into ordered Python operations with explicit Docker argument lists. Successful high-level

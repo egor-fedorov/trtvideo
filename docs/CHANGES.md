@@ -71,6 +71,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   metadata without a second video-track rewrite; `--hdr-mode tonemap`
   converts to 100-nit SDR BT.709 before inference with an SDR model. Compatibility
   reports accept declared SDR-capable engines but do not validate HDR domains.
+  The final container probe verifies HDR color. Use `trtvideo doctor --hdr` to
+  check the driver bindings and NVRTC without making them SDR requirements.
 - Added native Linux x86_64 processing and demo installs with the `gpu` and
   `demo` Python extras. The environment doctor works without Docker and checks
   FFmpeg and ffprobe. Docker remains the benchmark and compatibility reference.
@@ -83,6 +85,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads
   discard their temporary files and leave previously cached assets untouched.
+  Cached engines must match the GPU and runtime; unrelated processing errors
+  do not trigger an engine rebuild.
 - Added ty alongside mypy as a required Docker and CI type-checking gate for
   application and benchmark code. `make typecheck` runs both checkers;
   `make typecheck-mypy` and `make typecheck-ty` run them individually.
@@ -112,8 +116,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
   limited-range conversion.
 - Plain video-only H.264 MP4 jobs check the output muxer without a synthetic
   encode. Final output verification and the full preflight for complex media
-  are unchanged. HDR processing reuses the final container probe for color
-  verification instead of reading the same stream metadata twice.
+  are unchanged.
 - Rebuilding production, model-tools and benchmark images after a source edit
   reuses the locked dependency layers. Changing only revision or build date
   updates the image metadata without reinstalling the project.
@@ -142,7 +145,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Video processing preserves source frame timestamps and audio sync on VFR
   inputs, including finite files without a declared frame count or duration
   and runs limited by `--max-frames`. Final remux requires temporary disk space
-  for one additional compressed video track beside the output.
+  for one additional compressed video track beside the output. If processing
+  fails, the temporary track is closed without a trailer error masking the
+  original failure or replacing an existing output.
 - Atomically published videos respect normal file creation permissions and
   retain the permission bits of an existing regular output on replacement.
 - Stage profiling reuses five CUDA events instead of retaining five per frame.
@@ -159,8 +164,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   by file and report one total duration for the pytest session. The lightweight
   gate also tests ONNX precision detection and lints shell scripts with ShellCheck.
 - GHCR release tags now point to production and model-tools images only after
-  both candidates pass GPU checks by digest and the production codec-package
-  record is ready. Rehearse the GPU checks locally
+  both candidates pass GPU checks by digest and each has a record of its own
+  FFmpeg, x264 and x265 package versions. Rehearse the GPU checks locally
   with `make test-release-gpu`. PR checks rehearse tag conflicts, failure and
   retry against a disposable local registry without publishing images.
 - Updated production and model-tools to digest-pinned TensorRT `26.11-py3`
@@ -188,7 +193,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   roles, TAS preflight profiles, shared hardware, and recorded runtime metadata
   before publication. Candidate resource medians are recomputed from the same
   raw runs as FPS, with explicit baseline-relative VRAM accounting and hashed
-  suite/run provenance.
+  suite/run provenance. Published tuned JSON identifies the search contract
+  for each workload; the reported measurements are unchanged.
 
 ### Fixed
 
@@ -212,15 +218,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   Concurrent demos must use separate cache roots.
 - Publish model sidecars, compatibility documents, and process result/profile
   files without shared temporary names or partially overwriting prior reports.
-- `trtvideo doctor --hdr` checks the driver bindings and NVRTC needed for HDR
-  without requiring them in the default SDR check. Container detection no
-  longer bypasses the supported-platform check.
-- Engine builds honor the same visible GPU index as processing. Demo engines
-  and builder timing caches verify the GPU and runtime before reuse; demo no
-  longer rebuilds a cached engine in response to unrelated processing errors.
-- Processing failures explicitly close the temporary video track before
-  discarding it. A trailer error during cleanup does not hide the original
-  processing error or replace an existing output.
+- Container detection no longer bypasses the supported-platform check in `trtvideo doctor`.
+- Engine builds honor the same visible GPU index as processing and verify the
+  GPU and runtime before reusing a builder timing cache.
 - Keeping a pipeline object after processing no longer keeps its input file,
   codec sessions or TensorRT runtime alive, including when profiling is enabled.
   The source decoder and encoder are released before HDR output light measurement or remux.
@@ -254,9 +254,6 @@ Before `1.0.0`, use pragmatic semantic versioning:
   timer. Rotated campaigns measure idle waits with a monotonic clock, including
   on resume; older event logs remain readable. A configurable per-process
   deadline prevents stalled runs from blocking a campaign indefinitely.
-- Published tuned JSON now identifies the search contract per workload. The
-  September RTX 3090 and RTX 4090 snapshots previously described both models
-  with the RealESRGAN contract; only the metadata changed, not the measurements.
 - Diagnostic publication checks archive paths before opening evidence, requires
   explicit passing output checks and a standalone Nsight SQLite export, and
   hashes large trace files in chunks. Benchmark numeric parameters and JSON

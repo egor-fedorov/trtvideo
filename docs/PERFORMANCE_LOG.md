@@ -420,11 +420,11 @@ Historical evidence (the current paths now contain the September TAS sessions):
 
 ## 2026-07-29 - Corrected color path and streaming mux baseline
 
-The current GPU-resident path explicitly expands limited-range NV12 Y/UV code
-values before CV-CUDA RGB conversion and compresses generated NV12 before
-NVENC. NVENC packets stream directly into a long-lived FFmpeg mux process;
-source-stream preservation, MP4 `faststart`, and atomic output commit remain
-enabled.
+At this revision the GPU path expanded limited-range NV12 Y/UV code values
+before CV-CUDA RGB conversion and compressed generated NV12 before NVENC.
+NVENC packets streamed into a long-lived FFmpeg mux process with source-stream
+preservation, MP4 `faststart`, and atomic output commit enabled. This was the
+July mux implementation, not the [current timestamped-track path](ARCHITECTURE.md#inference-lifecycle).
 
 Benchmark:
 
@@ -438,7 +438,7 @@ Benchmark:
 - Quality: upstream-default model-space and product-output gates passed with
   the shared production processor.
 
-| Metric | Current baseline |
+| Metric | July 29 baseline |
 |---|---:|
 | Median end-to-end throughput | 56.236 FPS |
 | Relative spread | 0.170% |
