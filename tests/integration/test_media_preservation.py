@@ -11,6 +11,7 @@ from benchmarks.scripts.runtime.validation import (
     probe_output,
     validate_output_probe,
 )
+from tests.gpu.hdr_fixtures import add_leading_cover
 from tests.gpu.matroska_fixture import make_matroska_pair
 from trtvideo.compatibility import input as compatibility_input
 from trtvideo.compatibility.input import (
@@ -19,7 +20,7 @@ from trtvideo.compatibility.input import (
     input_manifest_evidence,
     prepare_input,
 )
-from trtvideo.compatibility.media import inspect_media
+from trtvideo.compatibility.media import inspect_media, validate_media
 from trtvideo.demo import DemoError
 from trtvideo.demo import media as demo_media
 from trtvideo.demo.config import (
@@ -36,6 +37,7 @@ from trtvideo.demo.media import (
     build_demo_input_command,
     validate_demo_video,
 )
+from trtvideo.models.manifest import ModelSpec, TensorSpec
 from trtvideo.video.color import SdrColorContract
 from trtvideo.video.geometry import DisplayGeometry
 from trtvideo.video.output import (
@@ -55,6 +57,55 @@ _MIN_BROADBAND_AUDIO_SI_SDR_DB = 20.0
 
 def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, check=True, capture_output=True, text=True)
+
+
+def test_compatibility_report_decodes_content_not_leading_cover(tmp_path):
+    clip = tmp_path / "full.mp4"
+    covered = tmp_path / "covered.mp4"
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=96x64:r=24:d=0.25",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=mono",
+            "-t",
+            "0.25",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            "-pix_fmt",
+            "yuvj420p",
+            "-color_range",
+            "pc",
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-c:a",
+            "aac",
+            str(clip),
+        ]
+    )
+    add_leading_cover(clip, covered)
+    observed = inspect_media(covered, collect_packets=True, full_decode=True)
+    assert observed.probe["streams"][0]["disposition"]["attached_pic"] == 1
+    tensor = TensorSpec("rgb", "nchw", "fp32", (1, 3, 64, 96), "rgb", "0_1")
+    model = ModelSpec("identity", "upscale", (tensor,), (tensor,), 1)
+    for output in (observed, inspect_media(clip, collect_packets=True, full_decode=True)):
+        report = validate_media(observed, output, model=model, expected_frames=6)
+        assert report["valid"], report["errors"]
+        assert report["output"]["video"]["pixel_format"] == "yuvj420p"
+        assert report["output"]["packet_count"] == 6
 
 
 def _decode_stereo_pcm(path: Path) -> np.ndarray:

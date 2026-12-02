@@ -221,6 +221,8 @@ def load_timing_cache(
     device: BuildDevice,
     fresh: bool,
     settings: BuilderSettings = DEFAULT_SETTINGS,
+    *,
+    quiet: bool = False,
 ) -> None:
     """Attach an optional TensorRT timing cache to the builder config."""
     if timing_cache_path is None:
@@ -242,7 +244,8 @@ def load_timing_cache(
             if hashlib.sha256(candidate).hexdigest() == record.get("sha256"):
                 cache_data = candidate
     action = "reusing verified" if cache_data else "starting fresh at"
-    print(f"  Timing cache: {action} {timing_cache_path}")
+    if not quiet:
+        print(f"  Timing cache: {action} {timing_cache_path}")
 
     cache = config.create_timing_cache(cache_data)
     if cache is None or not config.set_timing_cache(cache, False):
@@ -344,6 +347,7 @@ def build_engine(
     fresh_timing_cache: bool = False,
     settings: BuilderSettings = DEFAULT_SETTINGS,
     color_domains: tuple[str, ...] = (),
+    quiet: bool = False,
 ) -> bool:
     """Compile an ONNX file to a TensorRT engine.
 
@@ -360,6 +364,10 @@ def build_engine(
         True on success, False on error.
     """
     from trtvideo.models.color_domain import COLOR_DOMAINS
+
+    def progress(message: str) -> None:
+        if not quiet:
+            print(message)
 
     if color_domains and (not manifest_path or any(d not in COLOR_DOMAINS for d in color_domains)):
         raise ValueError("Valid model color domains require an engine manifest")
@@ -394,7 +402,7 @@ def build_engine(
     parser = trt.OnnxParser(network, logger)
 
     # Parse ONNX
-    print(f"  Parsing ONNX: {onnx_path}")
+    progress(f"  Parsing ONNX: {onnx_path}")
     if not parser.parse_from_file(str(source)):
         print("  ERROR: TensorRT could not parse the ONNX graph.", file=sys.stderr)
         for i in range(parser.num_errors):
@@ -419,8 +427,8 @@ def build_engine(
     if config.get_memory_pool_limit(trt.MemoryPoolType.WORKSPACE) != workspace_bytes:
         raise ValueError(f"TensorRT did not apply --workspace-gib {settings.workspace_gib}")
     config.builder_optimization_level = settings.opt_level
-    load_timing_cache(config, timing_cache_path, device, fresh_timing_cache, settings)
-    print(
+    load_timing_cache(config, timing_cache_path, device, fresh_timing_cache, settings, quiet=quiet)
+    progress(
         f"  Optimization level: {settings.opt_level}; workspace limit: {settings.workspace_gib} GiB"
     )
 
@@ -435,10 +443,10 @@ def build_engine(
     io_precision = _engine_io_precision(input_tensor.dtype, output_tensor.dtype)
 
     # Log input/output shapes
-    print(f"  Precision: {precision}")
-    print(f"  I/O precision: {io_precision}")
-    print(f"  Input:  {input_tensor.name} {input_tensor.shape} {input_tensor.dtype}")
-    print(f"  Output: {output_tensor.name} {output_tensor.shape} {output_tensor.dtype}")
+    progress(f"  Precision: {precision}")
+    progress(f"  I/O precision: {io_precision}")
+    progress(f"  Input:  {input_tensor.name} {input_tensor.shape} {input_tensor.dtype}")
+    progress(f"  Output: {output_tensor.name} {output_tensor.shape} {output_tensor.dtype}")
 
     profile_shapes = validate_profile_shapes(input_tensor, min_shape, opt_shape, max_shape)
 
@@ -473,9 +481,9 @@ def build_engine(
         if config.add_optimization_profile(profile) < 0:
             print("  ERROR: TensorRT rejected the optimization profile.", file=sys.stderr)
             return False
-        print(f"  Profile min: {profile_min}")
-        print(f"  Profile opt: {profile_opt}")
-        print(f"  Profile max: {profile_max}")
+        progress(f"  Profile min: {profile_min}")
+        progress(f"  Profile opt: {profile_opt}")
+        progress(f"  Profile max: {profile_max}")
     elif profile_shapes is not None:
         print(
             "  WARNING: Static ONNX input shape detected; ignoring optimization profile.",
@@ -528,11 +536,11 @@ def build_engine(
                 settings=settings,
                 color_domains=color_domains,
             )
-    print(f"  Engine saved: {engine_path} ({size_mb:.1f} MB)")
+    progress(f"  Engine saved: {engine_path} ({size_mb:.1f} MB)")
     if cache_dest is not None:
-        print(f"  Timing cache saved: {cache_dest}")
+        progress(f"  Timing cache saved: {cache_dest}")
     if manifest_dest is not None:
-        print(f"  Manifest saved: {manifest_dest}")
+        progress(f"  Manifest saved: {manifest_dest}")
     return True
 
 
@@ -601,7 +609,9 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
         help="Declare a supported input AND output RGB domain (repeatable; default: SDR only)",
     )
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
-    verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
+    verbosity.add_argument(
+        "--quiet", action="store_true", help="Suppress progress; report errors on stderr"
+    )
     args = parser.parse_args(argv)
     try:
         settings = BuilderSettings(args.opt_level, args.workspace_gib)
@@ -629,6 +639,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
         logger.min_severity = trt.Logger.VERBOSE
     elif args.quiet:
         logger.min_severity = trt.Logger.ERROR
+    else:
+        logger.min_severity = trt.Logger.INFO
 
     if not args.quiet:
         print(f"TensorRT version: {trt.__version__}\n")
@@ -652,6 +664,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
             fresh_timing_cache=args.fresh_timing_cache,
             settings=settings,
             color_domains=tuple(args.model_color_domain or ()),
+            quiet=args.quiet,
         )
     except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(f"ERROR: {exc}")

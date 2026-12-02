@@ -7,10 +7,11 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from trtvideo.artifacts import sha256_file
+from trtvideo.artifacts import locked_directory, sha256_file, staged_outputs, write_atomic_text
 from trtvideo.cli.export_onnx import (
     PIXEL_UNSHUFFLE_EXPORT_METADATA_KEY,
     PIXEL_UNSHUFFLE_EXPORT_METADATA_VALUE,
@@ -133,9 +134,12 @@ def _valid_onnx(path: Path, *, fp16: bool) -> bool:
         return False
     try:
         import onnx
-
+        from google.protobuf.message import DecodeError
+    except ImportError:
+        return False
+    try:
         model = onnx.load(path, load_external_data=False)
-    except (ImportError, OSError):
+    except (OSError, DecodeError):
         return False
     if len(model.graph.input) != 1 or len(model.graph.output) != 1:
         return False
@@ -220,7 +224,6 @@ def _ensure_cached(
     if not force and validator():
         print(f"Using validated cache: {path}")
         return
-    path.unlink(missing_ok=True)
     _run(command)
     if not validator():
         raise DemoError(f"generated artifact failed validation: {path}")
@@ -237,12 +240,15 @@ def _prepare_input(paths: DemoPaths, *, force: bool) -> dict[str, Any]:
             print(f"Using validated input: {paths.input_video}")
             return observed
 
-    paths.input_video.parent.mkdir(parents=True, exist_ok=True)
-    paths.input_video.unlink(missing_ok=True)
-    paths.input_manifest.unlink(missing_ok=True)
-    _run(build_demo_input_command(paths))
-    observed = validate_demo_video(paths.input_video, contract)
-    _write_input_manifest(paths)
+    with staged_outputs((paths.input_video, paths.input_manifest)) as staged:
+        temporary = replace(
+            paths,
+            input_video=staged[paths.input_video],
+            input_manifest=staged[paths.input_manifest],
+        )
+        _run(build_demo_input_command(temporary))
+        observed = validate_demo_video(temporary.input_video, contract)
+        _write_input_manifest(temporary, canonical=paths)
     return observed
 
 
@@ -271,16 +277,13 @@ def _valid_input_cache(paths: DemoPaths) -> bool:
     )
 
 
-def _write_input_manifest(paths: DemoPaths) -> None:
+def _write_input_manifest(paths: DemoPaths, *, canonical: DemoPaths | None = None) -> None:
     manifest = {
-        **_input_manifest_contract(paths),
+        **_input_manifest_contract(canonical or paths),
         "input_sha256": sha256_file(paths.input_video),
         "input_size_bytes": paths.input_video.stat().st_size,
     }
-    paths.input_manifest.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    write_atomic_text(paths.input_manifest, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
 def _prepare_model(paths: DemoPaths, *, force: bool) -> None:
@@ -428,16 +431,18 @@ def _write_report(
         "output": output_observed,
         "color_preservation": color_preservation,
     }
-    paths.report.write_text(
-        json.dumps(report, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    write_atomic_text(paths.report, json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
 def run_demo(root: Path, *, gpu_id: int, force: bool) -> DemoPaths:
     """Execute the complete cached model-to-video demonstration."""
     paths = DemoPaths.under(root)
     paths.root.mkdir(parents=True, exist_ok=True)
+    with locked_directory(paths.root, wait=False):
+        return _run_demo(paths, gpu_id=gpu_id, force=force)
+
+
+def _run_demo(paths: DemoPaths, *, gpu_id: int, force: bool) -> DemoPaths:
     print(f"Model: {MODEL_ATTRIBUTION}")
     print(f"Model license: {MODEL_LICENSE_URL}")
     print(f"Video: {VIDEO_ATTRIBUTION}")

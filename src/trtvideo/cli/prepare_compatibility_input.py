@@ -44,7 +44,7 @@ def build_parser(*, prog: str = "prepare-compatibility-input") -> argparse.Argum
     parser.add_argument(
         "--source-cache",
         type=Path,
-        help="Pinned source cache (required when --input is omitted)",
+        help="Pinned clip cache (default: Jacqueville-beach-2026.webm next to --output)",
     )
     parser.add_argument(
         "--size",

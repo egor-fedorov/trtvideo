@@ -101,7 +101,9 @@ def test_cuda_binding_import_failure_is_reported_for_all_cuda_checks():
     )
 
 
-def test_docker_marker_avoids_daemon_probe(tmp_path: Path) -> None:
+def test_docker_marker_avoids_daemon_probe(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
     marker = tmp_path / ".dockerenv"
     marker.touch()
 
@@ -111,6 +113,7 @@ def test_docker_marker_avoids_daemon_probe(tmp_path: Path) -> None:
 
 
 def test_native_environment_does_not_require_a_docker_daemon(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.delenv("TRTVIDEO_IMAGE_VARIANT", raising=False)
     monkeypatch.setenv("PATH", "")
     monkeypatch.setattr("platform.machine", lambda: "x86_64")

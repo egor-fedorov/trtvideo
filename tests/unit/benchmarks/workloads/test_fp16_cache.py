@@ -67,8 +67,8 @@ def cache(tmp_path, monkeypatch):
             height=8,
             scale=1,
             precision="fp16",
-        ):
-            graph(dst, variant["input_width"], fp16=True)
+        ) as staged:
+            graph(staged, variant["input_width"], fp16=True)
 
     for v in variants:
         src = tmp_path / v["fp32_path"]

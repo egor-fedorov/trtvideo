@@ -287,7 +287,7 @@ def test_rejected_workspace_limit_does_not_publish_engine(native):
     assert not native.manifest_path.exists()
 
 
-def test_logger_is_cached_and_cli_propagates_build_failure(native, monkeypatch) -> None:
+def test_logger_is_cached_and_cli_propagates_build_failure(native, monkeypatch, capsys) -> None:
     logger = build_engine._load_tensorrt()
     assert build_engine._load_tensorrt() is logger
     native.trt.Logger.assert_called_once_with(native.trt.Logger.INFO)
@@ -307,3 +307,14 @@ def test_logger_is_cached_and_cli_propagates_build_failure(native, monkeypatch) 
         build_engine.main()
     assert error.value.code == 1
     assert logger.min_severity == native.trt.Logger.ERROR
+    captured = capsys.readouterr()
+    assert not captured.out and "could not parse" in captured.err
+
+
+def test_quiet_engine_build_still_writes_engine_and_timing_cache(native, capsys):
+    cache = native.engine_path.with_suffix(".cache")
+    build_engine.main(
+        [str(native.source), "-o", str(native.engine_path), "--quiet", "--timing-cache", str(cache)]
+    )
+    assert native.engine_path.is_file() and cache.is_file()
+    assert not capsys.readouterr().out

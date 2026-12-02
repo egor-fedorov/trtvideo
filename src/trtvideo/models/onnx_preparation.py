@@ -8,9 +8,10 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict
 
-from trtvideo.artifacts import write_atomic_text
+from trtvideo.artifacts import locked_directory, sha256_file, staged_outputs, validate_destinations
 from trtvideo.models.onnx_bundle import (
     OnnxBundleError,
     OnnxIdentity,
@@ -37,7 +38,7 @@ def current_fp16_converter() -> Converter:
             keep_io_types=KEEP_IO_TYPES_FOR_FP16,
         )
     except PackageNotFoundError as exc:
-        raise OnnxBundleError("FP16 preparation requires trtvideo[demo] or the model-tools image") from exc
+        raise OnnxBundleError("FP16 preparation requires trtvideo[export] or the model-tools image") from exc
 
 
 def _read_converter(value: object) -> Converter:
@@ -132,21 +133,42 @@ def record_preparation(
     height: int,
     scale: int | None,
     precision: str,
-) -> Generator[None, None, None]:
-    path = preparation_path(output)
-    path.unlink(missing_ok=True)
-    yield
-    if inspect_onnx_bundle(source).identity() != before:
-        raise OnnxBundleError("Source ONNX graph or external weights changed during preparation")
-    record = Preparation(
-        schema_version=1,
-        source=before,
-        output=inspect_onnx_bundle(output).identity(),
-        width=width,
-        height=height,
-        scale=scale,
-        precision=precision,
-    )
-    if precision == "fp16":
-        record["converter"] = current_fp16_converter()
-    write_atomic_text(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
+) -> Generator[Path, None, None]:
+    """Prepare privately, then publish the verified graph, its weights and receipt together."""
+    converter = current_fp16_converter() if precision == "fp16" else None
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".trtvideo-prepare-", dir=output.parent) as directory:
+        graph = Path(directory) / output.name
+        yield graph
+        generated = inspect_onnx_bundle(graph)
+        record = Preparation(
+            schema_version=1, source=before, output=generated.identity(),
+            width=width, height=height, scale=scale, precision=precision,
+        )
+        if converter is not None:
+            record["converter"] = converter
+        receipt = preparation_path(output)
+        with locked_directory(output.parent):
+            original = inspect_onnx_bundle(source)
+            if original.identity() != before:
+                raise OnnxBundleError("Source ONNX graph or external weights changed during preparation")
+            inputs = [source, *(source.parent / f.location for f in original.external_files)]
+            weights = {}
+            for item in generated.external_files:
+                dest = output.parent / item.location
+                if not dest.resolve().is_relative_to(output.parent.resolve()):
+                    raise OnnxBundleError("External output weights escape the destination directory")
+                if dest.exists():
+                    # A different graph can already reference this external weight file.
+                    if dest.is_symlink() or not dest.is_file() or sha256_file(dest) != item.sha256:
+                        raise OnnxBundleError(f"Conflicting external output weights: {item.location}")
+                    inputs.append(dest)
+                else:
+                    weights[dest] = graph.parent / item.location
+            destinations = [*weights, output, receipt]
+            validate_destinations(destinations, inputs)
+            with staged_outputs(destinations) as staged:
+                for dest, path in weights.items():
+                    path.replace(staged[dest])
+                graph.replace(staged[output])
+                staged[receipt].write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")

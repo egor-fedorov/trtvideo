@@ -81,6 +81,8 @@ The native path targets **Linux x86_64, Python 3.12 and an NVIDIA GPU**.
 Install the NVIDIA driver with NVDEC/NVENC support (`nvidia-smi`,
 `libnvcuvid.so.1`, `libnvidia-encode.so.1`), FFmpeg including `ffprobe`
 and `libx264`, and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+HEVC output (including HDR preservation) also needs FFmpeg with `libx265`
+for the container preflight; video encoding itself uses NVENC.
 No system TensorRT, CUDA toolkit, Docker daemon or global Python packages are
 required. The TensorRT library download alone is about 3.84 GB; allow additional
 disk space for the unpacked environment and uv cache. Allow access to
@@ -406,7 +408,8 @@ video and machine-readable validation report are:
 Use `trtvideo demo --root DIR` to keep the cache and output elsewhere,
 `--gpu-id N` to select a visible GPU, or `--force` to rebuild generated
 assets. Keep the root on a mounted host directory so it survives `--rm`;
-use a separate root for each GPU if switching between cards.
+use a separate root for each GPU if switching between cards. Two demos cannot
+write to the same root concurrently; choose another `--root` or wait for the first.
 Demo reuses an engine only when the model, engine bytes, GPU UUID, CUDA
 runtime and TensorRT version match. Moving the same card to another visible
 index does not invalidate it. A processing error is reported as-is; it never

@@ -3,6 +3,14 @@
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
+
+
+def is_content_video(stream: Mapping[str, Any]) -> bool:
+    """Whether a stream contains video frames rather than attached cover art."""
+    return stream.get("codec_type") == "video" and not stream.get("disposition", {}).get(
+        "attached_pic"
+    )
 
 
 def counted_streams_command(
@@ -24,7 +32,7 @@ def video_packets_command(
         "-v",
         "error",
         "-select_streams",
-        "v:0",
+        "V:0",
         "-show_packets",
         "-show_entries",
         f"packet={fields}",

@@ -1,7 +1,9 @@
 """Run static probes, never import or execute GPU dependencies."""
 
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 
@@ -70,6 +72,8 @@ VALID = """\
     assert_type(event.elapsed_time(event), float)
     _, scratch = driver.cuMemAlloc(32)
     assert_type(scratch, driver.CUdeviceptr)
+    assert_type(driver.cuInit(0), tuple[driver.CUresult])
+    assert_type(driver.cuMemcpyDtoH(0, scratch, 0), tuple[driver.CUresult])
     assert_type(driver.cuMemFree(scratch), tuple[driver.CUresult])
     assert_type(checked_hdr(nvrtc.nvrtcVersion(), "version"), tuple[int, int])
     hdr.kernels.wait_for_decoder(frame.decoder_stream_event)
@@ -97,6 +101,8 @@ VALID = """\
 INVALID = """\
     CudaEvent().record("stream")
     driver.cuMemFree(driver.CUstream(0))
+    driver.CUevent(value=0)
+    driver.CUstream(value=0)
     driver.cuStreamWaitEvent(driver.CUevent(0), driver.CUevent(0), 0)
     context.set_tensor_address("input", "pointer")
     decoder.get_batch_frames("eight")
@@ -169,7 +175,7 @@ def test_type_only_imports_do_not_require_gpu_libraries() -> None:
     # -S also disables installed native packages in the full-dependency image.
     result = subprocess.run(
         [
-            "python3",
+            sys.executable,
             "-S",
             "-c",
             dedent("""\
@@ -188,6 +194,7 @@ def test_type_only_imports_do_not_require_gpu_libraries() -> None:
         """),
         ],
         cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
         capture_output=True,
         text=True,
         check=False,

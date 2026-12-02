@@ -11,6 +11,7 @@ from typing import Any
 
 from trtvideo.video.fps import parse_fps
 from trtvideo.video.geometry import DisplayGeometry
+from trtvideo.video.inspection import is_content_video
 from trtvideo.video.metadata import VideoMetadata, VideoTrackProperties
 
 
@@ -116,11 +117,7 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     if not isinstance(streams, list):
         raise VideoProbeError("FFprobe output does not contain a stream list")
     for stream in streams:
-        if (
-            isinstance(stream, dict)
-            and stream.get("codec_type") == "video"
-            and not stream.get("disposition", {}).get("attached_pic")
-        ):
+        if isinstance(stream, dict) and is_content_video(stream):
             info = _video_metadata(stream, container_bit_rate)
             format_tags = format_payload.get("tags", {})
             if (

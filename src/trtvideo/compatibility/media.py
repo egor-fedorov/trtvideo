@@ -20,6 +20,7 @@ from trtvideo.video.inspection import (
     counted_streams_command,
     first_invalid_timestamp,
     full_decode_command,
+    is_content_video,
     video_packets_command,
 )
 from trtvideo.video.metadata import VideoMetadata
@@ -95,7 +96,7 @@ def inspect_media(
     if full_decode:
         try:
             decoded = subprocess.run(
-                full_decode_command(path, "0:v:0", "0:a?"),
+                full_decode_command(path, "0:V:0", "0:a?"),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -138,7 +139,7 @@ def _streams(inspection: MediaInspection) -> list[dict[str, Any]]:
 
 
 def _primary_video(inspection: MediaInspection, label: str) -> dict[str, Any]:
-    videos = [stream for stream in _streams(inspection) if stream.get("codec_type") == "video"]
+    videos = [stream for stream in _streams(inspection) if is_content_video(stream)]
     if len(videos) != 1:
         raise CompatibilityMediaError(f"{label} must contain exactly one video stream")
     return videos[0]
@@ -254,12 +255,12 @@ def validate_media(
     input_frames = input_observed["frame_count"]
     if isinstance(input_frames, int) and input_frames < expected_frames:
         errors.append(f"input frame count: expected at least {expected_frames}, got {input_frames}")
-    if input_observed["pixel_format"] not in {"nv12", "yuv420p"}:
+    if input_observed["pixel_format"] not in {"nv12", "yuv420p", "yuvj420p"}:
         errors.append(f"input pixel format is unsupported: {input_observed['pixel_format']!r}")
-    if output_observed["pixel_format"] != "yuv420p":
-        errors.append(
-            f"output pixel format: expected 'yuv420p', got {output_observed['pixel_format']!r}"
-        )
+    if output_observed["pixel_format"] not in {"yuv420p", "yuvj420p"}:
+        errors.append(f"output pixel format is unsupported: {output_observed['pixel_format']!r}")
+    elif output_observed["pixel_format"] == "yuvj420p" and output_observed["color_range"] != "pc":
+        errors.append("output yuvj420p requires full-range (pc) signalling")
     if output_observed["codec"] not in {"h264", "hevc"}:
         errors.append(f"output codec is unsupported: {output_observed['codec']!r}")
     output_bitrate = (

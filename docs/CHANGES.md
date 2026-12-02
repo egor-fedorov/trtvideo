@@ -204,8 +204,12 @@ Before `1.0.0`, use pragmatic semantic versioning:
   probe or before the first in-process NVML sample is retained without an FPS
   point; the latter requires clean boundary samples. Resume preserves unrecorded smoke
   attempts and reuses verified winner-quality stages.
-- Ignore embedded cover art when selecting the source video for inference
-  or preparing a custom compatibility input.
+- Ignore embedded cover art when selecting the source video for inference,
+  compatibility input preparation, packet counts and full-decode checks.
+  Compatibility reports accept full-range SDR H.264 with matching range tags.
+- `prepare-onnx` now publishes verified graphs and preparation receipts without
+  sharing temporary files; a failed conversion preserves previous outputs.
+  Concurrent demos must use separate cache roots.
 - Publish model sidecars, compatibility documents, and process result/profile
   files without shared temporary names or partially overwriting prior reports.
 - `trtvideo doctor --hdr` checks the driver bindings and NVRTC needed for HDR
