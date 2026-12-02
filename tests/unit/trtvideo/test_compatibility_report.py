@@ -262,6 +262,22 @@ def test_report_marks_non_integer_tick_invalid(tmp_path: Path, tick: object) -> 
     assert result["errors"] == ["output video PTS are not strictly increasing"]
 
 
+@pytest.mark.parametrize("side", ["input", "output"])
+def test_full_range_format_cannot_claim_limited_range(tmp_path, side):
+    engine, _ = _write_engine(tmp_path)
+    _, model = engine_evidence(engine)
+    source = _inspection(
+        name="in.mp4", width=1280, height=720, frames=4, codec="h264", packets=False
+    )
+    output = _inspection(
+        name="out.mp4", width=2560, height=1440, frames=4, codec="h264", packets=True
+    )
+    (source if side == "input" else output).probe["streams"][0]["pix_fmt"] = "yuvj420p"
+    result = validate_media(source, output, model=model, expected_frames=4)
+    assert not result["valid"]
+    assert any("yuvj420p" in error for error in result["errors"])
+
+
 def _export_entry(path: Path) -> dict:
     identity = inspect_onnx_bundle(path).identity()
     return {
