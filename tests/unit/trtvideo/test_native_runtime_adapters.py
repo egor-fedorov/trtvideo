@@ -8,6 +8,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from trtvideo.runtime.cuda_result import checked_values, decode_device_name
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -50,13 +52,20 @@ def test_checked_cuda_results_preserve_values_and_report_errors(cuda_adapter) ->
     adapter, _ = cuda_adapter
     success = FakeCudaError.cudaSuccess
     token = object()
-    assert adapter._checked((success, token, 1.25), "test") == (token, 1.25)
-    assert adapter._checked((success,), "test") == ()
-    assert adapter._checked(success, "test") == ()
+    assert checked_values((success, token, 1.25), "test") == (token, 1.25)
+    assert checked_values((success,), "test") == ()
+    assert checked_values(success, "test") == ()
     with pytest.raises(RuntimeError, match="test failed"):
-        adapter._checked((FakeCudaError.cudaErrorUnknown,), "test")
+        checked_values((FakeCudaError.cudaErrorUnknown,), "test")
+    with pytest.raises(RuntimeError, match="test returned no status"):
+        checked_values((), "test")
     adapter.set_device(0)
     assert adapter.device_name(0) == "Mock GPU"
+
+
+@pytest.mark.parametrize("name", [b"Mock\xff GPU\0padding", "Mock\ufffd GPU\0padding"])
+def test_device_names_ignore_c_string_padding(name) -> None:
+    assert decode_device_name(name) == "Mock\ufffd GPU"
 
 
 def test_cuda_events_preserve_stream_interop_and_close_once(cuda_adapter, monkeypatch) -> None:
