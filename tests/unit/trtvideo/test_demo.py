@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from trtvideo.artifacts import sha256_file
+from trtvideo.artifacts import locked_directory, sha256_file
 from trtvideo.cli.demo import build_parser
 from trtvideo.demo import DemoError
 from trtvideo.demo import workflow as demo_workflow
@@ -29,6 +29,36 @@ from trtvideo.demo.media import (
 )
 from trtvideo.demo.workflow import process_command
 from trtvideo.runtime.build_device import BuildDevice
+
+
+def test_corrupt_cached_onnx_is_a_cache_miss(tmp_path):
+    graph = tmp_path / "corrupt.onnx"
+    graph.write_bytes(b"\xff\xff\xff")
+    assert not demo_workflow._valid_onnx(graph, fp16=False)
+
+
+def test_concurrent_demo_fails_before_touching_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(demo_workflow, "_run_demo", lambda *a, **k: pytest.fail("touched cache"))
+    with locked_directory(tmp_path), pytest.raises(BlockingIOError, match="Another process"):
+        demo_workflow.run_demo(tmp_path, gpu_id=0, force=True)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_failed_demo_transcode_preserves_cached_clip_and_receipt(tmp_path, monkeypatch):
+    paths = DemoPaths.under(tmp_path)
+    paths.input_video.parent.mkdir(parents=True)
+    paths.input_video.write_bytes(b"previous")
+    demo_workflow._write_input_manifest(paths)
+
+    def fail(command):
+        Path(command[-1]).write_bytes(b"partial")
+        raise DemoError("ffmpeg failed")
+
+    monkeypatch.setattr(demo_workflow, "_run", fail)
+    with pytest.raises(DemoError, match="ffmpeg failed"):
+        demo_workflow._prepare_input(paths, force=True)
+    assert demo_workflow._valid_input_cache(paths)
+    assert not list(paths.input_video.parent.glob(".trtvideo-*"))
 
 
 def _valid_probe() -> tuple[dict, list[dict]]:
