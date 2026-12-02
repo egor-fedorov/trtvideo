@@ -118,10 +118,6 @@ class CampaignStep:
     implementation: str
 
     @property
-    def target(self) -> str:
-        return f"campaign-{self.implementation}"
-
-    @property
     def manifest_path(self) -> Path:
         return (
             Path(self.implementation) / f"round-{self.round_index:02d}" / "run-01" / "manifest.json"

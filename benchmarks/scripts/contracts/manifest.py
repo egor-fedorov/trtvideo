@@ -43,6 +43,11 @@ def artifact_path(root: Path, value: Any, *, label: str) -> Path:
     return path
 
 
+def clean_build_flag(value: object) -> bool:
+    """Raw build metadata uses the literal 0 (environment string or integer), not truthiness."""
+    return value == "0" or (type(value) is int and value == 0)
+
+
 def asset_sha(
     manifest: dict[str, Any],
     name: str,
@@ -263,7 +268,7 @@ def extract_run_identity(
         raise ManifestContractError("Run manifest has no image id")
     if not isinstance(revision, str) or not revision:
         raise ManifestContractError("Run manifest has no repository revision")
-    if str(image.get("source_dirty")) != "0":
+    if not clean_build_flag(image.get("source_dirty")):
         raise ManifestContractError("Run manifest was built from dirty source")
     if not isinstance(frames, int) or isinstance(frames, bool) or frames <= 0:
         raise ManifestContractError("Run manifest has invalid measured frame count")

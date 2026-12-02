@@ -349,7 +349,7 @@ def test_tas_thermal_failure_aborts_instead_of_skipping_candidate(tmp_path, monk
         )
 
 
-def test_tas_make_arguments_and_cli_engine_are_native(tmp_path) -> None:
+def test_tas_job_and_cli_engine_are_native(tmp_path, monkeypatch) -> None:
     paths = _paths(tmp_path)
     contract = load_tuning_contract(Path("benchmarks/tuning/candidates.json"))
     base = workflow._base_job(
@@ -364,8 +364,25 @@ def test_tas_make_arguments_and_cli_engine_are_native(tmp_path) -> None:
     assert variables.engine == "model.engine" and variables.tas_engine == "tas.engine"
     assert variables.profile == "tuned" and variables.gpu_id == 0
     assert variables.tas_args == ("--decode-method", "nvdec", "--writer", "nelux")
-    args = workflow.build_parser().parse_args(
+
+    def sweep(options):
+        assert isinstance(options, workflow.TuningOptions)
+        assert options.tas_engine == Path("tas.engine")
+        assert options.contract == Path("benchmarks/tuning/candidates.json")
+        assert options.resume is True
+        return {
+            "document_type": "test",
+            "status": "valid",
+            "workload_id": "test",
+            "variant": "720p",
+        }
+
+    monkeypatch.setattr(workflow, "run_sweep", sweep)
+    monkeypatch.setattr(
+        workflow.sys,
+        "argv",
         [
+            "workflow",
             "sweep",
             "--manifest",
             "manifest.json",
@@ -377,9 +394,10 @@ def test_tas_make_arguments_and_cli_engine_are_native(tmp_path) -> None:
             "tas.engine",
             "--sweep-dir",
             "sweep",
-        ]
+            "--resume",
+        ],
     )
-    assert args.tas_engine == "tas.engine"
+    workflow.main()
 
 
 def test_legacy_resume_rejected_before_any_work(tmp_path) -> None:

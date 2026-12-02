@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import argparse
-import json
 import shlex
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.runtime import docker
+from benchmarks.scripts.runtime.io import write_json
 from benchmarks.scripts.workflow.matrix import Selection
 
 RUNNERS = ("trtvideo", "vstrt", "tas", "trtexec")
@@ -452,24 +451,21 @@ def run(root: Path, op: str, job: Job) -> int:
 
 
 def _tuning(root: Path, op: str, job: Job) -> int:
-    sweep = root / (job.output_dir or job.directory("tuning"))
-    ns = argparse.Namespace(
-        root=root,
-        manifest=root / job.manifest,
-        variant=job.variant,
-        engine=root / job.engine,
-        tas_engine=root / job.tas_engine,
-        gpu_id=job.gpu_id,
-        contract=root / job.contract,
-        resume=job.resume,
-        sweep_dir=sweep,
-    )
     report: dict[str, Any]
     if op == "preflight-tas-quality":
-        from benchmarks.scripts.quality.preflight_tas import run_preflight
+        from benchmarks.scripts.quality.preflight_tas import PreflightOptions, run_preflight
 
-        ns.output_dir = root / (job.output_dir or f"{job.directory('tuning')}/tas-preflight")
-        report = run_preflight(ns)
+        report = run_preflight(
+            PreflightOptions(
+                root=root,
+                manifest=root / job.manifest,
+                variant=job.variant,
+                engine=root / job.engine,
+                tas_engine=root / job.tas_engine,
+                gpu_id=job.gpu_id,
+                output_dir=root / (job.output_dir or f"{job.directory('tuning')}/tas-preflight"),
+            )
+        )
     elif op.startswith("run-tuned-") or op == "rank-tuned":
         from benchmarks.scripts.tuning import workflow
 
@@ -478,7 +474,19 @@ def _tuning(root: Path, op: str, job: Job) -> int:
             "run-tuned-sweep": workflow.run_sweep,
             "run-tuned-quality": workflow.run_winner_quality,
             "run-tuned-campaign": workflow.run_winner_campaign,
-        }[op](ns)
+        }[op](
+            workflow.TuningOptions(
+                root=root,
+                manifest=root / job.manifest,
+                variant=job.variant,
+                engine=root / job.engine,
+                tas_engine=root / job.tas_engine,
+                gpu_id=job.gpu_id,
+                contract=root / job.contract,
+                resume=job.resume,
+                sweep_dir=root / (job.output_dir or job.directory("tuning")),
+            )
+        )
     elif op == "verify-tuned-matrix":
         from benchmarks.scripts.tuning.matrix import REQUIRED_VARIANTS, verify_matrix
 
@@ -495,10 +503,7 @@ def _tuning(root: Path, op: str, job: Job) -> int:
             job.output_dir
             or job.directory("tuning").removesuffix("-" + job.variant) + "-matrix.json"
         )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
-        )
+        write_json(path, report)
     else:
         raise ValueError(f"Unknown benchmark operation: {op}")
     print(f"{op}: {report['status']}", flush=True)

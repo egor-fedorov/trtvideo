@@ -19,7 +19,7 @@ from benchmarks.scripts.quality.preflight_tas import (
     build_preflight_identity,
     verify_winner_stage,
 )
-from benchmarks.scripts.runtime.io import read_json_object, sha256_file
+from benchmarks.scripts.runtime.io import read_json_object, sha256_file, write_json
 from benchmarks.scripts.tuning.adaptive import (
     CandidatePoint,
     has_confirmed_decline,
@@ -71,14 +71,6 @@ def _progress(message: str) -> None:
 
 def _load_json(path: Path) -> dict[str, Any]:
     return read_json_object(path, error=TuningWorkflowError)
-
-
-def _write_json(path: Path, value: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
 
 
 def _resume_existing_campaign(campaign_dir: Path, *, workflow_resume: bool) -> bool:
@@ -207,7 +199,7 @@ def write_selection(
         root=paths.root,
         disqualifications=disqualifications,
     )
-    _write_json(paths.sweep_dir / "selection.json", report)
+    write_json(paths.sweep_dir / "selection.json", report)
     return report
 
 
@@ -647,7 +639,7 @@ def _write_or_verify_search_state(
                 "Adaptive search decisions changed while resuming; start a new sweep"
             )
         return
-    _write_json(path, value)
+    write_json(path, value)
 
 
 def _verify_resume_schema(sweep_dir: Path) -> None:
@@ -660,7 +652,20 @@ def _verify_resume_schema(sweep_dir: Path) -> None:
         raise TuningWorkflowError("Legacy tuning evidence is read-only; choose a new sweep")
 
 
-def rank_existing_sweep(args: argparse.Namespace) -> dict[str, Any]:
+@dataclass(frozen=True)
+class TuningOptions:
+    root: Path
+    manifest: Path
+    variant: str
+    engine: Path
+    tas_engine: Path
+    contract: Path
+    sweep_dir: Path
+    gpu_id: int = 0
+    resume: bool = False
+
+
+def rank_existing_sweep(args: TuningOptions) -> dict[str, Any]:
     paths = _workflow_paths(args)
     return write_selection(
         contract=load_tuning_contract(
@@ -673,7 +678,7 @@ def rank_existing_sweep(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
-def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
+def run_sweep(args: TuningOptions) -> dict[str, Any]:
     """Run adaptive reconnaissance and confirm only the strongest candidates."""
     paths = _workflow_paths(args)
     contract = load_tuning_contract(
@@ -983,7 +988,7 @@ def _record_disqualifications(
             "evidence": paths.relative(evidence),
         }
     value["entries"] = [by_id[candidate_id] for candidate_id in sorted(by_id)]
-    _write_json(path, value)
+    write_json(path, value)
 
 
 def _quality_stage(
@@ -1029,7 +1034,7 @@ def _quality_stage(
     return 0
 
 
-def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
+def run_winner_quality(args: TuningOptions) -> dict[str, Any]:
     """Run full quality gates, promoting the next candidate after a failure."""
     paths = _workflow_paths(args)
     contract = load_tuning_contract(
@@ -1193,13 +1198,13 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
                 },
             },
         }
-        _write_json(paths.sweep_dir / "final-quality.json", final_report)
+        write_json(paths.sweep_dir / "final-quality.json", final_report)
         _progress(f"[tuned quality attempt {attempt}] Winner quality valid")
         return final_report
     raise TuningWorkflowError("No tuned candidate pair passed the full quality gate")
 
 
-def run_winner_campaign(args: argparse.Namespace) -> dict[str, Any]:
+def run_winner_campaign(args: TuningOptions) -> dict[str, Any]:
     """Run the rotated campaign for the pair that passed full quality."""
     paths = _workflow_paths(args)
     contract = load_tuning_contract(
@@ -1293,7 +1298,7 @@ def run_winner_campaign(args: argparse.Namespace) -> dict[str, Any]:
             "sha256": sha256_file(campaign_path),
         },
     }
-    _write_json(paths.sweep_dir / "final-campaign.json", report)
+    write_json(paths.sweep_dir / "final-campaign.json", report)
     return report
 
 
@@ -1311,7 +1316,7 @@ def _required_file(paths: WorkflowPaths, path: Path, *, label: str) -> Path:
     return resolved
 
 
-def _workflow_paths(args: argparse.Namespace) -> WorkflowPaths:
+def _workflow_paths(args: TuningOptions) -> WorkflowPaths:
     return WorkflowPaths.resolve(
         root=Path(args.root),
         manifest=Path(args.manifest),
@@ -1320,19 +1325,19 @@ def _workflow_paths(args: argparse.Namespace) -> WorkflowPaths:
 
 
 def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--contract", default="benchmarks/tuning/candidates.json")
-    parser.add_argument("--manifest", required=True)
+    parser.add_argument("--contract", type=Path, default="benchmarks/tuning/candidates.json")
+    parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--variant", choices=["720p", "1080p"], required=True)
-    parser.add_argument("--engine", required=True)
-    parser.add_argument("--tas-engine", required=True)
+    parser.add_argument("--engine", type=Path, required=True)
+    parser.add_argument("--tas-engine", type=Path, required=True)
     parser.add_argument("--gpu-id", type=int, default=0)
-    parser.add_argument("--sweep-dir", required=True)
-    parser.add_argument("--root", default=".")
+    parser.add_argument("--sweep-dir", type=Path, required=True)
+    parser.add_argument("--root", type=Path, default=".")
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers = parser.add_subparsers(required=True)
 
     sweep = subparsers.add_parser("sweep")
     _add_common_arguments(sweep)
@@ -1352,9 +1357,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    args = build_parser().parse_args()
+    fields = vars(build_parser().parse_args())
+    handler = fields.pop("handler")
     try:
-        report = args.handler(args)
+        report = handler(TuningOptions(**fields))
     except (
         PreflightError,
         TuningContractError,
