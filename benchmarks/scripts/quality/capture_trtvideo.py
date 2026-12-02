@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Generator, Iterator
+from contextlib import closing, contextmanager
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -33,6 +36,7 @@ _DECODE_BATCH_SIZE = 8
 
 if TYPE_CHECKING:
     import numpy as np
+    import PyNvVideoCodec as nvc
     from numpy.typing import NDArray
 
     from trtvideo.runtime.buffers import CudaBufferProvider
@@ -124,12 +128,22 @@ def _copy_gpu_tensor_to_host(tensor: CudaBufferProvider) -> NDArray[np.float16 |
     return host
 
 
+@contextmanager
+def _selected_frames(
+    frames: Generator[nvc.DecodedFrame, None, None], indices: tuple[int, ...]
+) -> Generator[Iterator[tuple[int, nvc.DecodedFrame]], None, None]:
+    """Own the decoded batch until the consumer finishes, even if a capture fails."""
+    selected = set(indices)
+    with closing(frames):
+        window = islice(frames, indices[-1] + 1)
+        yield ((i, frame) for i, frame in enumerate(window) if i in selected)
+
+
 def capture(args: argparse.Namespace) -> Path:
     """Run the production decode/preprocess/inference path for selected frames."""
     import PyNvVideoCodec as nvc
 
     from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
-    from trtvideo.video.frames import iter_limited_frames
     from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
     from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
     from trtvideo.video.probe import probe_video
@@ -188,42 +202,35 @@ def capture(args: argparse.Namespace) -> Path:
         output_color_type=nvc.OutputColorType.NATIVE,
     )
 
-    selected = set(frame_indices)
     artifacts: list[TensorArtifact] = []
     decoded_frames = iter_locked_decode_frames(
         decoder.get_batch_frames,
         batch_size=_DECODE_BATCH_SIZE,
         release_batch=runtime.synchronize,
     )
-    for frame_index, raw_frame in enumerate(
-        iter_limited_frames(
-            decoded_frames,
-            limit=frame_indices[-1] + 1,
-        )
-    ):
-        if frame_index not in selected:
-            continue
-        nv12_tensor = frame_processor.wrap_surface(raw_frame)
-        frame_processor.preprocess(nv12_tensor)
-        runtime.synchronize()
-        artifacts.append(
-            _write_gpu_tensor(
-                runtime.gpu_input,
-                stage="input",
-                frame_index=frame_index,
-                output_dir=output_dir,
+    with _selected_frames(decoded_frames, frame_indices) as samples:
+        for frame_index, raw_frame in samples:
+            nv12_tensor = frame_processor.wrap_surface(raw_frame)
+            frame_processor.preprocess(nv12_tensor)
+            runtime.synchronize()
+            artifacts.append(
+                _write_gpu_tensor(
+                    runtime.gpu_input,
+                    stage="input",
+                    frame_index=frame_index,
+                    output_dir=output_dir,
+                )
             )
-        )
-        model_output = frame_processor.infer()
-        runtime.synchronize()
-        artifacts.append(
-            _write_gpu_tensor(
-                model_output,
-                stage="output",
-                frame_index=frame_index,
-                output_dir=output_dir,
+            model_output = frame_processor.infer()
+            runtime.synchronize()
+            artifacts.append(
+                _write_gpu_tensor(
+                    model_output,
+                    stage="output",
+                    frame_index=frame_index,
+                    output_dir=output_dir,
+                )
             )
-        )
 
     captured_indices = sorted({artifact.frame_index for artifact in artifacts})
     if captured_indices != list(frame_indices):

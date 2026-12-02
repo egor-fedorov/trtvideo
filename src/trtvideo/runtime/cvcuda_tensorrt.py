@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, TextIO
 
 import tensorrt as trt
@@ -196,23 +195,6 @@ class CvcudaTensorRTRuntime:
         if not self.context.execute_async_v3(self.stream_handle):
             raise RuntimeError("TensorRT execute_async_v3 failed")
         return self.gpu_output
-
-    def infer(
-        self,
-        inputs: Mapping[str, cvcuda.Tensor],
-        *,
-        stream: cvcuda.Stream | None = None,
-        synchronize: bool | None = None,
-    ) -> dict[str, cvcuda.Tensor]:
-        """Run raw inference for callers that provide the pre-bound input tensor."""
-        if stream is not None and stream is not self.stream:
-            raise ValueError("CvcudaTensorRTRuntime uses its owned CV-CUDA stream")
-        if inputs.get(self.input_name) is not self.gpu_input:
-            raise ValueError("CvcudaTensorRTRuntime expects its preallocated input tensor")
-        output = self.execute()
-        if synchronize is not False:
-            self.synchronize()
-        return {self.output_name: output}
 
     def synchronize(self) -> None:
         """Wait for work queued on the runtime stream."""

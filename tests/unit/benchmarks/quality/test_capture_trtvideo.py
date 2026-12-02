@@ -7,8 +7,36 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pytest
 
-from benchmarks.scripts.quality.capture_trtvideo import _copy_gpu_tensor_to_host
+from benchmarks.scripts.quality.capture_trtvideo import _copy_gpu_tensor_to_host, _selected_frames
 from benchmarks.scripts.quality.model_space import ModelSpaceError
+from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
+
+
+def test_sparse_capture_stops_without_fetching_an_extra_batch():
+    batches = iter([[0, 1], [2, 3]])
+    events = []
+
+    def fetch(size):
+        events.append("fetch")
+        return next(batches)
+
+    frames = iter_locked_decode_frames(
+        fetch, batch_size=2, release_batch=lambda: events.append("release")
+    )
+    with _selected_frames(frames, (1, 3)) as samples:
+        assert list(samples) == [(1, 1), (3, 3)]
+    assert events == ["fetch", "release", "fetch", "release"]
+
+
+def test_failed_capture_releases_batch_before_propagating():
+    events = []
+    frames = iter_locked_decode_frames(
+        lambda size: [10, 11], batch_size=2, release_batch=lambda: events.append("release")
+    )
+    with pytest.raises(OSError, match="write failed"), _selected_frames(frames, (0, 1)) as samples:
+        assert next(samples) == (0, 10)
+        raise OSError("write failed")
+    assert events == ["release"]
 
 
 class FakeCudaTensor:
