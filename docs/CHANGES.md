@@ -97,8 +97,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 ### Changed
 
 - Benchmark output validation and lifecycle analysis now live in the repository
-  harness, not the Python distributions. The processing CLI emits the same
-  frame markers for measured runs.
+  harness, not the Python distributions. The harness counts frames in its full
+  decode instead of decoding each output twice. The processing CLI emits the
+  same frame markers for measured runs.
 - Full-range SDR processing accepts FFmpeg's `yuvj420p` format without a
   preliminary transcode and omits the two GPU buffers needed only for
   limited-range conversion.

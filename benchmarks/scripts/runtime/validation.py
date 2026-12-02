@@ -11,9 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from trtvideo.video.inspection import (
-    counted_streams_command,
     first_invalid_timestamp,
-    full_decode_command,
     video_packets_command,
 )
 
@@ -58,15 +56,53 @@ def _run_json_command(command: list[str]) -> dict[str, Any]:
     return value
 
 
+def _final_frame_count(progress: str) -> int | None:
+    """Only trust the frame count in FFmpeg's completed progress record."""
+    count = None
+    for line in progress.splitlines():
+        key, _, value = line.partition("=")
+        if key == "frame":
+            count = int(value) if value.isascii() and value.isdecimal() else None
+        elif key == "progress":
+            if value == "end":
+                return count
+            count = None
+    return None
+
+
 def probe_output(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
     """Decode and inspect an output without including validation in timed work."""
-    decode_command = full_decode_command(path, "0:v:0")
+    # Map exactly one video and preserve its cadence: no generated or dropped frames.
+    decode_command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-xerror",
+        "-nostats",
+        "-progress",
+        "pipe:1",
+        "-i",
+        str(path),
+        "-map",
+        "0:v:0",
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "null",
+        "-",
+    ]
     decode = subprocess.run(decode_command, capture_output=True, text=True, check=False)
     decode_error = decode.stderr.strip() or None
     if decode.returncode != 0 and decode_error is None:
         decode_error = f"ffmpeg decode exited with code {decode.returncode}"
 
-    probe = _run_json_command(counted_streams_command(path, include_format=True))
+    count = _final_frame_count(decode.stdout) if decode_error is None else None
+    if count is None and decode_error is None:
+        decode_error = "ffmpeg decode did not report a final frame count"
+    probe = _run_json_command(
+        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]
+    )
+    probe["decoded_video_frames"] = count
     packet_probe = _run_json_command(video_packets_command(path))
     packets = packet_probe.get("packets", [])
     if not isinstance(packets, list):
@@ -163,9 +199,7 @@ def validate_output_probe(
     if not fps_matches:
         errors.append(f"fps: expected {contract.fps!r}, got {actual_fps!r}")
 
-    frame_count = _parse_int(stream.get("nb_read_frames"))
-    if frame_count is None:
-        frame_count = _parse_int(stream.get("nb_frames"))
+    frame_count = probe.get("decoded_video_frames")
     _check_equal(checks, errors, "frame_count", frame_count, contract.frames)
     _check_equal(checks, errors, "packet_count", len(packets), contract.frames)
 

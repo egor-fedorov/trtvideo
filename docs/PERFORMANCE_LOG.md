@@ -15,6 +15,51 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-02 - Count benchmark output frames in the full decode
+
+Validating one retained SPAN output took **2.58 s instead of 19.72 s**
+after removing the second software decode from `ffprobe -count_frames`.
+CPU time (validator and children) fell from **41.16 to 24.03 CPU-s**.
+This saves post-run time; it does not change benchmark FPS or GPU time.
+
+The test ran `validate_output` from `4f3b330` and the single-decode version
+in the same TAS benchmark container (FFmpeg 6.1.1, i5-12400F), without a
+GPU. The Madrid SPAN 720p winner-quality MP4 was 1000 H.264 frames at
+2560x1440/24, SHA-256 `bbab78ba3c8ab14c52e4cac46a20a3cc916da79069db0ecad49042245173b27c`.
+After an unmeasured warmup pair, four pairs alternated order. Wall times were
+19.66–19.79 s before and 2.57–2.60 s after. Both versions matched the
+original media-validation report on every run, including packet and keyframe
+counts, timestamp checks and bitrate.
+
+## 2026-12-02 - Time to first RealESRGAN demo output
+
+On an RTX 4060 Ti 16 GB and i5-12400F, the five-second Jacqueville demo
+reached a validated MP4 **65.8 s sooner** at builder optimization level 3
+than at the default level 5. Nearly all of that difference was engine build
+time, not video inference.
+
+| Builder level | Docker start to validated report | Build command | Process command |
+|---|---:|---:|---:|
+| 5 (default) | 178.7 s | 116.2 s | 38.2 s |
+| 3 | 112.8 s | 50.2 s | 38.7 s |
+
+One run per setting, in table order, on the same checkout (`4f3b330` tree),
+TensorRT 11.5.0.61, driver 620.73.04, 8 GiB workspace, four OpenMP
+threads. Both runs started a fresh offline container with only the pinned
+weights and source video cached. They prepared the input, exported ONNX,
+built with empty engine, timing and CUDA JIT caches, processed all 120 frames,
+and validated the result. Image pull and asset downloads are not included.
+The only command change was appending `--opt-level 3` to the demo's
+`build-engine` subprocess. Both used the same prepared input and ONNX
+(graph SHA-256 `23babda3822a6a0b0c799d1017b73b9730bc42d8233b02bb266c751f3b5421cb`).
+
+Both outputs passed the demo checks for 2560x1440 at 24 FPS, retained
+limited-range BT.709, and had identical video timestamps and AAC packets.
+All-frame FFmpeg comparison of the decoded pictures gave **44.44 dB PSNR
+and 0.987025 SSIM**: the images were close but not identical. This is not a
+general throughput or quality comparison; the demo and builder defaults
+remain unchanged.
+
 ## 2026-12-02 - SPAN engine builder settings
 
 On one RTX 4060 Ti (16 GB, TensorRT 11.5.0.61, CUDA runtime 13.5),
