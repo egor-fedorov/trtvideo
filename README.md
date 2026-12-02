@@ -853,7 +853,7 @@ docker run --rm --gpus all \
 
 ### 5. Prepare A Benchmark Workload
 
-The canonical workload uses `RealESRGAN_x2plus` and a 70-second CC0 live-action
+The default workload uses `RealESRGAN_x2plus` and a 70-second CC0 live-action
 Madrid source. The resumable first download is approximately 168 MiB.
 Preparation deterministically samples its roughly 60 fps timeline to 24 fps,
 creates 1000-frame H.264 inputs for 720p/1080p, and exports static mixed-FP16
@@ -873,36 +873,12 @@ are documented in
 
 ### 6. Benchmark
 
-Benchmark tools and the NVML dependency are excluded from the production image.
-After preparing the assets above, build the engine on the selected benchmark
-GPU and run a short infrastructure check. The 120-frame clip is too short to
-judge average bitrate; the full run below enforces that check.
-
-```bash
-ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_720p.engine
-make -C benchmarks build-project-engine VARIANT=720p ENGINE="$ENGINE"
-make -C benchmarks run-project VARIANT=720p ENGINE="$ENGINE" \
-  PROJECT_OUTPUT_DIR=artefacts/benchmarks/manual-smoke/realesrgan-720p \
-  ARGS="--runs 1 --extra-runs 0 --frames 120 --warmup-frames 24 --idle-seconds 0 --skip-bitrate-validation"
-```
-
-Canonical project-only regression run:
-
-```bash
-make -C benchmarks run-project VARIANT=720p ENGINE="$ENGINE"
-```
-
-The runner uses a separate workload-defined warmup process (30 frames for
-RealESRGAN, 100 for SPAN) followed by at least three measured processes of 1000
-frames each. If FPS spread exceeds 5%, it runs two additional processes. The
-regular benchmark does not enable `--profile`; it measures wall time from child
-`trtvideo` startup through encode, flush, mux, and process exit.
-
-Artifacts are written to `artefacts/benchmarks/`: suite/run manifests, child
-logs, and raw NVML samples. A manifest includes end-to-end FPS, lifecycle and CPU
-metrics, peak VRAM, average/peak power, energy and joules/frame, hashes, and a
-sanitized environment. After SHA256 and complete FFmpeg validation, valid MP4
-files are deleted while invalid output is retained.
+Benchmark tools are excluded from the production image. For a project-only
+regression, an upstream-default comparison, or the tuned comparison used for
+the published figures, start with the [GPU runbook](benchmarks/GPU_RUNBOOK.md#goal-interface).
+Each workflow prepares its assets, builds engines on the selected GPU and runs
+short smoke tests before measurement. You can [select one model and resolution](benchmarks/GPU_RUNBOOK.md#selecting-a-subset)
+or [run its quality gates without timing a campaign](benchmarks/GPU_RUNBOOK.md#run-quality-gates-without-a-campaign).
 
 `benchmark-trtvideo` can also be called directly for an arbitrary video-only
 input. It requires an explicit bitrate and a separate output directory:
@@ -927,17 +903,9 @@ machine-readable JSON. Per-stage timings are collected separately with
 `trtvideo --profile` or `trtvideo --profile-json` and are not treated as the
 end-to-end benchmark.
 
-The benchmark workflows are deliberately separate:
-
-- `run-project` measures only `trtvideo` for before/after regression
-  checks;
-- `run-comparative` runs the rotated trtvideo/vstrt/TAS campaign used for
-  public performance claims;
-- `run-trtexec` and `profile-nsight` are non-competitive diagnostics.
-
-The complete GPU-host preparation, quality gates, 720p/1080p comparative
-commands, and artifact layout are documented in
-[GPU Benchmark Runbook](benchmarks/GPU_RUNBOOK.md).
+See the [timing contract](benchmarks/methodology.md#timing-contract) for what
+counts toward FPS, and the [results checklist](benchmarks/GPU_RUNBOOK.md#results)
+for the artifacts required to publish a comparison.
 
 ## CLI Reference
 
