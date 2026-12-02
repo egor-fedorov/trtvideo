@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import subprocess
 import sys
 from pathlib import Path
 
 from benchmarks.scripts.campaign.core import PARTICIPANTS
+from benchmarks.scripts.runtime.io import sha256_file
 from benchmarks.scripts.workflow.matrix import (
     WorkflowMatrixError,
     load_workflow_matrix,
@@ -60,14 +60,6 @@ def _require_clean_worktree(root: Path) -> None:
     changes = _git_output(root, "status", "--porcelain")
     if changes:
         raise WorkflowError("Complete benchmark workflows require a clean committed worktree")
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _state_path(
@@ -155,7 +147,7 @@ def main() -> None:
             "goal": options.goal,
             "mode": (COMPARATIVE_PROFILE if options.goal == "comparative" else "canonical"),
             "gpu_id": options.gpu_id,
-            "matrix_sha256": _sha256(matrix_path),
+            "matrix_sha256": sha256_file(matrix_path),
             "repository_revision": revision,
             "selections": selection_keys,
             "participants": (

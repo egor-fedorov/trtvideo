@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.runtime.io import read_json_object
+
 PROFILE_PARAMETER_KEYS = (
     "execution_profile",
     "vspipe_requests",
@@ -28,13 +30,7 @@ class ManifestContractError(RuntimeError):
 
 def load_json(path: Path) -> dict[str, Any]:
     """Load a JSON object from benchmark evidence."""
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ManifestContractError(f"Cannot read JSON {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise ManifestContractError(f"Expected a JSON object in {path}")
-    return value
+    return read_json_object(path, error=ManifestContractError)
 
 
 def artifact_path(root: Path, value: Any, *, label: str) -> Path:

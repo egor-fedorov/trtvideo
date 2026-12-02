@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,6 +12,7 @@ from benchmarks.scripts.contracts.manifest import (
     execution_profile,
     load_json,
 )
+from benchmarks.scripts.runtime.io import sha256_file
 from benchmarks.scripts.tuning.contract import Candidate, MeasurementPolicy, TunedCandidate
 
 _CUDA_OOM_MARKERS = (
@@ -46,14 +46,6 @@ class ResourceLimitEvidence:
             "stderr": self.stderr_path,
             "stderr_sha256": self.stderr_sha256,
         }
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _relative(path: Path, root: Path) -> str:
@@ -126,7 +118,7 @@ def detect_cuda_oom(
                 suite_path=_relative(resolved_suite, resolved_root),
                 run_manifest_path=_relative(manifest_path, resolved_root),
                 stderr_path=_relative(stderr_path, resolved_root),
-                stderr_sha256=_sha256(stderr_path),
+                stderr_sha256=sha256_file(stderr_path),
             )
     return None
 

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from typing import Any
+
+from benchmarks.scripts.runtime.io import read_json_object
 
 
 class CompetitorError(RuntimeError):
@@ -14,13 +15,7 @@ class CompetitorError(RuntimeError):
 
 def load_json(path: Path) -> dict[str, Any]:
     """Load a JSON object with a benchmark-specific error."""
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise CompetitorError(f"Cannot read JSON {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise CompetitorError(f"Expected a JSON object in {path}")
-    return value
+    return read_json_object(path, error=CompetitorError)
 
 
 def implementation_config(config: dict[str, Any], name: str) -> dict[str, Any]:
