@@ -205,7 +205,12 @@ and stderr SHA256 are retained in `search-state.json`; the selector independentl
 revalidates the profile, stage policy, artifact paths, and OOM signature. Valid
 stream counts before a directly encountered ceiling must be contiguous. When an
 early-stop sentinel reaches the ceiling, the preceding decline must still satisfy
-the declared patience rule. Any non-OOM candidate failure remains fatal.
+the declared patience rule. If the measured process exits before one sampling
+interval elapses, its own hashed CUDA OOM stderr can still establish a ceiling
+when complete, clean NVML readings bracket the process and only the in-process
+readings are missing. This does not yield FPS or energy evidence. Missing
+boundaries, isolation failures, or thermal slowdown still invalidate the attempt.
+Any non-OOM candidate failure remains fatal.
 
 Stage 2 measures the shortlist from scratch; reconnaissance measurements are
 not reused in its statistics. Every candidate receives three 1000-frame runs

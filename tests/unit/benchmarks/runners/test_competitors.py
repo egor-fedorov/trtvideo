@@ -351,3 +351,10 @@ def test_command_pipeline_observes_vspipe_progress(tmp_path: Path) -> None:
     assert result.process_started_ns <= result.first_frame_completed_ns
     assert result.first_frame_completed_ns <= result.producer_finished_ns
     assert result.producer_finished_ns <= result.process_finished_ns
+
+
+@pytest.mark.parametrize("field", ["idle_seconds", "spread_threshold", "max_relative_spread"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_shared_parameters_reject_nonfinite_overrides(field, value):
+    with pytest.raises(CompetitorError):
+        benchmark_parameters(common_args(**{field: value}), manifest())

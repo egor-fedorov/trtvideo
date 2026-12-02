@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 
@@ -381,3 +382,13 @@ def test_canonical_runner_can_skip_bitrate_validation_for_smoke() -> None:
     config = workload_config(args, manifest)
 
     assert config.validate_bitrate is False
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_product_benchmark_rejects_nonfinite_parameters(tmp_path, value):
+    with pytest.raises(BenchmarkError, match="bitrate"):
+        validate_config(config(tmp_path, bitrate_mbps=value))
+    with pytest.raises(BenchmarkError, match="idle"):
+        validate_config(replace(config(tmp_path), idle_seconds=value))
+    with pytest.raises(ValueError, match="idle_seconds"):
+        SuitePolicy(1, 0, 0, value).validate()

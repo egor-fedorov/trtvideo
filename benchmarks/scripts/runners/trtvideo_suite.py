@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.contracts.engine import load_engine_contract
+from benchmarks.scripts.contracts.numbers import is_finite_number
 from benchmarks.scripts.runtime.environment import (
     collect_environment,
     sanitize_command,
@@ -75,11 +76,11 @@ def validate_config(config: BenchmarkConfig) -> None:
         raise BenchmarkError("--runs must be positive and --extra-runs cannot be negative")
     if not 0 <= config.spread_threshold < 1:
         raise BenchmarkError("--spread-threshold must be in the range [0, 1)")
-    if config.idle_seconds < 0:
-        raise BenchmarkError("--idle-seconds cannot be negative")
+    if not is_finite_number(config.idle_seconds) or config.idle_seconds < 0:
+        raise BenchmarkError("--idle-seconds must be finite and non-negative")
     if config.sample_interval_ms <= 0:
         raise BenchmarkError("--nvml-sample-ms must be greater than zero")
-    if config.bitrate_mbps is None or config.bitrate_mbps <= 0:
+    if not is_finite_number(config.bitrate_mbps) or config.bitrate_mbps <= 0:
         raise BenchmarkError("Benchmark requires explicit positive --bitrate-mbps")
     if (config.workload_manifest is None) != (config.variant is None):
         raise BenchmarkError("--workload-manifest and --variant must be used together")

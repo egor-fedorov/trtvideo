@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,8 @@ from benchmarks.scripts.contracts.manifest import (
     execution_profile,
     load_json,
 )
-from benchmarks.scripts.runtime.io import sha256_file
+from benchmarks.scripts.contracts.numbers import is_finite_number
+from benchmarks.scripts.runtime.nvml import BOUNDARY_ONLY_ERRORS
 from benchmarks.scripts.tuning.contract import Candidate, MeasurementPolicy, TunedCandidate
 
 _CUDA_OOM_MARKERS = (
@@ -59,6 +61,33 @@ def _contains_cuda_oom(stderr: str) -> bool:
     )
 
 
+def _only_missed_sampling_tick(
+    measured: dict[str, Any], manifest: dict[str, Any], interval_ms: object
+) -> bool:
+    metrics = measured.get("metrics", {})
+    nvml = metrics.get("nvml", {})
+    wall = metrics.get("wall_time_sec")
+    # Never waive a benchmark failure other than the consequences of early exit.
+    expected_errors = BOUNDARY_ONLY_ERRORS | {
+        f"Measured process exited with code {measured.get('returncode')}",
+        "Measured output was not created",
+    }
+    return (
+        nvml.get("valid") is False
+        and nvml.get("clean_boundaries_only") is True
+        and set(nvml.get("errors", [])) == BOUNDARY_ONLY_ERRORS
+        and is_finite_number(wall)
+        and is_finite_number(interval_ms)
+        and 0 < wall * 1000 < interval_ms
+        and manifest.get("status") == "invalid"
+        and not manifest.get("reproducibility", {}).get("errors")
+        and all(
+            err in expected_errors or err.startswith("Lifecycle timing:")
+            for err in manifest.get("errors", [])
+        )
+    )
+
+
 def detect_cuda_oom(
     *,
     root: Path,
@@ -73,7 +102,7 @@ def detect_cuda_oom(
     runs = suite.get("runs")
     if not isinstance(runs, list):
         return None
-    manifests = []
+    evidence = None
     for index, run in enumerate(runs, 1):
         if not isinstance(run, dict):
             return None
@@ -86,41 +115,43 @@ def detect_cuda_oom(
             return None
         manifest = load_json(manifest_path)
         errors = manifest.get("errors", [])
-        nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml", {})
-        if nvml.get("valid") is False or any(
-            "throttle" in str(error).casefold() or "thermal" in str(error).casefold()
-            for error in errors
+        if any("throttle" in str(err).lower() or "thermal" in str(err).lower() for err in errors):
+            return None
+        measured = manifest.get("measured") or {}
+        if measured and measured.get("metrics", {}).get("nvml", {}).get("valid") is not True:
+            interval = suite.get("parameters", {}).get("nvml_sample_interval_ms")
+            if not _only_missed_sampling_tick(measured, manifest, interval):
+                return None
+        if manifest.get("status") == "valid":
+            continue
+        if manifest.get("status") != "invalid" or evidence is not None:
+            return None
+        artifact_name = "measured_stderr" if measured else "warmup_stderr"
+        if measured and (
+            type(measured.get("returncode")) is not int or measured["returncode"] == 0
         ):
             return None
-        manifests.append((manifest_path, manifest))
-    for manifest_path, manifest in manifests:
-        if manifest.get("status") != "invalid":
-            continue
         artifacts = manifest.get("artifacts")
         if not isinstance(artifacts, dict):
-            continue
-        for artifact_name in ("warmup_stderr", "measured_stderr"):
-            value = artifacts.get(artifact_name)
-            if not isinstance(value, str):
-                continue
-            stderr_path = artifact_path(
-                resolved_root,
-                value,
-                label=f"resource-limit {artifact_name}",
-            )
-            if stderr_path.parent != manifest_path.parent or not stderr_path.is_file():
-                continue
-            stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
-            if not _contains_cuda_oom(stderr):
-                continue
-            return ResourceLimitEvidence(
-                kind="cuda-out-of-memory",
-                suite_path=_relative(resolved_suite, resolved_root),
-                run_manifest_path=_relative(manifest_path, resolved_root),
-                stderr_path=_relative(stderr_path, resolved_root),
-                stderr_sha256=sha256_file(stderr_path),
-            )
-    return None
+            return None
+        value = artifacts.get(artifact_name)
+        if not isinstance(value, str):
+            return None
+        stderr_path = artifact_path(resolved_root, value, label=f"resource-limit {artifact_name}")
+        expected_name = "measured.stderr.log" if measured else "warmup.stderr.log"
+        if stderr_path != manifest_path.parent / expected_name or not stderr_path.is_file():
+            return None
+        stderr = stderr_path.read_bytes()
+        if not _contains_cuda_oom(stderr.decode("utf-8", errors="replace")):
+            return None
+        evidence = ResourceLimitEvidence(
+            kind="cuda-out-of-memory",
+            suite_path=_relative(resolved_suite, resolved_root),
+            run_manifest_path=_relative(manifest_path, resolved_root),
+            stderr_path=_relative(stderr_path, resolved_root),
+            stderr_sha256=hashlib.sha256(stderr).hexdigest(),
+        )
+    return evidence
 
 
 def validate_cuda_oom_record(

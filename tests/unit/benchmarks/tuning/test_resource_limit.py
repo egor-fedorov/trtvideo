@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.runtime.nvml import NvmlSample, summarize_samples
 from benchmarks.scripts.tuning.resource_limit import detect_cuda_oom
 
 
@@ -105,3 +107,88 @@ def test_cuda_oom_does_not_hide_concurrent_thermal_failure(tmp_path) -> None:
     manifest["errors"] = ["Invalid throttle reasons observed: sw_thermal_slowdown"]
     _write_json(manifest_path, manifest)
     assert detect_cuda_oom(root=tmp_path, suite_path=suite_path) is None
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "no-baseline",
+        "no-post",
+        "thermal",
+        "accounting",
+        "busy",
+        "power-policy",
+        "unrelated-stderr",
+        "successful-exit",
+        "long-window",
+        "driver-error",
+        "other-manifest-error",
+        "other-run",
+    ],
+)
+def test_measured_cuda_oom_before_first_tick(tmp_path, fault):
+    signature = "cudaErrorMemoryAllocation"
+    suite_path, warmup_log = _invalid_suite(tmp_path, signature)
+    run = warmup_log.parent
+    log = run / "measured.stderr.log"
+    log.write_text("host allocator failed" if fault == "unrelated-stderr" else signature)
+    baseline = NvmlSample(
+        relative_sec=-0.01,
+        power_w=40,
+        memory_used_mib=100,
+        gpu_utilization_percent=0,
+        memory_utilization_percent=0,
+        temperature_c=50,
+        graphics_clock_mhz=1000,
+        memory_clock_mhz=4000,
+        power_limit_w=350,
+        compute_process_count=0,
+        graphics_process_count=0,
+        throttle_reasons=(),
+    )
+    wall = 0.2 if fault == "long-window" else 0.05
+    post = replace(baseline, relative_sec=wall + 0.01)
+    if fault == "thermal":
+        post = replace(post, throttle_reasons=("sw_thermal_slowdown",))
+    if fault == "power-policy":
+        post = replace(post, power_limit_w=300)
+    if fault == "busy":
+        baseline = replace(baseline, compute_process_count=1)
+    if fault == "accounting":
+        post = replace(post, graphics_process_count=None)
+    samples = ([baseline] if fault != "no-baseline" else []) + (
+        [post] if fault != "no-post" else []
+    )
+    nvml = summarize_samples(samples, wall_time_sec=wall, frames=300)
+    assert not nvml["valid"] and nvml["power"]["energy_j"] is None
+    if fault == "driver-error":
+        nvml["errors"].append("NVML driver error")
+    manifest = json.loads((run / "manifest.json").read_text())
+    manifest["artifacts"]["measured_stderr"] = str(log.relative_to(tmp_path))
+    manifest["measured"] = {
+        "returncode": 0 if fault == "successful-exit" else 1,
+        "metrics": {"wall_time_sec": wall, "nvml": nvml},
+    }
+    manifest["errors"] = [
+        "Measured process exited with code 1",
+        "Measured output was not created",
+        *nvml["errors"],
+    ]
+    if fault == "other-manifest-error":
+        manifest["errors"].append("Other infrastructure failure")
+    _write_json(run / "manifest.json", manifest)
+    suite = json.loads(suite_path.read_text())
+    suite["parameters"] = {"nvml_sample_interval_ms": 100}
+    if fault == "other-run":
+        other = run.parent / "run-02/manifest.json"
+        _write_json(other, {"status": "invalid", "errors": ["NVML failed"]})
+        suite["runs"].append({"manifest": str(other.relative_to(tmp_path))})
+    _write_json(suite_path, suite)
+    evidence = detect_cuda_oom(root=tmp_path, suite_path=suite_path)
+    if fault is None:
+        assert evidence is not None
+        assert evidence.stderr_path == str(log.relative_to(tmp_path))
+        assert evidence.stderr_sha256 == hashlib.sha256(log.read_bytes()).hexdigest()
+    else:
+        assert evidence is None

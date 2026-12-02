@@ -173,7 +173,9 @@ The test builds temporary identity engines for 854x480 and 1280x480, copies a
 known pattern respecting the actual buffer pitches, and requires an exact match
 before encoding. FP32, true FP16, and mixed input/output types must all pass on
 the production image; a non-linear HWC output must be rejected. This test is
-separate from the GPU-free `make check` gate.
+separate from the GPU-free `make check` gate. The production release gate also
+runs `check_engine_io_count.py`: a one-input/one-output ONNX must build, while
+extra inputs or outputs must produce a diagnostic on stderr and no engine.
 
 `tests/gpu/check_sdr_color.py` uses the same production-image command as
 `check_binding_strides.py`. In addition to color patches and H.264/HEVC

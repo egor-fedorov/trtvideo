@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.numbers import is_finite_number
+
 _UTC = timezone.utc  # noqa: UP017 - campaign orchestration supports host Python 3.10.
 
 IMPLEMENTATIONS = {
@@ -180,10 +182,15 @@ class CampaignEvent:
             raise CampaignEventError("Campaign event indexes must be positive")
         if self.status not in {"completed", "failed"}:
             raise CampaignEventError(f"Invalid campaign event status: {self.status}")
-        if self.required_idle_seconds < 0 or self.observed_idle_seconds < 0:
-            raise CampaignEventError("Campaign event idle durations cannot be negative")
-        if self.duration_seconds < 0:
-            raise CampaignEventError("Campaign event duration cannot be negative")
+        if not all(
+            is_finite_number(t) and t >= 0
+            for t in (self.required_idle_seconds, self.observed_idle_seconds)
+        ):
+            raise CampaignEventError(
+                "Campaign event idle durations must be finite and non-negative"
+            )
+        if not is_finite_number(self.duration_seconds) or self.duration_seconds < 0:
+            raise CampaignEventError("Campaign event duration must be finite and non-negative")
         parse_timestamp(self.started_at_utc)
         parse_timestamp(self.finished_at_utc)
         if self.schema_version == 2:

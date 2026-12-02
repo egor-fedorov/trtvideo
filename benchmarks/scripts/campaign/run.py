@@ -22,6 +22,7 @@ from benchmarks.scripts.campaign.core import (
     validate_event_prefix,
     write_campaign_config,
 )
+from benchmarks.scripts.contracts.numbers import is_finite_number
 
 _UTC = timezone.utc  # noqa: UP017 - campaign orchestration supports host Python 3.10.
 
@@ -158,8 +159,8 @@ def run_campaign(
     run_round: RoundRunner,
     aggregate: Callable[[bool], int],
 ) -> int:
-    if idle_seconds < 0:
-        raise CampaignRunError("idle-seconds cannot be negative")
+    if not is_finite_number(idle_seconds) or idle_seconds < 0:
+        raise CampaignRunError("idle-seconds must be finite and non-negative")
     events_path = campaign_dir / EVENT_LOG_NAME
     config_path = campaign_dir / CONFIG_NAME
     if config_path.exists():

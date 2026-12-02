@@ -49,29 +49,26 @@ def read_verified_json(
     return _json_object(data, path, error)
 
 
+def _serialize(value: dict[str, Any]) -> str:
+    return json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n"
+
+
 def write_json(path: Path, value: dict[str, Any]) -> None:
     """Write deterministic human-readable JSON."""
+    data = _serialize(value)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as output:
-        json.dump(value, output, indent=2, sort_keys=True)
-        output.write("\n")
+    path.write_text(data, encoding="utf-8")
 
 
 def write_json_target(value: dict[str, Any], target: str | None) -> None:
     """Write a plan to a file or stdout; a missing target defaults to stdout."""
     if target is None or target == "-":
-        json.dump(value, sys.stdout, indent=2, sort_keys=True)
-        sys.stdout.write("\n")
+        sys.stdout.write(_serialize(value))
         return
     write_json(Path(target), value)
 
 
 def write_summary_target(path: str | None, summary: dict[str, Any]) -> None:
     """Optionally mirror a canonical suite summary to a file or stdout."""
-    if path is None:
-        return
-    if path == "-":
-        json.dump(summary, sys.stdout, indent=2, sort_keys=True)
-        sys.stdout.write("\n")
-        return
-    write_json(Path(path), summary)
+    if path is not None:
+        write_json_target(summary, path)
