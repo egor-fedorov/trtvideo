@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
 from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
     artifact_path,
@@ -62,16 +63,28 @@ def _contains_cuda_oom(stderr: str) -> bool:
 
 
 def _only_missed_sampling_tick(
-    measured: dict[str, Any], manifest: dict[str, Any], interval_ms: object
+    measured: dict[str, Any], manifest: dict[str, Any], interval_ms: object, output_path: str
 ) -> bool:
     metrics = measured.get("metrics", {})
     nvml = metrics.get("nvml", {})
     wall = metrics.get("wall_time_sec")
     # Never waive a benchmark failure other than the consequences of early exit.
-    expected_errors = BOUNDARY_ONLY_ERRORS | {
+    expected_errors = {
+        *BOUNDARY_ONLY_ERRORS,
         f"Measured process exited with code {measured.get('returncode')}",
         "Measured output was not created",
     }
+    validation = measured.get("validation")
+    output = measured.get("output")
+    if (
+        isinstance(validation, dict)
+        and validation.get("valid") is False
+        and validation.get("errors") == [INCOMPLETE_MP4]
+        and isinstance(output, dict)
+        and output.get("kind") == "output"
+        and output.get("path") == output_path
+    ):
+        expected_errors.add(INCOMPLETE_MP4)
     return (
         nvml.get("valid") is False
         and nvml.get("clean_boundaries_only") is True
@@ -120,7 +133,10 @@ def detect_cuda_oom(
         measured = manifest.get("measured") or {}
         if measured and measured.get("metrics", {}).get("nvml", {}).get("valid") is not True:
             interval = suite.get("parameters", {}).get("nvml_sample_interval_ms")
-            if not _only_missed_sampling_tick(measured, manifest, interval):
+            output_path = (
+                manifest_path.with_name("output.mp4").relative_to(resolved_root).as_posix()
+            )
+            if not _only_missed_sampling_tick(measured, manifest, interval, output_path):
                 return None
         if manifest.get("status") == "valid":
             continue

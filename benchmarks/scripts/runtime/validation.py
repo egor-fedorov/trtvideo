@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import math
 import subprocess
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
 from trtvideo.video.inspection import (
     first_invalid_timestamp,
     video_packets_command,
@@ -18,6 +19,10 @@ from trtvideo.video.inspection import (
 
 class OutputValidationError(RuntimeError):
     """Raised when FFmpeg cannot inspect a benchmark output."""
+
+
+class _UnfinalizedMP4(OutputValidationError):
+    """The muxer did not finish writing an MP4 header."""
 
 
 @dataclass(frozen=True)
@@ -46,7 +51,23 @@ def _run_json_command(command: list[str]) -> dict[str, Any]:
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         detail = result.stderr.strip() or f"exit code {result.returncode}"
-        raise OutputValidationError(f"Command failed: {' '.join(command)}: {detail}")
+        message = f"Command failed: {' '.join(command)}: {detail}"
+        lines = detail.splitlines()
+        if (
+            command[-1].endswith(".mp4")
+            and len(lines) == 2
+            and lines[0].startswith("[mov,")
+            and lines[0].endswith("] moov atom not found")
+            and lines[1] == f"{command[-1]}: Invalid data found when processing input"
+        ):
+            # A corrupt non-video file named *.mp4 can produce the same stderr.
+            try:
+                with Path(command[-1]).open("rb") as source:
+                    if source.read(8)[4:] == b"ftyp":
+                        raise _UnfinalizedMP4(message)
+            except OSError as exc:
+                raise OutputValidationError(f"{message}; cannot read header: {exc}") from exc
+        raise OutputValidationError(message)
     try:
         value = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
@@ -305,6 +326,8 @@ def validate_output_probe(
 def validate_output(path: Path, contract: OutputContract) -> dict[str, Any]:
     """Run full decode/probe validation for a benchmark output."""
     try:
+        if path.suffix == ".mp4" and path.is_file() and path.stat().st_size == 0:
+            raise _UnfinalizedMP4("MP4 output is empty")
         probe, packets, decode_error = probe_output(path)
     except OutputValidationError as exc:
         return {
@@ -312,11 +335,22 @@ def validate_output(path: Path, contract: OutputContract) -> dict[str, Any]:
             "contract": asdict(contract),
             "checks": {},
             "observed": {},
-            "errors": [str(exc)],
+            "errors": [INCOMPLETE_MP4] if isinstance(exc, _UnfinalizedMP4) else [str(exc)],
+            **({"details": [str(exc)]} if isinstance(exc, _UnfinalizedMP4) else {}),
         }
-    return validate_output_probe(
+    result = validate_output_probe(
         probe,
         packets,
         contract=contract,
         decode_error=decode_error,
     )
+    # A finalized prefix must meet the *same* media contract at its actual length.
+    frames = probe.get("decoded_video_frames")
+    if path.suffix == ".mp4" and type(frames) is int and 0 < frames < contract.frames:
+        prefix = validate_output_probe(
+            probe, packets, contract=replace(contract, frames=frames), decode_error=decode_error
+        )
+        if prefix["valid"]:
+            result["details"] = result["errors"]
+            result["errors"] = [INCOMPLETE_MP4]
+    return result

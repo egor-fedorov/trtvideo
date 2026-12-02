@@ -9,6 +9,8 @@ from typing import Any
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_object
 
+INCOMPLETE_MP4 = "MP4 output was not completed"
+
 
 class CompetitorError(RuntimeError):
     """Raised when an external benchmark contract is invalid."""

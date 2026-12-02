@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
 from benchmarks.scripts.runtime.nvml import NvmlSample, summarize_samples
+from benchmarks.scripts.runtime.validation import OutputContract, validate_output
+from benchmarks.scripts.runtime.video_suite import asset_record
 from benchmarks.scripts.tuning.resource_limit import detect_cuda_oom
 
 
@@ -127,7 +130,8 @@ def test_cuda_oom_does_not_hide_concurrent_thermal_failure(tmp_path) -> None:
         "other-run",
     ],
 )
-def test_measured_cuda_oom_before_first_tick(tmp_path, fault):
+@pytest.mark.parametrize("output_exists", [False, True])
+def test_measured_cuda_oom_before_first_tick(tmp_path, fault, output_exists):
     signature = "cudaErrorMemoryAllocation"
     suite_path, warmup_log = _invalid_suite(tmp_path, signature)
     run = warmup_log.parent
@@ -170,9 +174,18 @@ def test_measured_cuda_oom_before_first_tick(tmp_path, fault):
         "returncode": 0 if fault == "successful-exit" else 1,
         "metrics": {"wall_time_sec": wall, "nvml": nvml},
     }
+    media_errors = ["Measured output was not created"]
+    if output_exists:
+        output = run / "output.mp4"
+        output.touch()
+        validation = validate_output(output, OutputContract(1280, 720, "24", 300))
+        assert not validation["valid"] and validation["errors"] == [INCOMPLETE_MP4]
+        manifest["measured"]["validation"] = validation
+        manifest["measured"]["output"] = asset_record("output", output, tmp_path)
+        media_errors = validation["errors"]
     manifest["errors"] = [
         "Measured process exited with code 1",
-        "Measured output was not created",
+        *media_errors,
         *nvml["errors"],
     ]
     if fault == "other-manifest-error":
@@ -190,5 +203,9 @@ def test_measured_cuda_oom_before_first_tick(tmp_path, fault):
         assert evidence is not None
         assert evidence.stderr_path == str(log.relative_to(tmp_path))
         assert evidence.stderr_sha256 == hashlib.sha256(log.read_bytes()).hexdigest()
+        if output_exists:
+            manifest["measured"]["output"]["path"] = "run-02/output.mp4"
+            _write_json(run / "manifest.json", manifest)
+            assert detect_cuda_oom(root=tmp_path, suite_path=suite_path) is None
     else:
         assert evidence is None

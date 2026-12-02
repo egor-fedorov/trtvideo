@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
 from benchmarks.scripts.quality.product_output import (
     ProductOutputError,
     compare_product_outputs,
@@ -12,6 +13,7 @@ from benchmarks.scripts.quality.product_output import (
     run_metrics,
 )
 from benchmarks.scripts.runtime.environment import sha256_file
+from benchmarks.scripts.runtime.validation import OutputContract, validate_output
 
 pytestmark = pytest.mark.docker
 
@@ -37,6 +39,15 @@ def reference(tmp_path: Path) -> Path:
         check=True,
     )
     return path
+
+
+def test_unfinalized_mp4_is_reported_as_incomplete(reference):
+    data = reference.read_bytes()
+    moov = data.rindex(b"moov") - 4
+    reference.write_bytes(data[:moov])
+    validation = validate_output(reference, OutputContract(96, 64, "12", 12))
+    assert not validation["valid"] and validation["errors"] == [INCOMPLETE_MP4]
+    assert "moov atom not found" in validation["details"][0]
 
 
 @pytest.mark.parametrize("identical", [True, False])

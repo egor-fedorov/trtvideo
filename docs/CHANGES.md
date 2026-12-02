@@ -209,8 +209,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Tuned confirmation excludes a candidate with verified excessive spread
   without aborting healthy alternatives. A proven OOM in the CUDA Graph
   probe or before the first in-process NVML sample is retained without an FPS
-  point; the latter requires clean boundary samples. Resume preserves unrecorded smoke
-  attempts and reuses verified winner-quality stages.
+  point; the latter requires clean boundary samples and can leave an incomplete
+  MP4. Invalid media alone never proves OOM. Resume preserves unrecorded
+  smoke attempts and reuses verified winner-quality stages.
 - Ignore embedded cover art when selecting the source video for inference,
   compatibility input preparation, packet counts and full-decode checks.
   Compatibility reports accept full-range SDR H.264 with matching range tags.
