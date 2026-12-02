@@ -34,6 +34,10 @@ class NvmlSample:
     throttle_reasons: tuple[str, ...] | None
 
 
+_NO_INTERIOR_POWER = "No NVML power reading inside the measured process"
+_NO_UTILIZATION = "NVML GPU utilization sampling is unavailable"
+BOUNDARY_ONLY_ERRORS = frozenset({_NO_INTERIOR_POWER, _NO_UTILIZATION})
+
 _THROTTLE_CONSTANTS = {
     "gpu_idle": "nvmlClocksThrottleReasonGpuIdle",
     "applications_clocks_setting": "nvmlClocksThrottleReasonApplicationsClocksSetting",
@@ -120,7 +124,7 @@ def summarize_samples(
     if not sufficient_power:
         errors.append("NVML power sampling requires at least two distinct observed power samples")
     if not any(s.power_w is not None for s in interior):
-        errors.append("No NVML power reading inside the measured process")
+        errors.append(_NO_INTERIOR_POWER)
         sufficient_power = False
     if bounded[0].power_w is None or bounded[-1].power_w is None:
         errors.append("NVML power readings do not cover the measurement boundaries")
@@ -240,10 +244,19 @@ def summarize_samples(
     if not temperatures:
         errors.append("NVML temperature sampling is unavailable")
     if not gpu_utilizations:
-        errors.append("NVML GPU utilization sampling is unavailable")
+        errors.append(_NO_UTILIZATION)
     if not graphics_clocks or not memory_clocks:
         errors.append("NVML clock sampling is unavailable")
+    # A CUDA OOM can exit between ticks. Record positive boundary evidence, not a
+    # substitute energy estimate. Missing counters or a concurrent fault veto it.
+    clean_boundaries_only = (
+        bool(before_start and after_end)
+        and not interior
+        and set(errors) == BOUNDARY_ONLY_ERRORS
+        and all(value is not None for sample in observed for value in asdict(sample).values())
+    )
     return {
+        **({"clean_boundaries_only": True} if clean_boundaries_only else {}),
         "valid": not errors,
         "errors": errors,
         "sample_count": len(observed),
