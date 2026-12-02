@@ -61,8 +61,10 @@ creates the only production orchestrator, `NvcodecPipeline`:
 7. Initialize NVDEC, NVENC, and reusable CV-CUDA buffers.
 8. Process frames, emit interval progress, and write timestamped NVENC packets
    to a private video-only MP4 (`TimedVideoTrack`).
-9. Drain NVENC, check packet accounting, and close that track. FFmpeg then
-   stream-copies it with the source's non-video streams into the staged container.
+9. Drain NVENC, check packet accounting, release the encoder and source decoder,
+   then close the track. HDR light measurement, when required, opens a decoder
+   for that finished track rather than keeping two decoder sessions alive.
+   FFmpeg stream-copies the track with the source's non-video streams into the staged container.
 10. Probe the staged output and verify track properties and any applicable
     geometry or HDR contract. After cleanup, atomically replace the destination.
 11. Emit the final summary and any requested profile or completion report.

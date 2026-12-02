@@ -8,8 +8,8 @@ from functools import cache
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
+from trtvideo.runtime.cleanup import release_after
 from trtvideo.video.color import ColorContractError
-from trtvideo.video.hdr import release_after
 
 if TYPE_CHECKING:
     from cuda.bindings import driver, nvrtc
@@ -117,7 +117,7 @@ class HdrKernels:
     def close(self) -> None:
         from cuda.bindings import driver
 
-        if self.module is not None:
-            _checked(driver.cuModuleUnload(self.module), "cuModuleUnload")
-            self.module = None
-            self.functions.clear()
+        module, self.module = self.module, None
+        self.functions.clear()
+        if module is not None:
+            _checked(driver.cuModuleUnload(module), "cuModuleUnload")

@@ -1,7 +1,5 @@
 """Explicit HDR input and model contracts. No native libraries are imported here."""
 
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -13,21 +11,6 @@ HdrMode = Literal["preserve", "tonemap"]
 PQ = "smpte2084"
 HLG = "arib-std-b67"
 BT709 = ColorTags("tv", "bt709", "bt709", "bt709")
-
-
-@contextmanager
-def release_after(release: Callable[[], object]) -> Generator[None, None, None]:
-    """Report cleanup errors without hiding the HDR operation that failed."""
-    try:
-        yield
-    except BaseException as error:
-        try:
-            release()
-        except Exception as cleanup_error:
-            error.add_note(f"HDR cleanup also failed: {cleanup_error}")
-        raise
-    else:
-        release()
 
 
 @dataclass(frozen=True, slots=True)

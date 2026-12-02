@@ -1,6 +1,7 @@
 """HDR resource ownership and diagnostics without loading any native libraries."""
 
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -53,7 +54,7 @@ def test_light_buffer_ownership(monkeypatch, fail_alloc, fail_reset):
     proc.runtime = Mock(output_w=16, output_h=16)
     proc.kernels = Mock(stream=13)
     with (
-        patch.object(proc, "_finished_frames", return_value=iter(())),
+        patch.object(proc, "_finished_frames", return_value=nullcontext(iter(()))),
         pytest.raises(ColorContractError) as exc,
     ):
         proc.measure_light(Path("unused"), 0)
@@ -100,6 +101,39 @@ def test_no_module_acquired_when_surface_setup_fails(monkeypatch):
     ):
         hdr_processor.HdrFrameProcessor(model, Mock(mode="preserve"), 0)
     acquire.assert_not_called()
+
+
+def test_failed_unload_does_not_reuse_or_unload_a_stale_handle(monkeypatch):
+    driver = Mock()
+    driver.cuModuleUnload.return_value = (7,)
+    monkeypatch.setitem(sys.modules, "cuda.bindings", SimpleNamespace(driver=driver))
+    k = object.__new__(hdr_kernels.HdrKernels)
+    k.module, k.functions = object(), {"light_frame": object()}
+    with pytest.raises(ColorContractError, match="cuModuleUnload"):
+        k.close()
+    assert k.module is None and not k.functions
+    k.close()
+    driver.cuModuleUnload.assert_called_once()
+
+
+def test_failed_light_pass_releases_batch_before_ending_the_decoder(monkeypatch):
+    calls = Mock()
+    nvc = SimpleNamespace(ThreadedDecoder=lambda *a, **k: calls.decoder, OutputColorType=Mock())
+    monkeypatch.setitem(sys.modules, "PyNvVideoCodec", nvc)
+    calls.decoder.get_batch_frames.return_value = [object(), object()]
+    proc = object.__new__(hdr_processor.HdrFrameProcessor)
+    proc.gpu, proc.runtime = 0, calls.runtime
+    with (
+        pytest.raises(RuntimeError, match="frame failed"),
+        proc._finished_frames(Path("fake")) as frames,
+    ):
+        next(frames)
+        raise RuntimeError("frame failed")
+    assert calls.mock_calls == [
+        call.decoder.get_batch_frames(8),
+        call.runtime.synchronize(),
+        call.decoder.end(),
+    ]
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,7 @@ from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.runtime.errors import EngineError
 from trtvideo.video.color import ColorTags
 from trtvideo.video.hdr import BT709, PQ, HdrContract
+from trtvideo.video.hevc_hdr import StaticHdr
 from trtvideo.video.metadata import VideoMetadata
 
 INFO = VideoMetadata(320, 192, 24, "24/1", 10, pix_fmt="yuv420p", time_base=Fraction(1, 24))
@@ -107,3 +108,71 @@ def test_run_preserves_processing_error_and_existing_output_if_cleanup_fails(tmp
     track.close.assert_called_once_with()
     assert config.output_path.read_bytes() == b"previous"
     assert set(tmp_path.iterdir()) == {config.engine_path, config.input_path, config.output_path}
+
+
+@pytest.mark.parametrize("with_light", [False, True])
+def test_finalize_releases_drained_codecs_before_postprocessing(tmp_path, monkeypatch, with_light):
+    pipeline = nvcodec.NvcodecPipeline(
+        ProcessConfig(
+            tmp_path / "engine",
+            tmp_path / "in.mp4",
+            tmp_path / "out.mp4",
+            hdr_mode="preserve",
+            codec="hevc",
+            quiet=True,
+        )
+    )
+    pipeline._info = INFO
+    pipeline._hdr = HdrContract("preserve", ColorTags("tv", "bt2020nc", PQ, "bt2020"), "left")
+    pipeline._color = pipeline._hdr.output
+    pipeline._track_path = tmp_path / "track.mp4"
+    pipeline._working_output_path = tmp_path / "staged.mp4"
+    pipeline._runtime_engine = Mock(output_w=320, output_h=192)
+    calls = Mock()
+    pipeline._decoder, pipeline._encoder = calls.decoder, calls.encoder
+    pipeline._track, pipeline._timeline = calls.track, calls.timeline
+    calls.timeline.first, calls.timeline.end = 0, 100
+    proc = pipeline._frame_processor = Mock(spec=nvcodec.HdrFrameProcessor)
+
+    def postprocess(*args, **kwargs):
+        assert pipeline._decoder is None and pipeline._encoder is None and pipeline._track is None
+        assert [c[0] for c in calls.mock_calls] == [
+            "encoder.EndEncode",
+            "timeline.receive",
+            "timeline.check_complete",
+            "decoder.end",
+            "track.close",
+        ]
+        raise RuntimeError("reached postprocessing")
+
+    if with_light:
+        pipeline._static_hdr = StaticHdr(light=(1000, 200))
+        proc.measure_light.side_effect = postprocess
+    monkeypatch.setattr(nvcodec, "remux_track", postprocess)
+    with pytest.raises(RuntimeError, match="reached postprocessing"):
+        pipeline._finalize()
+    assert proc.measure_light.call_count == int(with_light)
+    pipeline._cleanup()
+    calls.decoder.end.assert_called_once()
+
+
+def test_cleanup_attempts_every_release_once_and_preserves_first_error(tmp_path):
+    pipeline = nvcodec.NvcodecPipeline(
+        ProcessConfig(tmp_path / "engine", tmp_path / "in", tmp_path / "out")
+    )
+    track = pipeline._track = Mock()
+    track.close.side_effect = OSError("track failed")
+    decoder = pipeline._decoder = Mock()
+    decoder.end.side_effect = RuntimeError("decoder failed")
+    proc = pipeline._frame_processor = Mock(spec=nvcodec.HdrFrameProcessor)
+    proc.close.side_effect = RuntimeError("processor failed")
+    with pytest.raises(OSError, match="track failed") as raised:
+        pipeline._cleanup()
+    assert raised.value.__notes__ == [
+        "Cleanup also failed: decoder failed",
+        "Cleanup also failed: processor failed",
+    ]
+    pipeline._cleanup()
+    track.close.assert_called_once()
+    decoder.end.assert_called_once()
+    proc.close.assert_called_once()
