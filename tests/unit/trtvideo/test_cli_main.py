@@ -64,6 +64,39 @@ def test_public_demo_help_needs_no_model_tools(monkeypatch, capsys) -> None:
     assert "usage: trtvideo demo" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("command", "option"),
+    [
+        ("export-onnx", "--conformance-report"),
+        ("prepare-onnx", "--precision"),
+        ("build-engine", "--min-shape"),
+        ("prepare-compatibility-input", "--source-cache"),
+    ],
+)
+def test_tool_help_is_discoverable_without_native_dependencies(command, option, capsys):
+    for arguments in (["--help"], [command, "--help"]):
+        with pytest.raises(SystemExit) as exc:
+            main(arguments)
+        assert exc.value.code == 0
+        captured = capsys.readouterr()
+        assert command in captured.out and not captured.err
+    assert f"usage: trtvideo {command} " in captured.out
+    assert option in captured.out
+
+
+@pytest.mark.parametrize("command", ["export-onnx", "prepare-onnx", "build-engine"])
+def test_missing_source_only_writes_to_stderr(command, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("trtvideo.cli.export_onnx.missing_export_modules", lambda: [])
+    missing = str(tmp_path / "missing")
+    args = ["--model-path", missing] if command == "export-onnx" else [missing]
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--quiet", *args])
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "ERROR:" in captured.err and missing in captured.err
+
+
 def test_dispatcher_routes_doctor_arguments(monkeypatch) -> None:
     received: list[str] = []
 

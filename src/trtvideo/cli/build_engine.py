@@ -15,7 +15,7 @@ import json
 import os
 import shlex
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -51,22 +51,25 @@ def _load_tensorrt() -> trt.Logger:
 def parse_shape_arg(value: str) -> ShapeArg:
     """Parse NAME:DIMxDIMx... TensorRT profile shape."""
     if ":" not in value:
-        print(f"ERROR: Invalid shape '{value}'. Expected NAME:DIMxDIMx..., e.g. input:1x3x720x1280")
+        print(
+            f"ERROR: Invalid shape '{value}'. Expected NAME:DIMxDIMx..., e.g. input:1x3x720x1280",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     name, dims_str = value.split(":", 1)
     if not name:
-        print(f"ERROR: Invalid shape '{value}'. Tensor name is empty.")
+        print(f"ERROR: Invalid shape '{value}'. Tensor name is empty.", file=sys.stderr)
         sys.exit(1)
 
     try:
         dims = tuple(int(part) for part in dims_str.lower().split("x"))
     except ValueError:
-        print(f"ERROR: Invalid shape '{value}'. Dimensions must be integers.")
+        print(f"ERROR: Invalid shape '{value}'. Dimensions must be integers.", file=sys.stderr)
         sys.exit(1)
 
     if not dims or any(dim <= 0 for dim in dims):
-        print(f"ERROR: Invalid shape '{value}'. Dimensions must be positive.")
+        print(f"ERROR: Invalid shape '{value}'. Dimensions must be positive.", file=sys.stderr)
         sys.exit(1)
 
     return name, dims
@@ -89,7 +92,9 @@ def validate_profile_shapes(
 
     if min_shape is None or opt_shape is None or max_shape is None:
         print(
-            "ERROR: Dynamic profile requires all three flags: --min-shape, --opt-shape, --max-shape"
+            "ERROR: Dynamic profile requires all three flags: "
+            "--min-shape, --opt-shape, --max-shape",
+            file=sys.stderr,
         )
         sys.exit(1)
 
@@ -103,13 +108,15 @@ def validate_profile_shapes(
         name, dims = item
         if name != expected_name:
             print(
-                f"ERROR: {label} uses tensor '{name}', but ONNX input tensor is '{expected_name}'."
+                f"ERROR: {label} uses tensor '{name}', but ONNX input tensor is '{expected_name}'.",
+                file=sys.stderr,
             )
             sys.exit(1)
         if len(dims) != len(input_tensor.shape):
             print(
                 f"ERROR: {label} rank is {len(dims)}, "
-                f"but ONNX input rank is {len(input_tensor.shape)}."
+                f"but ONNX input rank is {len(input_tensor.shape)}.",
+                file=sys.stderr,
             )
             sys.exit(1)
 
@@ -119,7 +126,8 @@ def validate_profile_shapes(
         if not (min_dim <= opt_dim <= max_dim):
             print(
                 f"ERROR: Profile axis {axis} must satisfy min <= opt <= max, "
-                f"got {min_dim} <= {opt_dim} <= {max_dim}."
+                f"got {min_dim} <= {opt_dim} <= {max_dim}.",
+                file=sys.stderr,
             )
             sys.exit(1)
 
@@ -352,28 +360,30 @@ def build_engine(
     builder = trt.Builder(logger)
     network = builder.create_network()
     if network is None:
-        print("  ERROR: Failed to create TensorRT network.")
+        print("  ERROR: Failed to create TensorRT network.", file=sys.stderr)
         return False
     parser = trt.OnnxParser(network, logger)
 
     # Parse ONNX
     print(f"  Parsing ONNX: {onnx_path}")
     if not parser.parse_from_file(str(source)):
+        print("  ERROR: TensorRT could not parse the ONNX graph.", file=sys.stderr)
         for i in range(parser.num_errors):
-            print(f"  ONNX Parse Error: {parser.get_error(i)}")
+            print(f"  ONNX Parse Error: {parser.get_error(i)}", file=sys.stderr)
         return False
     num_inputs, num_outputs = network.num_inputs, network.num_outputs
     if (num_inputs, num_outputs) != (1, 1):
         print(
             "  ERROR: trtvideo requires exactly one input and one output tensor; "
-            f"parsed network has inputs={num_inputs}, outputs={num_outputs}."
+            f"parsed network has inputs={num_inputs}, outputs={num_outputs}.",
+            file=sys.stderr,
         )
         return False
 
     # Builder config
     config = builder.create_builder_config()
     if config is None:
-        print("  ERROR: Failed to create TensorRT builder config.")
+        print("  ERROR: Failed to create TensorRT builder config.", file=sys.stderr)
         return False
     load_timing_cache(config, timing_cache_path, device, fresh_timing_cache)
 
@@ -387,7 +397,9 @@ def build_engine(
     input_tensor = network.get_input(0)
     output_tensor = network.get_output(0)
     if input_tensor is None or output_tensor is None:
-        print("  ERROR: Parsed ONNX network must have an input and an output tensor.")
+        print(
+            "  ERROR: Parsed ONNX network must have an input and an output tensor.", file=sys.stderr
+        )
         return False
     precision = infer_onnx_precision(onnx_path)
     io_precision = _engine_io_precision(input_tensor.dtype, output_tensor.dtype)
@@ -401,40 +413,50 @@ def build_engine(
     profile_shapes = validate_profile_shapes(input_tensor, min_shape, opt_shape, max_shape)
 
     if shape_has_dynamic_dims(input_tensor.shape):
-        print("Video processing with trtvideo requires static shapes, not a dynamic engine.")
+        print(
+            "Video processing with trtvideo requires static shapes, not a dynamic engine.",
+            file=sys.stderr,
+        )
         if profile_shapes is None:
-            print("  ERROR: dynamic ONNX input has no optimization profile.")
-            print("  For an x2 video model at 720p, prepare a static ONNX first:")
-            print(f"    prepare-onnx {shlex.quote(onnx_path)} --size 1280x720 --scale 2")
             print(
-                "  For another TensorRT consumer, supply --min-shape, --opt-shape and --max-shape."
+                "  ERROR: dynamic ONNX input has no optimization profile.\n"
+                "  For an x2 video model at 720p, prepare a static ONNX first:\n"
+                f"    trtvideo prepare-onnx {shlex.quote(onnx_path)} --size 1280x720 --scale 2\n"
+                "  For another TensorRT consumer, supply --min-shape, --opt-shape and --max-shape.",
+                file=sys.stderr,
             )
             return False
 
         profile = builder.create_optimization_profile()
         if profile is None:
-            print("  ERROR: Failed to create TensorRT optimization profile.")
+            print("  ERROR: Failed to create TensorRT optimization profile.", file=sys.stderr)
             return False
         profile_min, profile_opt, profile_max = profile_shapes
         try:
             profile.set_shape(input_tensor.name, profile_min, profile_opt, profile_max)
         except ValueError as exc:
-            print(f"  ERROR: TensorRT rejected the optimization profile shapes: {exc}")
+            print(
+                f"  ERROR: TensorRT rejected the optimization profile shapes: {exc}",
+                file=sys.stderr,
+            )
             return False
         if config.add_optimization_profile(profile) < 0:
-            print("  ERROR: TensorRT rejected the optimization profile.")
+            print("  ERROR: TensorRT rejected the optimization profile.", file=sys.stderr)
             return False
         print(f"  Profile min: {profile_min}")
         print(f"  Profile opt: {profile_opt}")
         print(f"  Profile max: {profile_max}")
     elif profile_shapes is not None:
-        print("  WARNING: Static ONNX input shape detected; ignoring optimization profile.")
+        print(
+            "  WARNING: Static ONNX input shape detected; ignoring optimization profile.",
+            file=sys.stderr,
+        )
 
     # Compile
     serialized_engine = builder.build_serialized_network(network, config)
 
     if serialized_engine is None:
-        print("  ERROR: Compilation failed!")
+        print("  ERROR: Compilation failed!", file=sys.stderr)
         return False
 
     if manifest_path is not None and inspect_onnx_bundle(source).identity() != source_identity:
@@ -482,10 +504,11 @@ def build_engine(
     return True
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> None:
     from trtvideo.models.color_domain import COLOR_DOMAINS
 
     parser = argparse.ArgumentParser(
+        prog=prog,
         description="Build a TensorRT engine from ONNX.",
         epilog="Video processing requires static shapes. Dynamic profiles are for other consumers.",
     )
@@ -533,7 +556,7 @@ def main() -> None:
     )
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.no_manifest and args.model_color_domain:
         parser.error("--model-color-domain requires an engine manifest")
     if args.gpu_id < 0 or (args.fresh_timing_cache and not args.timing_cache):
@@ -542,7 +565,7 @@ def main() -> None:
         )
 
     if not os.path.exists(args.onnx):
-        print(f"ERROR: File not found: {args.onnx}")
+        print(f"ERROR: File not found: {args.onnx}", file=sys.stderr)
         sys.exit(1)
 
     if args.output is None:

@@ -14,6 +14,7 @@ import argparse
 import os
 import sys
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
@@ -43,11 +44,16 @@ def parse_size(size: str) -> TargetSpec:
         w_str, h_str = normalized.split("x", 1)
         w, h = int(w_str), int(h_str)
     except ValueError:
-        print(f"ERROR: Invalid --size '{size}'. Expected WIDTHxHEIGHT, e.g. 1280x720.")
+        print(
+            f"ERROR: Invalid --size '{size}'. Expected WIDTHxHEIGHT, e.g. 1280x720.",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     if w <= 0 or h <= 0:
-        print(f"ERROR: Invalid --size '{size}'. Width and height must be positive.")
+        print(
+            f"ERROR: Invalid --size '{size}'. Width and height must be positive.", file=sys.stderr
+        )
         sys.exit(1)
 
     name = f"{w}x{h}"
@@ -123,7 +129,8 @@ def convert_to_mixed_precision(source_path: str, output_path: str) -> None:
     except ImportError as exc:
         print(
             "ERROR: FP16 ONNX conversion requires onnxconverter-common. "
-            "Install the Docker/runtime dependencies or the export extra."
+            "Install the Docker/runtime dependencies or the export extra.",
+            file=sys.stderr,
         )
         raise SystemExit(1) from exc
 
@@ -165,10 +172,14 @@ def save_static_variant(
     onnx_module.save(model, output_path)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Prepare static ONNX models for TensorRT")
+def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> None:
+    parser = argparse.ArgumentParser(
+        prog=prog, description="Prepare static ONNX models for TensorRT"
+    )
     parser.add_argument("onnx_path", help="Path to source ONNX file")
-    parser.add_argument("--output_dir", default="./models/onnx", help="Output directory")
+    parser.add_argument(
+        "--output-dir", "--output_dir", default="./models/onnx", help="Output directory"
+    )
     parser.add_argument("--scale", type=int, default=2, help="Model scale factor (default: 2)")
     parser.add_argument(
         "--precision",
@@ -188,7 +199,7 @@ def main() -> None:
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         _prepare(args)
     except OnnxBundleError as exc:
@@ -197,7 +208,7 @@ def main() -> None:
 
 def _prepare(args: argparse.Namespace) -> None:
     if not os.path.exists(args.onnx_path):
-        print(f"ERROR: File not found: {args.onnx_path}")
+        print(f"ERROR: File not found: {args.onnx_path}", file=sys.stderr)
         sys.exit(1)
 
     def log(*a, **kw):

@@ -173,7 +173,8 @@ def test_builder_reports_native_failures_without_publishing_a_manifest(
 ) -> None:
     getattr(getattr(native, owner), method).return_value = failure
     assert not run_build(native, dynamic=True)
-    assert message in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert message in captured.err and message not in captured.out
     assert not native.manifest_path.exists()
     assert native.cache_path.read_bytes() == b"previous cache"
     assert native.builder.build_serialized_network.called is compiled
@@ -185,7 +186,7 @@ def test_builder_reports_native_failures_without_publishing_a_manifest(
 def test_unsupported_io_count_stops_before_builder_config(native, capsys, inputs, outputs):
     native.network.num_inputs, native.network.num_outputs = inputs, outputs
     assert not run_build(native)
-    assert f"inputs={inputs}, outputs={outputs}" in capsys.readouterr().out
+    assert f"inputs={inputs}, outputs={outputs}" in capsys.readouterr().err
     native.builder.create_builder_config.assert_not_called()
     native.builder.build_serialized_network.assert_not_called()
     assert native.cache_path.read_bytes() == b"previous cache"
@@ -193,10 +194,17 @@ def test_unsupported_io_count_stops_before_builder_config(native, capsys, inputs
     assert not native.manifest_path.exists()
 
 
+def test_failed_parse_without_native_error_details_still_reports_failure(native, capsys):
+    native.parser.parse_from_file.return_value = False
+    native.parser.num_errors = 0
+    assert not run_build(native)
+    assert "could not parse the ONNX graph" in capsys.readouterr().err
+
+
 def test_dynamic_input_explains_the_static_video_path_before_compilation(native, capsys):
     native.input.shape = (1, 3, -1, -1)
     assert not run_build(native)
-    message = capsys.readouterr().out
+    message = capsys.readouterr().err
     assert "requires static shapes" in message and "prepare-onnx" in message
     assert "another TensorRT consumer" in message
     native.builder.build_serialized_network.assert_not_called()
@@ -205,14 +213,14 @@ def test_dynamic_input_explains_the_static_video_path_before_compilation(native,
 
 def test_explicit_dynamic_profile_warns_but_remains_buildable(native, capsys):
     assert run_build(native, dynamic=True)
-    assert "requires static shapes" in capsys.readouterr().out
+    assert "requires static shapes" in capsys.readouterr().err
     native.builder.build_serialized_network.assert_called_once()
 
 
 def test_builder_reports_native_profile_shape_rejection(native, capsys) -> None:
     native.profile.set_shape.side_effect = ValueError("fixed axis mismatch")
     assert not run_build(native, dynamic=True)
-    assert "fixed axis mismatch" in capsys.readouterr().out
+    assert "fixed axis mismatch" in capsys.readouterr().err
     native.config.add_optimization_profile.assert_not_called()
     native.builder.build_serialized_network.assert_not_called()
 

@@ -12,6 +12,7 @@ import argparse
 import os
 import sys
 import tempfile
+from collections.abc import Sequence
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, cast
@@ -304,18 +305,20 @@ def export_filename_for_target(model_name: str, target: TargetSpec) -> str:
     return f"{model_name}_{target['name']}.onnx"
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, prog: str = "export-onnx") -> argparse.ArgumentParser:
     """Create the exporter CLI parser."""
     parser = argparse.ArgumentParser(
-        description="Export a Spandrel-supported image upscaler to static ONNX"
+        prog=prog, description="Export a Spandrel-supported image upscaler to static ONNX"
     )
     parser.add_argument(
+        "--model-path",
         "--model_path",
         type=str,
         default="RealESRGAN_x2plus.pth",
         help="Path to .pth weights file",
     )
     parser.add_argument(
+        "--output-dir",
         "--output_dir",
         type=str,
         default="./models/onnx",
@@ -343,9 +346,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
-    parser = build_parser()
-    args = parser.parse_args()
+def main(argv: Sequence[str] | None = None, *, prog: str = "export-onnx") -> None:
+    parser = build_parser(prog=prog)
+    args = parser.parse_args(argv)
     if missing := missing_export_modules():
         parser.exit(
             2,
@@ -354,7 +357,7 @@ def main() -> None:
         )
 
     if not os.path.exists(args.model_path):
-        print(f"ERROR: File {args.model_path} not found.")
+        print(f"ERROR: File {args.model_path} not found.", file=sys.stderr)
         sys.exit(1)
 
     def log(*a, **kw):

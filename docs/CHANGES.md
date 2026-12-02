@@ -56,6 +56,11 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Added
 
+- Exposed the existing model tools and compatibility input preparer as
+  `trtvideo export-onnx`, `trtvideo prepare-onnx`, `trtvideo build-engine`, and
+  `trtvideo prepare-compatibility-input`. Their standalone commands still work. ONNX tools accept
+  `--model-path` (export) and `--output-dir` (export and prepare) as well as
+  the original underscore spellings.
 - Added two explicit policies for progressive HEVC Main10 PQ/HLG inputs:
   `--hdr-mode preserve` requires a hash-bound HDR model declaration and produces
   Main10 with verified color and static HDR signalling, writing mastering-only
@@ -169,6 +174,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Fixed
 
+- Model preparation and engine build diagnostics now go to stderr rather than
+  stdout, including native ONNX parse failures and profile guidance.
 - Model manifests reject non-integer tensor dimensions, and media validation no
   longer treats fractional or boolean packet timestamps as integer ticks.
 - `build-engine` now explains before compiling a dynamic profile that video processing requires a static engine. Dynamic profiles remain available for other TensorRT consumers.

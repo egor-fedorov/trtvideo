@@ -418,9 +418,9 @@ def _resolved_plan(
     if source_format == "checkpoint":
         export_command = [
             "export-onnx",
-            "--model_path",
+            "--model-path",
             str(options.source_artifact),
-            "--output_dir",
+            "--output-dir",
             str(paths.onnx_dir),
             "--name",
             "model",
@@ -452,7 +452,7 @@ def _resolved_plan(
         prepare_command = [
             "prepare-onnx",
             str(prepare_source),
-            "--output_dir",
+            "--output-dir",
             str(paths.onnx_dir),
             "--size",
             f"{width}x{height}",
