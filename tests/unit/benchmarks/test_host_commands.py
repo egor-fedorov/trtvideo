@@ -16,9 +16,6 @@ ROOT = Path(__file__).resolve().parents[3]
         "workflow.cli",
         "quality.preflight_tas",
         "tuning.workflow",
-        "tuning.rank",
-        "tuning.matrix",
-        "campaign.run",
     ],
 )
 def test_host_command_imports_without_installed_packages(module: str) -> None:
@@ -35,7 +32,7 @@ def test_host_command_imports_without_installed_packages(module: str) -> None:
 
 
 @pytest.mark.parametrize("previous_path", [None, "/existing module path"])
-def test_launcher_sets_checkout_path_for_host_python_and_child_commands(
+def test_launcher_execs_same_host_cli_without_mutating_environment(
     tmp_path: Path, previous_path: str | None
 ) -> None:
     interpreter = tmp_path / "host python"
@@ -54,12 +51,34 @@ def test_launcher_sets_checkout_path_for_host_python_and_child_commands(
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    expected_path = str(ROOT / "src") + (f":{previous_path}" if previous_path else "")
     assert result.stdout.splitlines() == [
-        expected_path,
+        previous_path or "",
         str(ROOT),
         "-m",
-        "benchmarks.scripts.workflow.cli",
+        "benchmarks",
         "tuned",
         "--resume",
     ]
+
+
+def test_uninstalled_host_cli_runs_from_checkout_without_site_packages():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-m",
+            "benchmarks",
+            "step",
+            "plan-tas",
+            "--workload",
+            "span",
+            "--dry-run",
+        ],
+        cwd=ROOT,
+        env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "liveaction_span" in result.stdout

@@ -8,7 +8,6 @@ from typing import Any, Literal
 
 from benchmarks.scripts.contracts.benchmark import CompetitorError
 
-Implementation = Literal["vstrt"]
 ExecutionProfileName = Literal["upstream-default", "tuned"]
 AutoOrInt = Literal["auto"] | int
 
@@ -35,18 +34,7 @@ class VapourSynthExecutionProfile:
         }
 
 
-_PRESETS: dict[
-    tuple[Implementation, ExecutionProfileName],
-    VapourSynthExecutionProfile,
-] = {
-    ("vstrt", "upstream-default"): VapourSynthExecutionProfile(
-        name="upstream-default",
-        requests=None,
-        num_streams=1,
-        vapoursynth_threads=None,
-        cuda_graph=False,
-    ),
-}
+_DEFAULT = VapourSynthExecutionProfile("upstream-default", None, 1, None, False)
 
 
 def _positive_int(value: str) -> int:
@@ -111,10 +99,8 @@ def _format_auto(value: int | None) -> str:
 
 def _resolve_preset(
     args: argparse.Namespace,
-    implementation: Implementation,
-    profile_name: ExecutionProfileName,
 ) -> VapourSynthExecutionProfile:
-    profile = _PRESETS[(implementation, profile_name)]
+    profile = _DEFAULT
     requested = (
         ("--requests", args.requests, profile.requests, _normalize_auto),
         ("--num-streams", args.num_streams, profile.num_streams, lambda value: value),
@@ -133,15 +119,12 @@ def _resolve_preset(
                 if option in {"--requests", "--vs-threads"}
                 else str(expected).lower()
             )
-            raise CompetitorError(
-                f"{implementation} {profile_name} requires {option}={expected_value}"
-            )
+            raise CompetitorError(f"vstrt upstream-default requires {option}={expected_value}")
     return profile
 
 
 def _resolve_tuned(
     args: argparse.Namespace,
-    implementation: Implementation,
 ) -> VapourSynthExecutionProfile:
     required = {
         "--requests": args.requests,
@@ -151,7 +134,7 @@ def _resolve_tuned(
     }
     missing = [option for option, value in required.items() if value is None]
     if missing:
-        raise CompetitorError(f"{implementation} tuned requires explicit {', '.join(missing)}")
+        raise CompetitorError(f"vstrt tuned requires explicit {', '.join(missing)}")
     return VapourSynthExecutionProfile(
         name="tuned",
         requests=_normalize_auto(args.requests),
@@ -163,13 +146,12 @@ def _resolve_tuned(
 
 def resolve_execution_profile(
     args: argparse.Namespace,
-    implementation: Implementation,
 ) -> VapourSynthExecutionProfile:
     """Resolve CLI overrides into a validated execution profile."""
     profile_name: ExecutionProfileName = args.execution_profile
     if profile_name == "tuned":
-        return _resolve_tuned(args, implementation)
-    return _resolve_preset(args, implementation, profile_name)
+        return _resolve_tuned(args)
+    return _resolve_preset(args)
 
 
 def validate_declared_profile(

@@ -37,7 +37,7 @@ from benchmarks.scripts.runners.vapoursynth_suite import (
     suite_implementation_parameters,
 )
 from benchmarks.scripts.runners.vspipe_nvenc import VspipeNvencConfig
-from benchmarks.scripts.runtime.command import CommandSpec, display_command
+from benchmarks.scripts.runtime.command import CommandSpec, planned_commands
 from benchmarks.scripts.runtime.io import write_json_target, write_summary_target
 from benchmarks.scripts.runtime.suite import SuitePolicy
 from benchmarks.scripts.workloads.manifest import (
@@ -59,7 +59,7 @@ def build_vstrt_command(
     profile: VapourSynthExecutionProfile | None = None,
 ) -> CommandSpec:
     """Build the vspipe-to-NVENC full video pipeline."""
-    profile = profile or resolve_execution_profile(args, "vstrt")
+    profile = profile or resolve_execution_profile(args)
     variant = find_clip_variant(manifest, args.variant)
     bitrate_mbps = variant["benchmark_output"]["bitrate_mbps"]
     fps = manifest["clip"]["fps"]
@@ -92,7 +92,7 @@ def build_plan(
     profile: VapourSynthExecutionProfile | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build a machine-readable vstrt plan and return the workload manifest."""
-    profile = profile or resolve_execution_profile(args, "vstrt")
+    profile = profile or resolve_execution_profile(args)
     manifest = load_json(Path(args.manifest))
     implementations = load_json(Path(args.implementations))
     implementation = implementation_config(implementations, "vstrt")
@@ -103,19 +103,13 @@ def build_plan(
     variant = find_clip_variant(manifest, args.variant)
     input_path = str(Path("/app") / variant["path"])
     output_dir = Path(args.output_dir)
-    warmup = build_vstrt_command(
-        args,
-        manifest,
-        output_path=output_dir / "dry-run-warmup.mp4",
-        frames=parameters["warmup_frames"],
-        profile=profile,
-    )
-    measured = build_vstrt_command(
-        args,
-        manifest,
-        output_path=output_dir / "dry-run-output.mp4",
-        frames=parameters["frames"],
-        profile=profile,
+    commands = planned_commands(
+        lambda path, frames: build_vstrt_command(
+            args, manifest, output_path=path, frames=frames, profile=profile
+        ),
+        output_dir,
+        parameters["warmup_frames"],
+        parameters["frames"],
     )
     fps_num, fps_den = (int(part) for part in manifest["clip"]["fps"].split("/", 1))
     encoder = NvencCbrContract(
@@ -142,12 +136,7 @@ def build_plan(
         manifest=manifest,
         variant_name=args.variant,
         parameters=parameters,
-        commands={
-            "warmup": warmup,
-            "measured": measured,
-            "warmup_display": display_command(warmup),
-            "measured_display": display_command(measured),
-        },
+        commands=commands,
         assets=[
             asset_requirement(input_path, "input"),
             asset_requirement(args.engine, "engine"),
@@ -173,7 +162,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     try:
-        profile = resolve_execution_profile(args, "vstrt")
+        profile = resolve_execution_profile(args)
         plan, manifest = build_plan(args, profile=profile)
         if args.dry_run:
             write_json_target(plan, args.json)
@@ -226,14 +215,7 @@ def main() -> None:
             sample_interval_ms=parameters["nvml_sample_interval_ms"],
             gpu_id=args.gpu_id,
             implementation_parameters=suite_implementation_parameters(parameters),
-            warmup_command=lambda path, frames: build_vstrt_command(
-                args,
-                manifest,
-                output_path=path,
-                frames=frames,
-                profile=profile,
-            ),
-            measured_command=lambda path, frames: build_vstrt_command(
+            command=lambda path, frames: build_vstrt_command(
                 args,
                 manifest,
                 output_path=path,

@@ -5,10 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast, overload
@@ -55,6 +54,8 @@ from benchmarks.scripts.tuning.resource_limit import (
     ResourceLimitEvidence,
     detect_cuda_oom,
 )
+from benchmarks.scripts.workflow import operations
+from benchmarks.scripts.workflow.operations import Job
 from benchmarks.scripts.workflow.retry import archive_attempt
 from benchmarks.scripts.workloads.manifest import load_manifest
 from trtvideo.artifacts import write_atomic_text
@@ -99,7 +100,6 @@ class WorkflowPaths:
     """Repository and artifact paths shared by tuning commands."""
 
     root: Path
-    benchmarks_dir: Path
     manifest: Path
     sweep_dir: Path
 
@@ -108,7 +108,6 @@ class WorkflowPaths:
         cls,
         *,
         root: Path,
-        benchmarks_dir: Path,
         manifest: Path,
         sweep_dir: Path,
     ) -> WorkflowPaths:
@@ -122,10 +121,6 @@ class WorkflowPaths:
 
         return cls(
             root=resolved_root,
-            benchmarks_dir=under_root(
-                benchmarks_dir,
-                label="Benchmarks directory",
-            ),
             manifest=under_root(manifest, label="Workload manifest"),
             sweep_dir=under_root(sweep_dir, label="Sweep directory"),
         )
@@ -138,34 +133,16 @@ class WorkflowPaths:
 
 
 @dataclass(frozen=True)
-class MakeRunner:
-    """Invoke benchmark Make targets without shell interpolation."""
+class StageRunner:
+    """Only tolerate a failed capture when the caller can verify its evidence."""
 
     paths: WorkflowPaths
-    executable: str = "make"
 
-    def run(
-        self,
-        target: str,
-        variables: dict[str, str],
-        *,
-        accepted_artifact: Path | None = None,
-    ) -> int:
-        command = [
-            self.executable,
-            "-C",
-            str(self.paths.benchmarks_dir),
-            target,
-            *[f"{key}={value}" for key, value in variables.items()],
-        ]
-        result = subprocess.run(command, cwd=self.paths.root, check=False)
-        if result.returncode != 0 and (
-            accepted_artifact is None or not accepted_artifact.is_file()
-        ):
-            raise TuningWorkflowError(
-                f"Make target {target!r} failed with code {result.returncode}"
-            )
-        return result.returncode
+    def run(self, target: str, job: Job, *, accepted_artifact: Path | None = None) -> int:
+        code = operations.run(self.paths.root, target, job)
+        if code and (accepted_artifact is None or not accepted_artifact.is_file()):
+            raise TuningWorkflowError(f"Benchmark operation {target!r} failed with code {code}")
+        return code
 
 
 def _require_clean_destination(
@@ -186,36 +163,31 @@ def _require_clean_destination(
     return True
 
 
-def _base_make_variables(
+def _base_job(
     paths: WorkflowPaths,
     *,
     variant: str,
     engine: Path,
     tas_engine: Path,
     gpu_id: int,
-) -> dict[str, str]:
-    return {
-        "MANIFEST": paths.relative(paths.manifest),
-        "VARIANT": variant,
-        "ENGINE": paths.relative(engine),
-        "TAS_ENGINE": paths.relative(tas_engine),
-        "GPU_ID": str(gpu_id),
-        "EXECUTION_PROFILE": "tuned",
-    }
-
-
-def _candidate_variables(
-    candidate: Candidate,
-    base: dict[str, str],
-) -> dict[str, str]:
-    values = dict(base)
-    values["VSTRT_ARGS" if candidate.implementation == "vstrt" else "TAS_ARGS"] = (
-        candidate.runner_arguments()
+) -> Job:
+    return Job(
+        paths.relative(paths.manifest),
+        variant,
+        paths.relative(engine),
+        paths.relative(tas_engine),
+        gpu_id=gpu_id,
+        profile="tuned",
     )
-    return values
 
 
-def _write_selection(
+def _candidate_job(candidate: Candidate, base: Job) -> Job:
+    if candidate.implementation == "vstrt":
+        return replace(base, vstrt_args=candidate.argv())
+    return replace(base, tas_args=candidate.argv())
+
+
+def write_selection(
     *,
     contract: TuningContract,
     workload: dict[str, Any],
@@ -328,9 +300,9 @@ def _measure_search_candidate(
     candidate: Candidate,
     stage: str,
     policy: MeasurementPolicy,
-    base: dict[str, str],
+    base: Job,
     paths: WorkflowPaths,
-    runner: MakeRunner,
+    runner: StageRunner,
     resume: bool,
     allow_resource_limit: Literal[False] = False,
 ) -> CandidatePoint: ...
@@ -342,9 +314,9 @@ def _measure_search_candidate(
     candidate: Candidate,
     stage: str,
     policy: MeasurementPolicy,
-    base: dict[str, str],
+    base: Job,
     paths: WorkflowPaths,
-    runner: MakeRunner,
+    runner: StageRunner,
     resume: bool,
     allow_resource_limit: Literal[True],
 ) -> CandidatePoint | ResourceLimitEvidence: ...
@@ -355,9 +327,9 @@ def _measure_search_candidate(
     candidate: Candidate,
     stage: str,
     policy: MeasurementPolicy,
-    base: dict[str, str],
+    base: Job,
     paths: WorkflowPaths,
-    runner: MakeRunner,
+    runner: StageRunner,
     resume: bool,
     allow_resource_limit: bool = False,
 ) -> CandidatePoint | ResourceLimitEvidence:
@@ -373,16 +345,13 @@ def _measure_search_candidate(
         + ("performance suite" if required else "SKIP performance suite")
     )
     if required:
-        output_variable = (
-            "VSTRT_OUTPUT_DIR" if candidate.implementation == "vstrt" else "TAS_OUTPUT_DIR"
-        )
         runner.run(
             f"run-{candidate.implementation}",
-            {
-                **_candidate_variables(candidate, base),
-                output_variable: paths.relative(performance_dir),
-                "ARGS": policy.runner_arguments(),
-            },
+            replace(
+                _candidate_job(candidate, base),
+                output_dir=paths.relative(performance_dir),
+                args=policy.argv(),
+            ),
             accepted_artifact=suite_path,
         )
     try:
@@ -408,7 +377,7 @@ def _measure_search_candidate(
                 root=paths.root,
                 policy=policy,
                 workload=load_manifest(paths.manifest),
-                variant=base["VARIANT"],
+                variant=base.variant,
             )
             _progress(f"[tuned confirmation] {candidate.candidate_id}: excluded for spread")
             return point
@@ -441,9 +410,9 @@ def _run_tas_reconnaissance(
     *,
     contract: TuningContract,
     preflight: dict[str, dict[str, Any]],
-    base: dict[str, str],
+    base: Job,
     paths: WorkflowPaths,
-    runner: MakeRunner,
+    runner: StageRunner,
     resume: bool,
 ) -> tuple[list[CandidatePoint], list[dict[str, Any]]]:
     """Exhaust the categorical grid; an OOM does not stop other configurations."""
@@ -476,9 +445,9 @@ def _run_reconnaissance(
     *,
     implementation: Literal["vstrt"],
     contract: TuningContract,
-    base: dict[str, str],
+    base: Job,
     paths: WorkflowPaths,
-    runner: MakeRunner,
+    runner: StageRunner,
     resume: bool,
 ) -> tuple[list[CandidatePoint], str, int | None, dict[str, Any] | None]:
     policy = contract.search.reconnaissance
@@ -604,9 +573,9 @@ def _run_confirmation(
     implementation: Implementation,
     reconnaissance: list[CandidatePoint],
     contract: TuningContract,
-    base: dict[str, str],
+    base: Job,
     paths: WorkflowPaths,
-    runner: MakeRunner,
+    runner: StageRunner,
     resume: bool,
 ) -> tuple[list[CandidatePoint], Candidate | None, dict[str, Any] | None]:
     selected = shortlist(
@@ -687,8 +656,21 @@ def _verify_resume_schema(sweep_dir: Path) -> None:
         path = sweep_dir / name
         if path.is_file() and _load_json(path).get("schema_version") != 3:
             raise TuningWorkflowError("Legacy tuning evidence is read-only; choose a new sweep")
-    if (sweep_dir / "candidates" / "vsgan").exists():
+    if any(path.name not in {"vstrt", "tas"} for path in (sweep_dir / "candidates").glob("*")):
         raise TuningWorkflowError("Legacy tuning evidence is read-only; choose a new sweep")
+
+
+def rank_existing_sweep(args: argparse.Namespace) -> dict[str, Any]:
+    paths = _workflow_paths(args)
+    return write_selection(
+        contract=load_tuning_contract(
+            _required_file(paths, Path(args.contract), label="Tuning contract")
+        ),
+        workload=load_manifest(paths.manifest),
+        variant=args.variant,
+        paths=paths,
+        disqualifications_path=paths.sweep_dir / "disqualifications.json",
+    )
 
 
 def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
@@ -704,7 +686,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
         Path(args.tas_engine),
         label="TAS engine",
     )
-    runner = MakeRunner(paths, executable=args.make)
+    runner = StageRunner(paths)
     _verify_resume_schema(paths.sweep_dir)
     preflight_path = paths.sweep_dir / "tas-preflight" / "preflight.json"
     preflight = load_tas_preflight(
@@ -747,7 +729,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
     ):
         raise TuningWorkflowError(f"Sweep directory is not empty; use --resume: {paths.sweep_dir}")
     paths.sweep_dir.mkdir(parents=True, exist_ok=True)
-    base = _base_make_variables(
+    base = _base_job(
         paths,
         variant=args.variant,
         engine=engine,
@@ -848,7 +830,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, Any]:
         resume=args.resume,
     )
 
-    report = _write_selection(
+    report = write_selection(
         contract=contract,
         workload=workload,
         variant=args.variant,
@@ -1005,9 +987,9 @@ def _record_disqualifications(
 
 
 def _quality_stage(
-    runner: MakeRunner,
+    runner: StageRunner,
     target: str,
-    variables: dict[str, str],
+    variables: Job,
     *,
     directory: Path,
     report: Path,
@@ -1060,7 +1042,7 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
         Path(args.tas_engine),
         label="TAS engine",
     )
-    runner = MakeRunner(paths, executable=args.make)
+    runner = StageRunner(paths)
     disqualifications_path = paths.sweep_dir / "disqualifications.json"
     identity = build_preflight_identity(
         root=paths.root,
@@ -1074,7 +1056,7 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
         raise TuningWorkflowError("Winner quality environment differs from the tuning preflight")
 
     for attempt in range(1, len(contract.candidates) + 1):
-        selection = _write_selection(
+        selection = write_selection(
             contract=contract,
             workload=workload,
             variant=args.variant,
@@ -1101,22 +1083,20 @@ def run_winner_quality(args: argparse.Namespace) -> dict[str, Any]:
                 "Winner quality attempt already exists; remove only this partial "
                 f"attempt before retrying: {attempt_root}"
             )
-        base = _base_make_variables(
+        base = _base_job(
             paths,
             variant=args.variant,
             engine=engine,
             tas_engine=tas_engine,
             gpu_id=args.gpu_id,
         )
-        variables = {
-            **base,
-            "VSTRT_ARGS": winners["vstrt"].runner_arguments(),
-            "TAS_ARGS": winners["tas"].runner_arguments(),
-            "MODEL_SPACE_DIR": paths.relative(tensor_quality_dir),
-            "PRODUCT_OUTPUT_DIR": paths.relative(product_output_dir),
-            "PREFLIGHT_TENSOR_SOURCE": "",
-            "PREFLIGHT_PRODUCT_SOURCE": "",
-        }
+        variables = replace(
+            base,
+            vstrt_args=winners["vstrt"].argv(),
+            tas_args=winners["tas"].argv(),
+            tensor_dir=paths.relative(tensor_quality_dir),
+            product_dir=paths.relative(product_output_dir),
+        )
         selection_sha = sha256_file(paths.sweep_dir / "selection.json")
 
         verify = partial(
@@ -1265,21 +1245,21 @@ def run_winner_campaign(args: argparse.Namespace) -> dict[str, Any]:
         campaign_dir,
         workflow_resume=args.resume,
     )
-    variables = {
-        **_base_make_variables(
+    variables = replace(
+        _base_job(
             paths,
             variant=args.variant,
             engine=engine,
             tas_engine=tas_engine,
             gpu_id=args.gpu_id,
         ),
-        "VSTRT_ARGS": winners["vstrt"].runner_arguments(),
-        "TAS_ARGS": winners["tas"].runner_arguments(),
-        "MODEL_SPACE_DIR": paths.relative(inference_report.parent),
-        "PRODUCT_OUTPUT_DIR": paths.relative(product_report.parent),
-        "CAMPAIGN_DIR": paths.relative(campaign_dir),
-        "RESUME": "1" if campaign_resume else "0",
-    }
+        vstrt_args=winners["vstrt"].argv(),
+        tas_args=winners["tas"].argv(),
+        tensor_dir=paths.relative(inference_report.parent),
+        product_dir=paths.relative(product_report.parent),
+        output_dir=paths.relative(campaign_dir),
+        resume=campaign_resume,
+    )
     if preprocessing_report.parent != inference_report.parent:
         raise TuningWorkflowError("Tensor-space quality reports are not co-located")
     _progress(
@@ -1289,7 +1269,7 @@ def run_winner_campaign(args: argparse.Namespace) -> dict[str, Any]:
             for implementation, candidate in sorted(winners.items())
         )
     )
-    MakeRunner(paths, executable=args.make).run("run-comparative", variables)
+    StageRunner(paths).run("run-comparative", variables)
     campaign_path = campaign_dir / "campaign.json"
     campaign = _load_json(campaign_path)
     if (
@@ -1334,7 +1314,6 @@ def _required_file(paths: WorkflowPaths, path: Path, *, label: str) -> Path:
 def _workflow_paths(args: argparse.Namespace) -> WorkflowPaths:
     return WorkflowPaths.resolve(
         root=Path(args.root),
-        benchmarks_dir=Path(args.benchmarks_dir),
         manifest=Path(args.manifest),
         sweep_dir=Path(args.sweep_dir),
     )
@@ -1349,8 +1328,6 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--gpu-id", type=int, default=0)
     parser.add_argument("--sweep-dir", required=True)
     parser.add_argument("--root", default=".")
-    parser.add_argument("--benchmarks-dir", default="benchmarks")
-    parser.add_argument("--make", default="make")
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -97,6 +97,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Benchmark workflows run through `python3.12 -m benchmarks` from the checkout.
+  Replace low-level `make -C benchmarks` recipes with `python3.12 -m benchmarks step --help`;
+  the existing workflow launcher and root figure targets remain available.
 - Benchmark output validation and lifecycle analysis now live in the repository
   harness, not the Python distributions. The harness counts frames in its full
   decode instead of decoding each output twice. The processing CLI emits the

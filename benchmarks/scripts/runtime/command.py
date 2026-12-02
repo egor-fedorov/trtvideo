@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import shlex
+from collections.abc import Callable
+from pathlib import Path
 
 CommandSpec = list[list[str]]
 
@@ -17,3 +19,16 @@ def command_spec(*commands: list[str]) -> CommandSpec:
 def display_command(spec: CommandSpec) -> str:
     """Render a command specification for logs and dry-run plans."""
     return " | ".join(shlex.join(command) for command in spec)
+
+
+def planned_commands(
+    build: Callable[[Path, int], CommandSpec], output: Path, warmup_frames: int, frames: int
+) -> dict:
+    warmup = build(output / "dry-run-warmup.mp4", warmup_frames)
+    measured = build(output / "dry-run-output.mp4", frames)
+    return {
+        "warmup": warmup,
+        "measured": measured,
+        "warmup_display": display_command(warmup),
+        "measured_display": display_command(measured),
+    }

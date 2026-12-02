@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
-import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -171,38 +168,3 @@ def verify_matrix(
         },
         "variants": entries,
     }
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", default=".")
-    parser.add_argument("--campaign-720p", required=True)
-    parser.add_argument("--campaign-1080p", required=True)
-    parser.add_argument("--output", required=True)
-    return parser
-
-
-def main() -> None:
-    args = build_parser().parse_args()
-    try:
-        report = verify_matrix(
-            root=Path(args.root),
-            campaign_reports={
-                "720p": Path(args.campaign_720p),
-                "1080p": Path(args.campaign_1080p),
-            },
-        )
-        output = Path(args.output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(
-            json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
-            encoding="utf-8",
-        )
-    except (OSError, TunedMatrixError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        sys.exit(2)
-    print(f"Tuned publication matrix valid: {output}")
-
-
-if __name__ == "__main__":
-    main()

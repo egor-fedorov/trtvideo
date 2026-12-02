@@ -11,7 +11,7 @@ Run every command from the repository root.
 The host must provide:
 
 - Docker with GPU access;
-- GNU Make and Git;
+- Git;
 - Python `>=3.10,<3.13` for the host coordinator;
 - enough disk space for the production, benchmark, vstrt, and pinned TAS
   images when competitor workflows are selected;
@@ -19,7 +19,7 @@ The host must provide:
   workflow artifacts.
 
 Host coordinators use standard-library Python plus pure-Python helpers from
-the checkout. The launcher and host Make targets add `src/` to `PYTHONPATH`
+the checkout. The host entrypoint includes the checkout's `src/`
 automatically; do not install `trtvideo` or GPU dependencies on the host.
 
 Use `HOST_PYTHON` when `python3` is not the intended interpreter:
@@ -92,7 +92,7 @@ The controlled project/vs-mlrt benchmark base is TensorRT `26.08-py3`
 (`11.2.1.2`), not the production image used by `make build`. Rebuild
 the project engines on each benchmark GPU; vs-mlrt shares those engines, while
 TAS still uses its native builder. The default project timing cache is now
-`models/cache/benchmark-trt11.2.1.2.cache`; do not point `TRT_TIMING_CACHE` at
+`models/cache/benchmark-trt11.2.1.2.cache`; do not point `--cache` at
 an older runtime's cache. Preserve old files instead of rewriting their metadata.
 After the runtime upgrade, rerun quality gates and `diagnostics` as well as
 `tuned`. Earlier TensorRT 11.0 traces and inference ceilings do not describe
@@ -100,7 +100,7 @@ the updated runtime. Verify the target driver's compatibility with `doctor`
 and short GPU runs before committing to long measurements.
 
 After changing `uv.lock`, check the benchmark image itself, not just production:
-run `make -C benchmarks build`, then
+run `python3.12 -m benchmarks step build`, then
 `docker run --rm --gpus all trtvideo:benchmark trtvideo doctor`.
 Build a SPAN 720p engine in that image on the target GPU and run a short Madrid
 clip through it. A decodable 1440p MP4 with the requested frame count exercises
@@ -110,7 +110,7 @@ This tests the project path, not competitor parity or publishable throughput.
 For a new TAS integration, begin with a SPAN 720p smoke and its full quality
 gates before renting a long campaign. Use `build-tas`, `build-tas-engine`, and
 `run-tas` for low-level diagnosis; `TAS_ENGINE` supplies the separately built
-engine, while `TAS_ARGS="--decode-method nvdec --writer nelux"` selects the I/O
+engine, while `--decode-method nvdec --writer nelux` selects the I/O
 path in tuned mode. Never bypass failed quality, allow backend fallback, or
 enable TAS's no-output benchmark mode to obtain an FPS point.
 
@@ -167,14 +167,11 @@ benchmarks/bin/run-benchmark.sh comparative --workload realesrgan --dry-run
 benchmarks/bin/run-benchmark.sh comparative --workload span --dry-run
 ```
 
-Find **Run upstream-default quality gates** for the resolution you need. After
-the builds, asset verification and smoke steps have passed on the target GPU,
-run just the `make ... quality-gates` command printed under that heading. It
-includes the manifest, variant, project engine, TAS engine, ONNX and profile.
-For example, to see only the SPAN 720p plan:
+After the builds, asset verification and smoke steps have passed on the target GPU,
+run the selected gate directly. For SPAN 720p:
 
 ```bash
-benchmarks/bin/run-benchmark.sh comparative --workload span --variant 720p --dry-run
+python3.12 -m benchmarks step quality-gates --workload span --variant 720p
 ```
 
 For just the shared-input and preprocessing checks, replace the target
@@ -294,29 +291,14 @@ traces, host identifiers, or model/engine files.
 
 ## Low-Level Troubleshooting
 
-The goal coordinator delegates to benchmark Make targets. Use them directly
-only to reproduce or debug one failed step:
+Use the same operations as the workflow to reproduce one failed step:
 
 ```bash
-make -C benchmarks help
+python3.12 -m benchmarks step --help
+python3.12 -m benchmarks step verify --workload span
+python3.12 -m benchmarks step run-trtvideo --workload span --variant 1080p
+python3.12 -m benchmarks step profile-nsight --workload span --variant 1080p
 ```
 
-Common examples:
-
-```bash
-make -C benchmarks verify \
-  MANIFEST=benchmarks/workloads/liveaction_span_madrid.json
-
-make -C benchmarks run-project \
-  MANIFEST=benchmarks/workloads/liveaction_span_madrid.json \
-  VARIANT=1080p \
-  ENGINE=models/benchmarks/liveaction-span/engines/liveaction_span_1080p.engine
-
-make -C benchmarks profile-nsight \
-  MANIFEST=benchmarks/workloads/liveaction_span_madrid.json \
-  VARIANT=1080p \
-  ENGINE=models/benchmarks/liveaction-span/engines/liveaction_span_1080p.engine
-```
-
-Direct Make targets do not provide complete-matrix planning or top-level
-resume state. Prefer `run-benchmark.sh` for normal benchmark operation.
+Individual steps do not update the high-level workflow journal. Prefer
+`python3.12 -m benchmarks <goal>` or `benchmarks/bin/run-benchmark.sh <goal>` for a full run.

@@ -126,21 +126,25 @@ def config_from_args(args: argparse.Namespace) -> BenchmarkConfig:
     )
 
 
-def main() -> None:
-    args = build_parser().parse_args()
+def execute_suite(config: BenchmarkConfig, json_target: str | None) -> int:
     try:
-        summary, returncode = run_suite(config_from_args(args))
-        write_summary_target(args.json, summary)
+        summary, returncode = run_suite(config)
+        write_summary_target(json_target, summary)
     except (BenchmarkError, EngineContractError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        sys.exit(1)
+        return 1
     except NvmlError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        sys.exit(1)
+        return 1
     except KeyboardInterrupt:
         print("ERROR: benchmark interrupted", file=sys.stderr)
-        sys.exit(130)
-    sys.exit(returncode)
+        return 130
+    return returncode
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    sys.exit(execute_suite(config_from_args(args), args.json))
 
 
 if __name__ == "__main__":

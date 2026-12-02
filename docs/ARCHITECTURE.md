@@ -405,7 +405,7 @@ separate command builders and lifecycle adapters because the project emits
 native frame markers while VapourSynth exposes progress and producer-exit
 boundaries. The goal coordinator under `benchmarks/scripts/workflow/` reads a
 strict workload/resolution matrix and expands `project`, `comparative`, `tuned`,
-or `diagnostics` into ordered low-level Make targets. Successful high-level
+or `diagnostics` into ordered Python operations with explicit Docker argument lists. Successful high-level
 steps are recorded against the exact repository revision, matrix hash, profile,
 GPU id, and selected combinations, so resume skips only proven work.
 

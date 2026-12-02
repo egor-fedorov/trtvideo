@@ -25,7 +25,6 @@ DEFAULT_RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "rtx-309
 IMPLEMENTATION_LABELS = {
     "trtvideo": "trtvideo",
     "vstrt": "vs-mlrt",
-    "vsgan": "VSGAN",
     "tas": "TAS",
 }
 TAS_IO_ORDER = (("cpu", "ffmpeg"), ("cpu", "nelux"), ("nvdec", "ffmpeg"), ("nvdec", "nelux"))
@@ -51,7 +50,6 @@ class Theme:
         return {
             "trtvideo": self.project,
             "vstrt": self.vstrt,
-            "vsgan": self.external_product,
             "tas": self.external_product,
         }[implementation]
 
@@ -225,7 +223,7 @@ def _sweep_from_json(
     for candidate in candidates:
         profile = candidate.get("execution_profile", {})
         implementation = str(candidate.get("implementation", ""))
-        if implementation not in {"vstrt", "vsgan"}:
+        if implementation != "vstrt":
             continue
         if candidate.get("status") != "eligible":
             continue
@@ -251,22 +249,17 @@ def _sweep_from_json(
 
 def _resource_limits_from_json(selection: dict[str, Any]) -> tuple[ResourceLimit, ...]:
     limits = selection.get("search", {}).get("resource_limits", {})
-    result = []
-    for implementation in ("vstrt", "vsgan"):
-        value = limits.get(implementation)
-        if not isinstance(value, dict):
-            continue
-        try:
-            result.append(
-                ResourceLimit(
-                    implementation=implementation,
-                    streams=int(value["num_streams"]),
-                    kind=str(value["kind"]),
-                )
-            )
-        except (KeyError, TypeError, ValueError) as exc:
-            raise FigureDataError(f"Invalid tuned resource limit: {value}") from exc
-    return tuple(result)
+    value = limits.get("vstrt")
+    if not isinstance(value, dict):
+        return ()
+    try:
+        return (
+            ResourceLimit(
+                implementation="vstrt", streams=int(value["num_streams"]), kind=str(value["kind"])
+            ),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FigureDataError(f"Invalid tuned resource limit: {value}") from exc
 
 
 def _stream_winner_label(selection: dict[str, Any]) -> str:
@@ -406,12 +399,7 @@ def load_published_data(results_dir: Path) -> PublishedFigureData:
             raise FigureDataError(f"Tuned workload is not publishable: {workload_id}/{variant}")
         results = tuple(_result_from_json(result) for result in final_campaign.get("results", []))
         implementations = {result.implementation for result in results}
-        if (
-            "trtvideo" not in implementations
-            or len(implementations) < 2
-            or len(implementations) != len(results)
-            or not implementations <= IMPLEMENTATION_LABELS.keys()
-        ):
+        if implementations != IMPLEMENTATION_LABELS.keys() or len(results) != len(implementations):
             raise FigureDataError(
                 f"Unexpected implementations for {workload_id}/{variant}: {sorted(implementations)}"
             )
@@ -476,7 +464,7 @@ def _style_panel(ax: Axes, theme: Theme, *, horizontal_grid: bool = True) -> Non
     ax.set_facecolor(theme.panel)
     for spine in ax.spines.values():
         spine.set_visible(False)
-    ax.tick_params(length=0)
+    ax.tick_params(axis="both", length=0, colors=theme.text)
     if horizontal_grid:
         ax.grid(axis="y", color=theme.grid, linewidth=0.8, alpha=0.6)
     ax.set_axisbelow(True)
@@ -546,147 +534,6 @@ def render_tuned_sweep(
     output_path: Path,
     theme: Theme,
 ) -> None:
-    """Use categorical I/O panels for TAS; preserve historical stream figures."""
-    if any(result.implementation == "tas" for panel in data.panels for result in panel.results):
-        _render_tas_tuned_sweep(data, output_path, theme)
-        return
-    _configure_matplotlib(theme)
-    figure, axes = plt.subplots(2, 2, figsize=(11.6, 7.2))
-    for ax, panel in zip(axes.flat, data.panels, strict=True):
-        _style_panel(ax, theme)
-        observed_fps: list[float] = []
-        for implementation in ("vstrt", "vsgan"):
-            if not any(result.implementation == implementation for result in panel.results):
-                continue
-            points = [point for point in panel.sweep if point.implementation == implementation]
-            observed_fps.extend(point.fps for point in points)
-            color = theme.implementation_color(implementation)
-            ax.plot(
-                *_stream_series((p.streams, p.fps) for p in points),
-                color=color,
-                linewidth=2.0,
-                marker="o",
-                markersize=4.5,
-            )
-            for point in points:
-                if point.winner:
-                    ax.scatter(
-                        [point.streams],
-                        [point.fps],
-                        s=90,
-                        facecolors="none",
-                        edgecolors=color,
-                        linewidths=1.5,
-                        zorder=4,
-                    )
-
-        project_fps = panel.result("trtvideo").fps
-        observed_fps.append(project_fps)
-        ax.axhline(
-            project_fps,
-            color=theme.project,
-            linewidth=1.7,
-            linestyle=(0, (5, 3)),
-        )
-
-        maximum = max(observed_fps)
-        lower = 0.0
-        upper = maximum * 1.15
-        maximum_streams = max(
-            [point.streams for point in panel.sweep]
-            + [limit.streams for limit in panel.resource_limits]
-        )
-
-        if panel.resource_limits:
-            limit_streams = sorted({limit.streams for limit in panel.resource_limits})
-            for limit_stream in limit_streams:
-                implementations = [
-                    IMPLEMENTATION_LABELS[limit.implementation]
-                    for limit in panel.resource_limits
-                    if limit.streams == limit_stream
-                ]
-                ax.scatter(
-                    [limit_stream],
-                    [upper * 0.045],
-                    marker="x",
-                    s=42,
-                    color=theme.text,
-                    linewidths=1.4,
-                    zorder=5,
-                )
-                ax.text(
-                    limit_stream,
-                    upper * 0.075,
-                    f"{' / '.join(implementations)} OOM",
-                    color=theme.text,
-                    fontsize=7.5,
-                    ha="center",
-                    va="bottom",
-                )
-
-        ax.set_xlim(0.8, maximum_streams + 0.2)
-        ax.set_ylim(lower, upper)
-        ax.set_xticks(range(1, maximum_streams + 1))
-        ax.tick_params(axis="both", colors=theme.text)
-        ax.set_xlabel("TensorRT streams", color=theme.text)
-        ax.set_ylabel("End-to-end FPS", color=theme.text)
-        _panel_heading(ax, panel, theme)
-
-    legend_handles = [
-        Line2D(
-            [0],
-            [0],
-            color=theme.project,
-            linewidth=1.7,
-            linestyle=(0, (5, 3)),
-            label=IMPLEMENTATION_LABELS["trtvideo"],
-        ),
-        Line2D(
-            [0],
-            [0],
-            color=theme.vstrt,
-            linewidth=2.0,
-            marker="o",
-            markersize=4.5,
-            label=IMPLEMENTATION_LABELS["vstrt"],
-        ),
-        Line2D(
-            [0],
-            [0],
-            color=theme.external_product,
-            linewidth=2.0,
-            marker="o",
-            markersize=4.5,
-            label=IMPLEMENTATION_LABELS["vsgan"],
-        ),
-    ]
-    figure.legend(
-        handles=[
-            handle
-            for handle in legend_handles
-            if handle.get_label()
-            in {
-                IMPLEMENTATION_LABELS[result.implementation]
-                for panel in data.panels
-                for result in panel.results
-            }
-        ],
-        loc="upper center",
-        ncol=3,
-        frameon=False,
-        labelcolor=theme.text,
-        bbox_to_anchor=(0.5, 0.995),
-    )
-    _hardware_footer(figure, data, theme)
-    figure.subplots_adjust(left=0.08, right=0.97, top=0.89, bottom=0.12, hspace=0.42)
-    _save_figure(figure, output_path, theme)
-
-
-def _render_tas_tuned_sweep(
-    data: PublishedFigureData,
-    output_path: Path,
-    theme: Theme,
-) -> None:
     _configure_matplotlib(theme)
     figure, axes = plt.subplots(len(data.panels), 2, figsize=(11.6, 12.0), squeeze=False)
     for (stream_ax, grid_ax), panel in zip(axes, data.panels, strict=True):
@@ -705,7 +552,6 @@ def _render_tas_tuned_sweep(
             ax.set_ylim(0, upper)
             ax.axhline(project_fps, color=theme.project, linewidth=1.7, linestyle=(0, (5, 3)))
             ax.set_ylabel("End-to-end FPS", color=theme.text)
-            ax.tick_params(axis="both", colors=theme.text)
         _panel_heading(stream_ax, panel, theme)
         stream_ax.text(
             0.02,
@@ -955,7 +801,6 @@ def render_throughput_resources(
         else:
             ax.tick_params(axis="y", labelleft=False)
         ax.set_title(title, color=theme.text, fontsize=11, fontweight="bold", loc="left")
-        ax.tick_params(axis="both", colors=theme.text)
 
     handles = [plt.Rectangle((0, 0), 1, 1, color=color) for color in (theme.project, theme.vstrt)]
     figure.legend(
@@ -1018,7 +863,6 @@ def render_tuning_resources(
             upper = max(values + [0.1]) * 1.25
             ax.set_ylim(0, upper)
             ax.set_title(title, loc="left", fontsize=9, color=theme.text)
-            ax.tick_params(axis="both", colors=theme.text)
             color = theme.implementation_color(implementation)
             if implementation == "vstrt":
                 limits = [
@@ -1209,16 +1053,26 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail when committed SVG files differ; do not modify them",
     )
+    parser.add_argument("--all", action="store_true", help="Render every published GPU result")
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    results_dir = args.results_dir.resolve()
-    output_dir = (
-        args.output_dir.resolve() if args.output_dir is not None else results_dir / "figures"
-    )
-    if args.check:
+    if args.all:
+        if args.output_dir is not None:
+            raise SystemExit("--all cannot be combined with --output-dir")
+        dirs = sorted(p.parent for p in DEFAULT_RESULTS_DIR.parent.glob("*/tuned.json"))
+        if not dirs:
+            raise SystemExit("No published tuned results found")
+    else:
+        dirs = [args.results_dir.resolve()]
+    for path in dirs:
+        _render_directory(path, args.output_dir or path / "figures", check=args.check)
+
+
+def _render_directory(results_dir: Path, output_dir: Path, *, check: bool) -> None:
+    if check:
         errors = check_figures(results_dir, output_dir)
         if errors:
             for error in errors:

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 ARG BASE_IMAGE=trtvideo:benchmark
-# Direct builds default to the runtime's ABI. The Make target supplies its pinned TRT base.
+# Direct builds default to the runtime's ABI. The benchmark CLI supplies its pinned TRT base.
 ARG PLUGIN_BASE_IMAGE=${BASE_IMAGE}
 ARG VSTR_REVISION=885e8bb827fc431fce8e3109e7d60b0c38aa2035
 ARG VAPOURSYNTH_VERSION=77

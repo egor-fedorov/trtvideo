@@ -1,17 +1,20 @@
-"""Build and execute complete benchmark workflows from low-level Make targets."""
+"""Build and execute complete benchmark workflows from shared host operations."""
 
 from __future__ import annotations
 
 import json
 import shlex
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from benchmarks.scripts.workflow.matrix import Selection, WorkflowMatrix
+from benchmarks.scripts.workflow import operations
+from benchmarks.scripts.workflow.matrix import WorkflowMatrix
+from benchmarks.scripts.workflow.operations import Job
 from benchmarks.scripts.workflow.retry import archive_attempt
 
 GOALS = ("project", "comparative", "tuned", "diagnostics")
@@ -49,402 +52,108 @@ class Step:
 
     key: str
     label: str
-    command: tuple[str, ...]
+    operation: str
+    job: Job
     retry_output: Path | None = None
 
 
-def _make(
-    directory: Path,
-    target: str,
-    *variables: str,
-) -> tuple[str, ...]:
-    return ("make", "-C", str(directory), target, *variables)
-
-
-def _selection_variables(selection: Selection, gpu_id: int) -> tuple[str, ...]:
-    return (
-        f"MANIFEST={selection.workload.manifest}",
-        f"VARIANT={selection.variant.name}",
-        f"ENGINE={selection.variant.engine}",
-        f"TAS_ENGINE={selection.variant.tas_engine}",
-        f"ONNX={selection.variant.onnx}",
-        f"GPU_ID={gpu_id}",
-    )
-
-
-def _build_steps(
-    *,
-    root: Path,
-    options: WorkflowOptions,
-) -> list[Step]:
-    benchmark_dir = root / "benchmarks"
-    steps = [
-        Step(
-            key="build:benchmark",
-            label="Build project benchmark and model-tools image",
-            command=_make(benchmark_dir, "build"),
-        ),
-    ]
-    if options.goal in {"comparative", "tuned"}:
-        steps.extend(
-            (
-                Step(
-                    key="build:vstrt",
-                    label="Build vstrt benchmark image",
-                    command=_make(benchmark_dir, "build-vstrt"),
-                ),
-                Step(
-                    key="build:tas",
-                    label="Build pinned TAS benchmark image",
-                    command=_make(benchmark_dir, "build-tas"),
-                ),
-            )
-        )
-    return steps
-
-
-def _asset_steps(
-    *,
-    root: Path,
-    selections: Sequence[Selection],
-) -> list[Step]:
-    benchmark_dir = root / "benchmarks"
-    steps: list[Step] = []
-    seen: set[str] = set()
-    for selection in selections:
-        workload = selection.workload
-        if workload.key in seen:
-            continue
-        seen.add(workload.key)
-        variable = f"MANIFEST={workload.manifest}"
-        steps.extend(
-            (
-                Step(
-                    key=f"assets:{workload.key}:prepare",
-                    label=f"Prepare {workload.key} assets",
-                    command=_make(benchmark_dir, "prepare", variable),
-                ),
-                Step(
-                    key=f"assets:{workload.key}:verify",
-                    label=f"Verify {workload.key} assets",
-                    command=_make(benchmark_dir, "verify", variable),
-                ),
-            )
-        )
-    return steps
-
-
-def _engine_steps(
-    *,
-    root: Path,
-    options: WorkflowOptions,
-    selections: Sequence[Selection],
-) -> list[Step]:
-    benchmark_dir = root / "benchmarks"
-    steps = []
-    for selection in selections:
-        variables = _selection_variables(selection, options.gpu_id)
-        steps.append(
-            Step(
-                key=f"engine:{selection.key}:project",
-                label=f"Build {selection.key} TRT11 engine",
-                command=_make(
-                    benchmark_dir,
-                    "build-project-engine",
-                    *variables,
-                ),
-            )
-        )
-        if options.goal in {"comparative", "tuned"}:
-            steps.append(
-                Step(
-                    key=f"engine:{selection.key}:tas",
-                    label=f"Build {selection.key} TheAnimeScripter engine",
-                    command=_make(
-                        benchmark_dir,
-                        "build-tas-engine",
-                        *variables,
-                    ),
-                )
-            )
-    return steps
-
-
-def _smoke_steps(
-    *,
-    root: Path,
-    options: WorkflowOptions,
-    selections: Sequence[Selection],
-) -> list[Step]:
-    benchmark_dir = root / "benchmarks"
-    steps = []
-    smoke_mode = COMPARATIVE_PROFILE
-    for selection in selections:
-        variables = _selection_variables(selection, options.gpu_id)
-        output_root = f"artefacts/benchmarks/workflows/smoke/{options.goal}/{selection.key}"
-        steps.append(
-            Step(
-                key=f"smoke:{selection.key}:project",
-                retry_output=root / output_root / "trtvideo" if options.resume else None,
-                label=f"Smoke-test project on {selection.key}",
-                command=_make(
-                    benchmark_dir,
-                    "run-project",
-                    *variables,
-                    f"PROJECT_OUTPUT_DIR={output_root}/trtvideo",
-                    f"ARGS={SMOKE_ARGS}",
-                ),
-            )
-        )
-        if options.goal in {"comparative", "tuned"}:
-            common = (
-                *variables,
-                f"EXECUTION_PROFILE={smoke_mode}",
-                f"ARGS={SMOKE_ARGS}",
-            )
-            steps.extend(
-                (
-                    Step(
-                        key=f"smoke:{selection.key}:vstrt",
-                        retry_output=root / output_root / "vstrt" if options.resume else None,
-                        label=f"Smoke-test vstrt on {selection.key}",
-                        command=_make(
-                            benchmark_dir,
-                            "run-vstrt",
-                            *common,
-                            f"VSTRT_OUTPUT_DIR={output_root}/vstrt",
-                        ),
-                    ),
-                    Step(
-                        key=f"smoke:{selection.key}:tas",
-                        retry_output=root / output_root / "tas" if options.resume else None,
-                        label=f"Smoke-test TAS on {selection.key}",
-                        command=_make(
-                            benchmark_dir,
-                            "run-tas",
-                            *common,
-                            f"TAS_OUTPUT_DIR={output_root}/tas",
-                        ),
-                    ),
-                )
-            )
-    return steps
-
-
-def _project_steps(
-    *,
-    root: Path,
-    options: WorkflowOptions,
-    selections: Sequence[Selection],
-) -> list[Step]:
-    benchmark_dir = root / "benchmarks"
-    return [
-        Step(
-            key=f"project:{selection.key}",
-            label=f"Run project benchmark on {selection.key}",
-            command=_make(
-                benchmark_dir,
-                "run-project",
-                *_selection_variables(selection, options.gpu_id),
-            ),
-        )
-        for selection in selections
-    ]
-
-
-def _comparative_steps(
-    *,
-    root: Path,
-    options: WorkflowOptions,
-    selections: Sequence[Selection],
-) -> list[Step]:
-    benchmark_dir = root / "benchmarks"
-    steps = []
-    for selection in selections:
-        variables = (
-            *_selection_variables(selection, options.gpu_id),
-            f"EXECUTION_PROFILE={COMPARATIVE_PROFILE}",
-        )
-        steps.append(
-            Step(
-                key=f"quality:{COMPARATIVE_PROFILE}:{selection.key}",
-                label=f"Run {COMPARATIVE_PROFILE} quality gates on {selection.key}",
-                command=_make(
-                    benchmark_dir,
-                    "quality-gates",
-                    *variables,
-                ),
-            )
-        )
-    for selection in selections:
-        variables = (
-            *_selection_variables(selection, options.gpu_id),
-            f"EXECUTION_PROFILE={COMPARATIVE_PROFILE}",
-            f"RESUME={int(options.resume)}",
-        )
-        steps.append(
-            Step(
-                key=f"campaign:{COMPARATIVE_PROFILE}:{selection.key}",
-                label=f"Run {COMPARATIVE_PROFILE} comparative campaign on {selection.key}",
-                command=_make(
-                    benchmark_dir,
-                    "run-comparative",
-                    *variables,
-                ),
-            )
-        )
-    return steps
-
-
-def _tuned_steps(
-    *,
-    root: Path,
-    options: WorkflowOptions,
-    selections: Sequence[Selection],
-) -> list[Step]:
-    benchmark_dir = root / "benchmarks"
-    steps = []
-    for target, stage in (
-        ("preflight-tas-quality", "preflight"),
-        ("run-tuned-sweep", "sweep"),
-        ("run-tuned-quality", "quality"),
-        ("run-tuned-campaign", "campaign"),
-    ):
-        for selection in selections:
-            variables = list(_selection_variables(selection, options.gpu_id))
-            variables.append(f"TUNING_CONTRACT={selection.workload.tuning_contract}")
-            if stage == "preflight":
-                variables.append("EXECUTION_PROFILE=tuned")
-            if stage in {"sweep", "quality"}:
-                variables.append(f"TUNING_RESUME={int(options.resume)}")
-            elif stage == "campaign":
-                variables.append(f"RESUME={int(options.resume)}")
-            steps.append(
-                Step(
-                    key=f"tuned:{stage}:{selection.key}",
-                    label=(
-                        f"Preflight TAS quality on {selection.key}"
-                        if stage == "preflight"
-                        else f"Run tuned {stage} on {selection.key}"
-                    ),
-                    command=_make(benchmark_dir, target, *variables),
-                )
-            )
-
-    selected_variants: dict[str, set[str]] = {}
-    for selection in selections:
-        selected_variants.setdefault(selection.workload.key, set()).add(selection.variant.name)
-    for workload in (selection.workload for selection in selections):
-        variants = selected_variants[workload.key]
-        if variants != {"720p", "1080p"}:
-            continue
-        key = f"tuned:matrix:{workload.key}"
-        if any(step.key == key for step in steps):
-            continue
-        steps.append(
-            Step(
-                key=key,
-                label=f"Verify tuned publication matrix for {workload.key}",
-                command=_make(
-                    benchmark_dir,
-                    "verify-tuned-matrix",
-                    f"MANIFEST={workload.manifest}",
-                ),
-            )
-        )
-    return steps
-
-
-def _diagnostic_steps(
-    *,
-    root: Path,
-    matrix: WorkflowMatrix,
-    options: WorkflowOptions,
-    selections: Sequence[Selection],
-) -> list[Step]:
-    benchmark_dir = root / "benchmarks"
-    steps = [
-        Step(
-            key=f"diagnostics:trtexec:{selection.key}",
-            label=f"Run trtexec ceiling on {selection.key}",
-            command=_make(
-                benchmark_dir,
-                "run-trtexec",
-                *_selection_variables(selection, options.gpu_id),
-            ),
-        )
-        for selection in selections
-    ]
-    for selection in selections:
-        if (
-            selection.workload.key == matrix.nsight_workload
-            and selection.variant.name == matrix.nsight_variant
-        ):
-            steps.append(
-                Step(
-                    key=f"diagnostics:nsight:{selection.key}",
-                    label=f"Capture Nsight trace on {selection.key}",
-                    command=_make(
-                        benchmark_dir,
-                        "profile-nsight",
-                        *_selection_variables(selection, options.gpu_id),
-                    ),
-                )
-            )
-    return steps
-
-
-def build_plan(
-    *,
-    root: Path,
-    matrix: WorkflowMatrix,
-    options: WorkflowOptions,
-) -> tuple[Step, ...]:
-    """Build the complete ordered plan for one goal and matrix selection."""
+def build_plan(*, root: Path, matrix: WorkflowMatrix, options: WorkflowOptions) -> tuple[Step, ...]:
     options.validate()
-    selections = matrix.select(
-        workload_key=options.workload_key,
-        variant_name=options.variant_name,
+    selections = matrix.select(workload_key=options.workload_key, variant_name=options.variant_name)
+    jobs = {s.key: Job.selected(s, options.gpu_id) for s in selections}
+    workloads = {s.workload.key: jobs[s.key] for s in selections}
+    first = jobs[selections[0].key]
+    participants = (
+        ("trtvideo", "vstrt", "tas") if options.goal in {"tuned", "comparative"} else ("trtvideo",)
     )
-    steps = [
-        *_build_steps(root=root, options=options),
-        *_asset_steps(root=root, selections=selections),
-        *_engine_steps(root=root, options=options, selections=selections),
-        *_smoke_steps(root=root, options=options, selections=selections),
-    ]
-    if options.goal == "project":
-        steps.extend(
-            _project_steps(
-                root=root,
-                options=options,
-                selections=selections,
+    steps = []
+    for who in participants:
+        op = "build" if who == "trtvideo" else f"build-{who}"
+        key = "benchmark" if who == "trtvideo" else who
+        steps.append(Step(f"build:{key}", f"Build {key} image", op, first))
+    for model, job in workloads.items():
+        for op in ("prepare", "verify"):
+            steps.append(Step(f"assets:{model}:{op}", f"{op} {model} assets", op, job))
+    for key, job in jobs.items():
+        for name in ("project", "tas") if "tas" in participants else ("project",):
+            steps.append(
+                Step(
+                    f"engine:{key}:{name}",
+                    f"Build {name} engine on {key}",
+                    f"build-{name}-engine",
+                    job,
+                )
             )
-        )
+    for key, job in jobs.items():
+        for who in participants:
+            name = "project" if who == "trtvideo" else who
+            dest = f"artefacts/benchmarks/workflows/smoke/{options.goal}/{key}/{who}"
+            steps.append(
+                Step(
+                    f"smoke:{key}:{name}",
+                    f"Smoke-test {who} on {key}",
+                    f"run-{who}",
+                    replace(job, output_dir=dest, args=tuple(SMOKE_ARGS.split())),
+                    root / dest if options.resume else None,
+                )
+            )
+    if options.goal == "tuned":
+        for stage, op in (
+            ("preflight", "preflight-tas-quality"),
+            ("sweep", "run-tuned-sweep"),
+            ("quality", "run-tuned-quality"),
+            ("campaign", "run-tuned-campaign"),
+        ):
+            for key, job in jobs.items():
+                steps.append(
+                    Step(
+                        f"tuned:{stage}:{key}",
+                        f"{op} on {key}",
+                        op,
+                        replace(job, profile="tuned", resume=options.resume),
+                    )
+                )
+        for model, job in workloads.items():
+            if {s.variant.name for s in selections if s.workload.key == model} == {"720p", "1080p"}:
+                steps.append(
+                    Step(
+                        f"tuned:matrix:{model}",
+                        f"Verify tuned matrix for {model}",
+                        "verify-tuned-matrix",
+                        job,
+                    )
+                )
     elif options.goal == "comparative":
+        for stage, op in (("quality", "quality-gates"), ("campaign", "run-comparative")):
+            for key, job in jobs.items():
+                steps.append(
+                    Step(
+                        f"{stage}:{COMPARATIVE_PROFILE}:{key}",
+                        f"{op} on {key}",
+                        op,
+                        replace(job, resume=options.resume),
+                    )
+                )
+    elif options.goal == "project":
         steps.extend(
-            _comparative_steps(
-                root=root,
-                options=options,
-                selections=selections,
-            )
-        )
-    elif options.goal == "tuned":
-        steps.extend(
-            _tuned_steps(
-                root=root,
-                options=options,
-                selections=selections,
-            )
+            Step(f"project:{key}", f"Benchmark project on {key}", "run-trtvideo", job)
+            for key, job in jobs.items()
         )
     else:
         steps.extend(
-            _diagnostic_steps(
-                root=root,
-                matrix=matrix,
-                options=options,
-                selections=selections,
-            )
+            Step(f"diagnostics:trtexec:{key}", f"Run trtexec on {key}", "run-trtexec", job)
+            for key, job in jobs.items()
         )
+        key = f"{matrix.nsight_workload}-{matrix.nsight_variant}"
+        if key in jobs:
+            steps.append(
+                Step(
+                    f"diagnostics:nsight:{key}",
+                    f"Capture Nsight trace on {key}",
+                    "profile-nsight",
+                    jobs[key],
+                )
+            )
     keys = [step.key for step in steps]
     if len(keys) != len(set(keys)):
         raise WorkflowError("Workflow plan contains duplicate step keys")
@@ -519,16 +228,13 @@ class WorkflowState:
         temporary.replace(self.path)
 
 
-CommandExecutor = Callable[[Sequence[str], Path], None]
+CommandExecutor = Callable[[Step, Path], None]
 
 
-def execute_command(command: Sequence[str], cwd: Path) -> None:
-    """Execute one low-level command without a shell."""
-    subprocess.run(command, cwd=cwd, check=True)
-
-
-def _format_command(command: Sequence[str]) -> str:
-    return shlex.join(command)
+def execute_command(step: Step, root: Path) -> None:
+    code = operations.run(root, step.operation, step.job)
+    if code:
+        raise subprocess.CalledProcessError(code, step.operation)
 
 
 def run_plan(
@@ -547,11 +253,43 @@ def run_plan(
             print(f"{prefix} SKIP {step.label}", flush=True)
             continue
         print(f"{prefix} {step.label}", flush=True)
-        print(f"  {_format_command(step.command)}", flush=True)
+        job = step.job
+        argv = [
+            sys.executable,
+            "-m",
+            "benchmarks",
+            "step",
+            step.operation,
+            "--root",
+            str(root),
+            "--manifest",
+            job.manifest,
+            "--variant",
+            job.variant,
+            "--engine",
+            job.engine,
+            "--tas-engine",
+            job.tas_engine,
+            "--onnx",
+            job.onnx,
+            "--contract",
+            job.contract,
+            "--gpu-id",
+            str(job.gpu_id),
+            "--profile",
+            job.profile,
+        ]
+        if job.output_dir:
+            argv += ["--output-dir", job.output_dir]
+        if job.resume:
+            argv += ["--resume"]
+        if job.args:
+            argv += ["--", *job.args]
+        print("  " + shlex.join(argv), flush=True)
         if dry_run:
             continue
         if step.retry_output is not None:
             archive_attempt(step.retry_output)
-        executor(step.command, root)
+        executor(step, root)
         assert state is not None
         state.complete(step.key)

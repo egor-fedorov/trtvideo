@@ -248,29 +248,13 @@ def test_tas_figures_render_both_themes_and_actual_external_names(tas_results: P
     assert check_figures(tas_results, tas_results / "figures") == []
 
 
-def test_legacy_vsgan_figures_keep_their_participants(tas_results: Path) -> None:
+def test_unsupported_participant_is_rejected(tas_results):
     path = tas_results / "tuned.json"
     document = json.loads(path.read_text())
-    for workload in document["workloads"]:
-        # This fixture is synthetic, not a relabeled published measurement.
-        workload["final_campaign"]["results"][-1]["implementation"] = "vsgan"
-        selection = workload["selection"]
-        selection.pop("tas_preflight", None)
-        selection["candidates"] = []
-        streams = [
-            item for item in selection["reconnaissance"] if item["implementation"] == "vstrt"
-        ]
-        selection["reconnaissance"] = streams + [
-            {**item, "implementation": "vsgan", "candidate_id": item["candidate_id"] + "-legacy"}
-            for item in streams
-        ]
-        for candidate in selection["reconnaissance"]:
-            candidate.pop("resource_measurement", None)
+    document["workloads"][0]["final_campaign"]["results"][-1]["implementation"] = "other"
     path.write_text(json.dumps(document))
-    for figure in generate_figures(tas_results, tas_results / "figures"):
-        svg = figure.read_text()
-        assert "VSGAN" in svg and "TAS" not in svg
-        assert "decoder / writer" not in svg
+    with pytest.raises(FigureDataError, match="Unexpected implementations"):
+        load_published_data(tas_results)
 
 
 def test_resource_points_keep_stages_and_graph_profiles_separate(tas_results: Path) -> None:

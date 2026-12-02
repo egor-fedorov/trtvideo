@@ -115,7 +115,7 @@ def test_tas_contract_rejects_changed_native_grid(change) -> None:
 def test_realesrgan_reconnaissance_arguments_disable_only_bitrate_acceptance() -> None:
     contract = load_tuning_contract(Path("benchmarks/tuning/candidates.json"))
 
-    assert contract.search.reconnaissance.runner_arguments() == (
+    assert " ".join(contract.search.reconnaissance.argv()) == (
         "--frames 300 --warmup-frames 30 --runs 1 --extra-runs 0 "
         "--spread-threshold 0.01 --max-relative-spread 0.05 "
         "--idle-seconds 0 --skip-bitrate-validation"

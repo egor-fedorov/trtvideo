@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import argparse
 import json
-import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -995,30 +993,23 @@ def test_resumed_step_observes_full_monotonic_idle_despite_utc_jump(
         waits.append(seconds)
         ns += int(seconds * 1e9)
 
-    def run(command, *, check):
+    def run(who, index):
         nonlocal ns
         ns += 5_000_000_000
-        return subprocess.CompletedProcess(command, 0)
+        return 0
 
     wall = iter([utc + timedelta(hours=clock_jump_hours), utc - timedelta(hours=3)])
     monkeypatch.setattr(campaign_run, "_utc_now", lambda: next(wall))
     monkeypatch.setattr(campaign_run.time, "monotonic_ns", lambda: ns)
     monkeypatch.setattr(campaign_run.time, "sleep", sleep)
-    monkeypatch.setattr(campaign_run.subprocess, "run", run)
     monkeypatch.setattr(campaign_run, "_manifest_is_valid", lambda path: True)
     event = campaign_run._run_step(
         steps[1],
         attempt_index=2,
         previous=previous,
         campaign_dir=tmp_path,
-        benchmarks_dir=tmp_path,
-        make_command="make",
-        make_campaign_dir="campaign",
-        config=CampaignConfig.create(
-            execution_profile="tuned", implementation_arguments={"vstrt": "", "tas": ""}
-        ),
+        run_round=run,
         idle_seconds=10,
-        resume=True,
     )
     assert waits == [10]
     assert event.observed_idle_seconds == 10 and event.duration_seconds == 5
@@ -1177,37 +1168,26 @@ def test_campaign_coordinator_records_actual_rotation(
     benchmarks_dir = tmp_path / "benchmarks"
     benchmarks_dir.mkdir()
 
-    def fake_make(command: list[str], *, check: bool) -> subprocess.CompletedProcess:
-        assert check is False
-        assert "EXECUTION_PROFILE=upstream-default" in command
-        assert "TAS_ARGS=--decode-method cpu --writer ffmpeg" in command
-        target = command[3]
-        if target == "aggregate-campaign":
-            _write_json(campaign_dir / "campaign.json", {"status": "valid"})
-            return subprocess.CompletedProcess(command, 0)
-        implementation = target.removeprefix("campaign-")
-        round_index = int(command[4].split("=", 1)[1])
+    def round_run(implementation, round_index):
         path = campaign_dir / implementation / f"round-{round_index:02d}" / "run-01/manifest.json"
         _write_json(path, {"status": "valid"})
-        return subprocess.CompletedProcess(command, 0)
+        return 0
 
-    monkeypatch.setattr(
-        "benchmarks.scripts.campaign.run.subprocess.run",
-        fake_make,
-    )
-    args = argparse.Namespace(
-        campaign_dir=str(campaign_dir),
-        make_campaign_dir="artefacts/benchmarks/campaign",
-        benchmarks_dir=str(benchmarks_dir),
-        idle_seconds=0.0,
-        make_command="make",
+    config = CampaignConfig.create(
         execution_profile="upstream-default",
-        vstrt_arguments="",
-        tas_arguments="--decode-method cpu --writer ffmpeg",
-        resume=False,
+        implementation_arguments={"vstrt": "", "tas": "--decode-method cpu --writer ffmpeg"},
     )
-
-    assert run_campaign(args) == 0
+    assert (
+        run_campaign(
+            campaign_dir,
+            config=config,
+            idle_seconds=0,
+            resume=False,
+            run_round=round_run,
+            aggregate=lambda extra: 0,
+        )
+        == 0
+    )
     events = load_events(campaign_dir / EVENT_LOG_NAME)
 
     assert [event.implementation for event in events] == [
@@ -1236,38 +1216,33 @@ def test_campaign_coordinator_runs_extra_rounds_from_aggregate_status(
     benchmarks_dir.mkdir()
     aggregate_calls = 0
 
-    def fake_make(command: list[str], *, check: bool) -> subprocess.CompletedProcess:
+    def aggregate(extra):
         nonlocal aggregate_calls
-        assert check is False
-        target = command[3]
-        if target == "aggregate-campaign":
-            aggregate_calls += 1
-            status = "needs-extra-runs" if aggregate_calls == 1 else "valid"
-            _write_json(campaign_dir / "campaign.json", {"status": status})
-            return subprocess.CompletedProcess(command, 0)
-        implementation = target.removeprefix("campaign-")
-        round_index = int(command[4].split("=", 1)[1])
-        path = campaign_dir / implementation / f"round-{round_index:02d}" / "run-01/manifest.json"
-        _write_json(path, {"status": "valid"})
-        return subprocess.CompletedProcess(command, 0)
+        aggregate_calls += 1
+        assert extra == (aggregate_calls == 1)
+        return 3 if extra else 0
 
-    monkeypatch.setattr(
-        "benchmarks.scripts.campaign.run.subprocess.run",
-        fake_make,
-    )
-    args = argparse.Namespace(
-        campaign_dir=str(campaign_dir),
-        make_campaign_dir="artefacts/benchmarks/campaign",
-        benchmarks_dir=str(benchmarks_dir),
-        idle_seconds=0.0,
-        make_command="make",
-        execution_profile="upstream-default",
-        vstrt_arguments="",
-        tas_arguments="",
-        resume=False,
-    )
+    def round_run(implementation, round_index):
+        _write_json(
+            campaign_dir / implementation / f"round-{round_index:02d}" / "run-01/manifest.json",
+            {"status": "valid"},
+        )
+        return 0
 
-    assert run_campaign(args) == 0
+    config = CampaignConfig.create(
+        execution_profile="upstream-default", implementation_arguments={"vstrt": "", "tas": ""}
+    )
+    assert (
+        run_campaign(
+            campaign_dir,
+            config=config,
+            idle_seconds=0,
+            resume=False,
+            run_round=round_run,
+            aggregate=aggregate,
+        )
+        == 0
+    )
     events = load_events(campaign_dir / EVENT_LOG_NAME)
 
     assert aggregate_calls == 2
@@ -1294,28 +1269,21 @@ def test_campaign_coordinator_rejects_changed_profile_arguments_on_resume(
             },
         ),
     )
-    monkeypatch.setattr(
-        "benchmarks.scripts.campaign.run.subprocess.run",
-        lambda command, check: subprocess.CompletedProcess(command, 0),
-    )
-    args = argparse.Namespace(
-        campaign_dir=str(campaign_dir),
-        make_campaign_dir="artefacts/benchmarks/campaign",
-        benchmarks_dir=str(benchmarks_dir),
-        idle_seconds=0.0,
-        make_command="make",
-        execution_profile="tuned",
-        vstrt_arguments="--requests auto --num-streams 2",
-        tas_arguments="--decode-method nvdec --writer nelux",
-        resume=True,
-    )
-    if implementation == "vstrt":
-        args.vstrt_arguments = "--requests auto --num-streams 3"
-    else:
-        args.tas_arguments = "--decode-method nvdec --writer ffmpeg"
-
+    changed = {
+        "vstrt": "--requests auto --num-streams 2",
+        "tas": "--decode-method nvdec --writer nelux",
+    }
+    changed[implementation] += " changed"
+    config = CampaignConfig.create(execution_profile="tuned", implementation_arguments=changed)
     with pytest.raises(CampaignRunError, match="runner arguments changed"):
-        run_campaign(args)
+        run_campaign(
+            campaign_dir,
+            config=config,
+            resume=True,
+            idle_seconds=0,
+            run_round=pytest.fail,
+            aggregate=pytest.fail,
+        )
 
 
 def test_campaign_config_roundtrip_records_participants_and_arguments(tmp_path: Path) -> None:
@@ -1383,24 +1351,18 @@ def test_campaign_coordinator_rejects_legacy_resume_before_running(
         },
     )
 
-    def unexpected_make(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("Legacy resume must be rejected before executing any commands")
-
-    monkeypatch.setattr("benchmarks.scripts.campaign.run.subprocess.run", unexpected_make)
-    args = argparse.Namespace(
-        campaign_dir=str(campaign_dir),
-        make_campaign_dir="campaign",
-        benchmarks_dir=str(tmp_path),
-        idle_seconds=0,
-        make_command="make",
-        execution_profile="tuned",
-        vstrt_arguments="",
-        tas_arguments="",
-        resume=True,
+    config = CampaignConfig.create(
+        execution_profile="tuned", implementation_arguments={"vstrt": "", "tas": ""}
     )
-
     with pytest.raises(CampaignEventError, match="legacy campaigns cannot be resumed"):
-        run_campaign(args)
+        run_campaign(
+            campaign_dir,
+            config=config,
+            resume=True,
+            idle_seconds=0,
+            run_round=pytest.fail,
+            aggregate=pytest.fail,
+        )
 
 
 @pytest.mark.parametrize("field,value", [("writer", "nelux"), ("decode_method", "nvdec")])

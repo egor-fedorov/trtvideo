@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.runners.benchmark_trtvideo import execute_suite
+from benchmarks.scripts.runners.trtvideo_suite import BenchmarkConfig
 from benchmarks.scripts.workloads.manifest import (
     WorkloadError,
     find_clip_variant,
@@ -16,49 +17,32 @@ from benchmarks.scripts.workloads.manifest import (
 )
 
 
-def build_command(args: argparse.Namespace, manifest: dict[str, Any]) -> list[str]:
-    """Build the installed benchmark-trtvideo invocation from pinned workload values."""
+def workload_config(args: argparse.Namespace, manifest: dict[str, Any]) -> BenchmarkConfig:
     benchmark = manifest["benchmark"]
     variant = find_clip_variant(manifest, args.variant)
-    output = variant["benchmark_output"]
-    command = [
-        "benchmark-trtvideo",
-        "--engine",
-        args.engine,
-        "--input",
-        variant["path"],
-        "--gpu-id",
-        str(args.gpu_id),
-        "--bitrate-mbps",
-        str(output["bitrate_mbps"]),
-        "--warmup-frames",
-        str(args.warmup_frames if args.warmup_frames is not None else benchmark["warmup_frames"]),
-        "--frames",
-        str(args.frames if args.frames is not None else benchmark["measured_frames"]),
-        "--runs",
-        str(args.runs if args.runs is not None else benchmark["initial_runs"]),
-        "--extra-runs",
-        str(args.extra_runs if args.extra_runs is not None else benchmark["extra_runs_on_spread"]),
-        "--spread-threshold",
-        str(benchmark["spread_threshold"]),
-        "--idle-seconds",
-        str(args.idle_seconds if args.idle_seconds is not None else benchmark["idle_seconds"]),
-        "--nvml-sample-ms",
-        str(benchmark["nvml_sample_interval_ms"]),
-        "--output-dir",
-        args.output_dir,
-        "--workload-manifest",
-        args.manifest,
-        "--variant",
-        args.variant,
-    ]
-    if args.json is not None:
-        command.extend(["--json", args.json])
-    if args.keep_outputs:
-        command.append("--keep-outputs")
-    if args.skip_bitrate_validation:
-        command.append("--skip-bitrate-validation")
-    return command
+
+    def setting(key: str, option: str) -> Any:
+        value = getattr(args, option)
+        return benchmark[key] if value is None else value
+
+    return BenchmarkConfig(
+        engine=Path(args.engine),
+        input_path=Path(variant["path"]),
+        output_dir=Path(args.output_dir),
+        workload_manifest=Path(args.manifest),
+        variant=args.variant,
+        gpu_id=args.gpu_id,
+        bitrate_mbps=float(variant["benchmark_output"]["bitrate_mbps"]),
+        warmup_frames=setting("warmup_frames", "warmup_frames"),
+        frames=setting("measured_frames", "frames"),
+        initial_runs=setting("initial_runs", "runs"),
+        extra_runs=setting("extra_runs_on_spread", "extra_runs"),
+        spread_threshold=benchmark["spread_threshold"],
+        idle_seconds=setting("idle_seconds", "idle_seconds"),
+        sample_interval_ms=benchmark["nvml_sample_interval_ms"],
+        keep_outputs=args.keep_outputs,
+        validate_bitrate=not args.skip_bitrate_validation,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,12 +67,11 @@ def main() -> None:
     args = build_parser().parse_args()
     try:
         manifest = load_manifest(Path(args.manifest))
-        command = build_command(args, manifest)
-        result = subprocess.run(command, check=False)
+        code = execute_suite(workload_config(args, manifest), args.json)
     except (OSError, ValueError, WorkloadError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
-    sys.exit(result.returncode)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

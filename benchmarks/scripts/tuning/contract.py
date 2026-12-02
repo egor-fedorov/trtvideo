@@ -77,17 +77,19 @@ class TunedCandidate:
             "cuda_graph": self.cuda_graph,
         }
 
-    def runner_arguments(self) -> str:
-        """Render an immutable runner argument string for Make."""
-        graph_option = "--cuda-graph" if self.cuda_graph else "--no-cuda-graph"
-        return " ".join(
-            (
-                f"--requests {self.requests}",
-                f"--num-streams {self.num_streams}",
-                f"--vs-threads {self.vapoursynth_threads}",
-                graph_option,
-            )
+    def argv(self) -> tuple[str, ...]:
+        return (
+            "--requests",
+            str(self.requests),
+            "--num-streams",
+            str(self.num_streams),
+            "--vs-threads",
+            str(self.vapoursynth_threads),
+            "--cuda-graph" if self.cuda_graph else "--no-cuda-graph",
         )
+
+    def runner_arguments(self) -> str:
+        return " ".join(self.argv())
 
 
 @dataclass(frozen=True)
@@ -116,8 +118,11 @@ class TasCandidate:
             "cuda_graph": True,
         }
 
+    def argv(self) -> tuple[str, ...]:
+        return ("--decode-method", self.decode_method, "--writer", self.writer)
+
     def runner_arguments(self) -> str:
-        return f"--decode-method {self.decode_method} --writer {self.writer}"
+        return " ".join(self.argv())
 
 
 Candidate = TunedCandidate | TasCandidate
@@ -189,20 +194,24 @@ class MeasurementPolicy:
             bitrate_validation=bitrate_validation,
         )
 
-    def runner_arguments(self) -> str:
-        """Render runner overrides for this search stage."""
-        arguments = [
-            f"--frames {self.measured_frames}",
-            f"--warmup-frames {self.warmup_frames}",
-            f"--runs {self.initial_runs}",
-            f"--extra-runs {self.extra_runs_on_spread}",
-            f"--spread-threshold {self.spread_threshold}",
-            f"--max-relative-spread {self.max_relative_spread}",
-            f"--idle-seconds {self.idle_seconds:g}",
-        ]
-        if not self.bitrate_validation:
-            arguments.append("--skip-bitrate-validation")
-        return " ".join(arguments)
+    def argv(self) -> tuple[str, ...]:
+        return (
+            "--frames",
+            str(self.measured_frames),
+            "--warmup-frames",
+            str(self.warmup_frames),
+            "--runs",
+            str(self.initial_runs),
+            "--extra-runs",
+            str(self.extra_runs_on_spread),
+            "--spread-threshold",
+            str(self.spread_threshold),
+            "--max-relative-spread",
+            str(self.max_relative_spread),
+            "--idle-seconds",
+            f"{self.idle_seconds:g}",
+            *(() if self.bitrate_validation else ("--skip-bitrate-validation",)),
+        )
 
     def as_dict(self) -> dict[str, int | float | bool]:
         return {

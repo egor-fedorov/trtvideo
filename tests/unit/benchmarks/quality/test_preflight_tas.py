@@ -401,18 +401,15 @@ def _runner(
     root = Path(args.root)
     calls = []
 
-    def run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess:
-        assert command[:4] == ["make", "-C", str(root / "benchmarks"), "quality-gates"]
-        assert "-j1" in command
-        variables = dict(value.split("=", 1) for value in command[4:] if "=" in value)
-        assert variables["VSTRT_ARGS"] == preflight.VSTRT_ARGS
-        assert variables["EXECUTION_PROFILE"] == "tuned"
-        directory = (root / variables["MODEL_SPACE_DIR"]).parent
+    def run(cwd, operation, job):
+        assert cwd == root and operation == "quality-gates"
+        assert job.vstrt_args == tuple(preflight.VSTRT_ARGS.split()) and job.profile == "tuned"
+        directory = (root / job.tensor_dir).parent
         candidate_id = directory.name
         calls.append(candidate_id)
         profile = preflight.PROFILES[candidate_id]
         assert (
-            variables["TAS_ARGS"]
+            " ".join(job.tas_args)
             == f"--decode-method {profile['decode_method']} --writer {profile['writer']}"
         )
         code = _gate_files(
@@ -421,16 +418,12 @@ def _runner(
             identity,
             profile,
             (modes or {}).get(candidate_id, "valid"),
-            root / variables["PREFLIGHT_TENSOR_SOURCE"]
-            if variables["PREFLIGHT_TENSOR_SOURCE"]
-            else None,
-            root / variables["PREFLIGHT_PRODUCT_SOURCE"]
-            if variables["PREFLIGHT_PRODUCT_SOURCE"]
-            else None,
+            root / job.tensor_control if job.tensor_control else None,
+            root / job.product_control if job.product_control else None,
         )
-        return subprocess.CompletedProcess(command, code)
+        return code
 
-    monkeypatch.setattr(preflight.subprocess, "run", run)
+    monkeypatch.setattr(preflight.operations, "run", run)
     return calls
 
 
@@ -787,9 +780,9 @@ def test_missing_gate_is_infrastructure_failure(
 ) -> None:
     args, _ = context
     monkeypatch.setattr(
-        preflight.subprocess,
+        preflight.operations,
         "run",
-        lambda command, **kwargs: subprocess.CompletedProcess(command, 2),
+        lambda *args: 2,
     )
     with pytest.raises(RuntimeError, match="Cannot read JSON"):
         preflight.run_preflight(args)
@@ -888,14 +881,13 @@ def test_valid_reports_cannot_hide_failed_quality_command(
 ) -> None:
     args, _ = context
     _runner(monkeypatch, context)
-    original = preflight.subprocess.run
+    original = preflight.operations.run
 
-    def failed(*arguments: Any, **options: Any) -> subprocess.CompletedProcess:
-        result = original(*arguments, **options)
-        result.returncode = 2
-        return result
+    def failed(*arguments: Any, **options: Any) -> int:
+        original(*arguments, **options)
+        return 2
 
-    monkeypatch.setattr(preflight.subprocess, "run", failed)
+    monkeypatch.setattr(preflight.operations, "run", failed)
     with pytest.raises(preflight.PreflightError, match="exit code contradicts"):
         preflight.run_preflight(args)
     assert not _report_path(args).exists()

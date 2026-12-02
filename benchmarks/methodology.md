@@ -42,7 +42,7 @@ inference in host memory.
 The project always uses its production GPU-resident video path.
 
 The controlled benchmark profile uses TensorRT `11.2.1.2` independently of
-the production release cycle. The benchmark Makefile pins the `26.08-py3`
+the production release cycle. The benchmark CLI pins the `26.08-py3`
 base for the project and vs-mlrt, which share a serialized engine. For exact
 reproduction, also check out the revision recorded in the publication: the
 base pin alone does not freeze Python dependencies. TAS retains its separately
@@ -374,8 +374,8 @@ against the conformance-checked FP32 bundle, the actual FP16 bytes, precision,
 dimensions, scale, and the converter policy and library versions. The asset
 lock includes that receipt and its hash. Canonical prepared FP16 files are
 self-contained so downstream graph hashes identify all weights. A stale or
-missing receipt requires `make -C benchmarks prepare`; only affected FP16 variants
-are reconverted when the FP32 exports are valid. `make -C benchmarks verify` is read-only.
+missing receipt requires `python3.12 -m benchmarks step prepare`; only affected FP16 variants
+are reconverted when the FP32 exports are valid. `python3.12 -m benchmarks step verify` is read-only.
 
 A pixel diff of only the final MP4 conflates model output, colorspace conversion,
 and lossy encoding. VMAF or quality claims require a separate reference
@@ -443,7 +443,7 @@ require identical video and ONNX hashes, immutable image IDs, clean repository
 revisions, exact execution profiles, and matching frame sets. Captures from
 different revisions or profiles cannot form one report.
 
-Run `make -C benchmarks tensor-quality`. It writes production and shared-input
+Run `python3.12 -m benchmarks step tensor-quality`. It writes production and shared-input
 captures plus `inference-parity.json` and `preprocessing-diagnostic.json` under
 the ignored
 `artefacts/benchmarks/comparative/quality/model-space/<profile>/` tree. A valid
@@ -471,7 +471,7 @@ MP4 hashes, and every PNG crop are hashed in `product-output-parity.json`.
 Each metric retains its own per-frame stats file; both reference the same
 FFmpeg process log for that comparison.
 
-`make -C benchmarks quality-gates` runs tensor quality and product-output
+`python3.12 -m benchmarks step quality-gates` runs tensor quality and product-output
 quality. The campaign aggregator verifies all three reports against the
 measured workload, input, ONNX, and engine hashes, as well as exact image IDs,
 clean repository revision, and tensor-quality contract version. For
