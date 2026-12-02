@@ -36,6 +36,13 @@ src/trtvideo/
 The CLI does not discover models or engines automatically. The user explicitly
 passes a static TensorRT engine through `--engine`.
 
+Compatibility is a public workflow, not part of the per-frame pipeline. It
+shares the installable package with the CLI so the production image can
+check an existing static ONNX model without the export stack. It owns the
+local resume journal and the separate, sanitized evidence intended for public
+issues. Processing does not import it. See the [model contract](MODEL_CONTRACT.md#one-command-compatibility-check)
+for the image requirements and what is safe to publish.
+
 ## Inference Lifecycle
 
 The `trtvideo` command maps CLI arguments into an immutable `ProcessConfig` and

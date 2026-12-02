@@ -83,6 +83,12 @@ Use the published model-tools image for the normal community-report path. An
 input clip is optional: by default the command downloads, hash-checks, and
 prepares the same pinned Jacqueville live-action source used by the demo.
 
+The Python distribution includes these commands, but installing a wheel
+does not supply the image identity needed for public evidence.
+`trtvideo compatibility-check` (including `--dry-run`) requires a trtvideo
+image; native video processing does not. You can run
+`trtvideo prepare-compatibility-input` natively with FFmpeg and ffprobe.
+
 ```bash
 IMAGE=ghcr.io/egor-fedorov/trtvideo-model-tools:vX.Y.Z
 
