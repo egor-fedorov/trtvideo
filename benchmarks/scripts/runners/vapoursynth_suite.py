@@ -18,6 +18,7 @@ from benchmarks.scripts.runtime.environment import (
 )
 from benchmarks.scripts.runtime.process import run_logged
 from benchmarks.scripts.runtime.suite import SuitePolicy
+from benchmarks.scripts.runtime.validation import OutputContract
 from benchmarks.scripts.runtime.video_suite import (
     ProcessInvocation,
     ProcessResult,
@@ -32,7 +33,6 @@ from trtvideo.benchmarking.lifecycle import (
     FrameLifecycleMarkers,
     LifecycleTimingError,
 )
-from trtvideo.benchmarking.validation import OutputContract
 
 CommandFactory = Callable[[Path, int], CommandSpec]
 _COMPLETED_FRAME = re.compile(rb"Frame:\s*0*[1-9]\d*/\d+")

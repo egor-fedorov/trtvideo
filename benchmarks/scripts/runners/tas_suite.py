@@ -17,8 +17,10 @@ from benchmarks.scripts.runtime.environment import (
     sanitize_command,
     write_json,
 )
+from benchmarks.scripts.runtime.lifecycle import load_frame_markers
 from benchmarks.scripts.runtime.process import run_logged
 from benchmarks.scripts.runtime.suite import SuitePolicy
+from benchmarks.scripts.runtime.validation import OutputContract, validate_output
 from benchmarks.scripts.runtime.video_suite import (
     ProcessInvocation,
     ProcessResult,
@@ -29,8 +31,6 @@ from benchmarks.scripts.runtime.video_suite import (
     run_video_measurement,
     run_video_suite,
 )
-from trtvideo.benchmarking.lifecycle import load_frame_markers
-from trtvideo.benchmarking.validation import OutputContract, validate_output
 
 PRODUCT_NAME = "TheAnimeScripter"
 CommandFactory = Callable[[Path, int], CommandSpec]

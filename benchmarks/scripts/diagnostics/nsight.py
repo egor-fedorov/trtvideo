@@ -37,8 +37,8 @@ from benchmarks.scripts.runtime.environment import (
 )
 from benchmarks.scripts.runtime.io import write_json_target
 from benchmarks.scripts.runtime.nvml import NvmlError, NvmlSampler
+from benchmarks.scripts.runtime.validation import validate_output
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
-from trtvideo.benchmarking.validation import validate_output
 from trtvideo.diagnostics.nvtx import NVTX_ENV
 
 TRACE_APIS = "cuda,nvtx,osrt,nvvideo"

@@ -10,7 +10,7 @@ import pytest
 from benchmarks.scripts.runners import tas_process as process
 from benchmarks.scripts.runners.tas_runtime import patch_attribute
 from benchmarks.scripts.runtime.environment import write_json
-from trtvideo.benchmarking.lifecycle import load_frame_markers
+from benchmarks.scripts.runtime.lifecycle import load_frame_markers
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
 

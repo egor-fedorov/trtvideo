@@ -6,8 +6,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from benchmarks.scripts.runtime.validation import (
+    OutputContract,
+    probe_output,
+    validate_output_probe,
+)
 from tests.gpu.matroska_fixture import make_matroska_pair
-from trtvideo.benchmarking.validation import OutputContract, probe_output, validate_output_probe
 from trtvideo.compatibility import input as compatibility_input
 from trtvideo.compatibility.input import (
     CompatibilityInputError,

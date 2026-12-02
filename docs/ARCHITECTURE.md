@@ -18,7 +18,7 @@ The main component boundaries are:
 ```text
 src/trtvideo/
   artifacts.py    staged writes and checks for conflicting artifact paths
-  benchmarking/   lifecycle markers and media output validation
+  benchmarking/   producer-side frame lifecycle markers
   cli/            argument parsing and command entry points
   compatibility/  model check workflow, evidence collection, and issue reports
   demo/           pinned demo assets, orchestration, and media validation
@@ -406,9 +406,9 @@ distinct artifact paths. `trtexec`, Nsight, and per-stage profiles remain
 diagnostic and are never competitor rows.
 
 The benchmark runtime is an optional Docker target. The production image
-contains the main CLI, frame lifecycle marker emission, and reusable output
-validation, but it does not install `nvidia-ml-py`, expose
-`benchmark-trtvideo`, or copy the benchmark harness. Process orchestration,
+contains the main CLI and emits frame lifecycle markers, but it does not install `nvidia-ml-py`, expose
+`benchmark-trtvideo`, or copy the benchmark harness. Reading and aggregating markers, checking benchmark
+outputs against the workload contract, process orchestration,
 NVML sampling, environment capture, suite policy, and evidence contracts live
 under `benchmarks/scripts/`. Reproducible measurements use
 `trtvideo:benchmark`.

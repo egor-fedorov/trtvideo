@@ -1,1 +1,1 @@
-"""Product lifecycle instrumentation and output validation."""
+"""Frame lifecycle marker emission for external measurement."""
