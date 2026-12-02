@@ -5,10 +5,6 @@ Builds an optimized engine for the current GPU. Compilation takes 5-15 minutes.
 
 Usage:
     build-engine models/onnx/model_720p.onnx -o models/engines/model_720p.engine
-    build-engine models/onnx/model.onnx \
-        --min-shape input:1x3x360x640 \
-        --opt-shape input:1x3x720x1280 \
-        --max-shape input:1x3x1080x1920
 """
 
 from __future__ import annotations
@@ -17,6 +13,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -404,20 +401,13 @@ def build_engine(
     profile_shapes = validate_profile_shapes(input_tensor, min_shape, opt_shape, max_shape)
 
     if shape_has_dynamic_dims(input_tensor.shape):
+        print("Video processing with trtvideo requires static shapes, not a dynamic engine.")
         if profile_shapes is None:
+            print("  ERROR: dynamic ONNX input has no optimization profile.")
+            print("  For an x2 video model at 720p, prepare a static ONNX first:")
+            print(f"    prepare-onnx {shlex.quote(onnx_path)} --size 1280x720 --scale 2")
             print(
-                "\nERROR: ONNX input shape is dynamic, "
-                "but no TensorRT optimization profile was provided."
-            )
-            print("  Option 1: create a static ONNX first:")
-            print(f"    prepare-onnx {onnx_path} --size 1280x720")
-            print("  Option 2: build with an explicit profile:")
-            print(
-                "    build-engine "
-                f"{onnx_path} "
-                "--min-shape input:1x3x360x640 "
-                "--opt-shape input:1x3x720x1280 "
-                "--max-shape input:1x3x1080x1920"
+                "  For another TensorRT consumer, supply --min-shape, --opt-shape and --max-shape."
             )
             return False
 
@@ -495,7 +485,10 @@ def build_engine(
 def main() -> None:
     from trtvideo.models.color_domain import COLOR_DOMAINS
 
-    parser = argparse.ArgumentParser(description="Build TensorRT engine from ONNX")
+    parser = argparse.ArgumentParser(
+        description="Build a TensorRT engine from ONNX.",
+        epilog="Video processing requires static shapes. Dynamic profiles are for other consumers.",
+    )
     parser.add_argument("onnx", help="Path to ONNX file")
     parser.add_argument("--gpu-id", type=int, default=0, help="Visible CUDA GPU index (default: 0)")
     parser.add_argument(

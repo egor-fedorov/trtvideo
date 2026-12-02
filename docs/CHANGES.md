@@ -169,6 +169,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Fixed
 
+- `build-engine` now explains before compiling a dynamic profile that video processing requires a static engine. Dynamic profiles remain available for other TensorRT consumers.
 - Tuned confirmation excludes a candidate with verified excessive spread
   without aborting healthy alternatives. A proven OOM in the CUDA Graph
   probe is retained without an FPS point. Resume preserves unrecorded smoke
