@@ -29,12 +29,16 @@ def boundary_errors(processor, *, matrix, limited, dtype):
         ptr, nv12.ctypes.data, nv12.nbytes, cudart.cudaMemcpyKind.cudaMemcpyHostToDevice
     )
     assert status == cudart.cudaError_t.cudaSuccess
-    model_input = processor.preprocess(src)
 
     # Unrelated model output; test clipping, half-code steps and nonuniform 2x2 blocks.
     rgb = rng.uniform(-0.1, 1.1, (1, 3, oh, ow)).astype(dtype)
     rgb[:, 0, :2] = ((np.arange(ow) + 0.5) % 255) / 255
     _copy_planes(rt.gpu_output, rgb, upload=True)
+    # These pageable host uploads use the default stream; CV-CUDA consumes them
+    # on the runtime stream. Finish both uploads before submitting either consumer.
+    (status,) = cudart.cudaStreamSynchronize(0)
+    assert status == cudart.cudaError_t.cudaSuccess
+    model_input = processor.preprocess(src)
     surface = processor.postprocess()
     rt.synchronize()
     actual_rgb = np.empty((1, 3, h, w), dtype)
