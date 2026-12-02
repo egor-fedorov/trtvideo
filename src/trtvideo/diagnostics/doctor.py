@@ -14,6 +14,8 @@ from subprocess import run
 from typing import Any
 
 from trtvideo.runtime.cuda_result import checked_values, decode_device_name
+from trtvideo.video.hdr import HdrMode
+from trtvideo.video.nvcodec.capabilities import require_encoder, require_main10_decoder
 
 _GIB = 1024**3
 
@@ -247,7 +249,28 @@ def check_hdr(*, importer: Any = import_module) -> tuple[CheckResult, CheckResul
     return driver_check, compiler_check
 
 
-def run_doctor(*, gpu_id: int, disk_path: Path, hdr: bool = False) -> DoctorReport:
+def check_hdr_codecs(gpu_id: int, mode: HdrMode, gpu: CheckResult) -> tuple[CheckResult, ...]:
+    """Query the two codec profiles independently without starting a codec session."""
+    ten_bit = mode == "preserve"
+    codec = "hevc" if ten_bit else "h264"
+    decoder = "HEVC Main10 NVDEC"
+    encoder = "HEVC Main10 NVENC" if ten_bit else "H.264 8-bit NVENC"
+    if not gpu.passed:
+        return tuple(CheckResult(name, False, gpu.detail) for name in (decoder, encoder))
+    try:
+        require_main10_decoder(gpu_id)
+        dec = CheckResult(decoder, True, f"supported on GPU {gpu_id}")
+    except Exception as exc:
+        dec = _failed(decoder, exc)
+    try:
+        require_encoder(gpu_id, codec, ten_bit=ten_bit)
+        enc = CheckResult(encoder, True, f"supported on GPU {gpu_id}")
+    except Exception as exc:
+        enc = _failed(encoder, exc)
+    return dec, enc
+
+
+def run_doctor(*, gpu_id: int, disk_path: Path, hdr_mode: HdrMode | None = None) -> DoctorReport:
     """Run all static production-runtime checks in dependency order."""
     gpu, cuda, vram = check_cuda(gpu_id)
     checks = (
@@ -262,7 +285,8 @@ def run_doctor(*, gpu_id: int, disk_path: Path, hdr: bool = False) -> DoctorRepo
         check_driver_library("NVENC", "libnvidia-encode.so.1", "NvEncodeAPICreateInstance"),
         check_pynvvideocodec(),
         check_cvcuda(),
-        *(check_hdr() if hdr else ()),
+        *(check_hdr() if hdr_mode else ()),
+        *(check_hdr_codecs(gpu_id, hdr_mode, gpu) if hdr_mode else ()),
         vram,
         check_disk(disk_path),
     )

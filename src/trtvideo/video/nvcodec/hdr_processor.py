@@ -22,25 +22,6 @@ if TYPE_CHECKING:
     from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 
 
-def check_hdr_hardware(device: int, mode: str, codec: str, width: int, height: int) -> None:
-    import PyNvVideoCodec as nvc
-
-    try:
-        dec = nvc.GetDecoderCaps(gpuid=device, codec=nvc.cudaVideoCodec.HEVC, bitdepth=10)
-        enc = nvc.GetEncoderCaps(gpuid=device, codec=codec)
-    except RuntimeError as exc:
-        raise ColorContractError(
-            f"Cannot query HDR video capabilities on GPU {device}: {exc}"
-        ) from exc
-    if not dec.get("supported") or not (
-        dec["width_min"] <= width <= dec["width_max"]
-        and dec["height_min"] <= height <= dec["height_max"]
-    ):
-        raise ColorContractError(f"GPU {device} cannot decode HEVC Main10 at {width}x{height}")
-    if not enc or (mode == "preserve" and not enc.get("support_10bit_encode")):
-        raise ColorContractError(f"GPU {device} lacks the required {codec} NVENC profile")
-
-
 def surface_layout(tensor: cvcuda.Tensor, width: int, height: int, word: int) -> tuple[int, int]:
     interface = tensor.cuda().__cuda_array_interface__
     shape = interface["shape"]

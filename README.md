@@ -356,10 +356,13 @@ PyNvVideoCodec, available VRAM, and free
 space plus write access on the selected filesystem. Use `--gpu-id` and
 `--disk-path` when the defaults do not describe the intended run.
 
-For HDR processing, run `trtvideo doctor --hdr` in the same environment. It
-also initializes the CUDA driver through its Python bindings and queries the
-NVRTC compiler version. An unavailable compiler fails this check, not the
-default SDR check. Neither mode compiles a kernel or processes a frame. Both
+For HDR preservation, run `trtvideo doctor --hdr` (equivalent to
+`--hdr preserve`). It checks the CUDA driver bindings and NVRTC, then queries
+the selected GPU for HEVC Main10 decode and encode support. For HDR-to-SDR
+conversion, use `trtvideo doctor --hdr tonemap`: it requires the same decoder
+but checks the default 8-bit H.264 encoder instead. These static checks do not
+compile a kernel, test a particular resolution, or process a frame. The default
+SDR check does not require either HDR profile or NVRTC. Both
 the native GPU installation and the published Docker images target Linux x86_64.
 
 If CUDA cannot select the requested device, the GPU, CUDA and VRAM checks all
