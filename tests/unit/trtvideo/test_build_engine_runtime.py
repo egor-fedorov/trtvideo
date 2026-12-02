@@ -28,6 +28,7 @@ def native(monkeypatch, tmp_path, make_weighted_onnx):
         set_timing_cache=Mock(return_value=True),
         get_timing_cache=Mock(return_value=cache),
         set_memory_pool_limit=Mock(),
+        get_memory_pool_limit=Mock(return_value=8 << 30),
         add_optimization_profile=Mock(return_value=0),
         builder_optimization_level=0,
     )
@@ -117,6 +118,7 @@ def test_builder_writes_engine_cache_and_unchanged_manifest_contract(native, dyn
     assert manifest["io_precision"] == "fp32"
     assert manifest["builder_flags"] == []
     assert manifest["builder_optimization_level"] == 5
+    assert manifest["workspace_limit_bytes"] == 8 << 30
     assert manifest["engine_sha256"] == build_engine.sha256_file(native.engine_path)
     assert manifest["model_sha256"] == build_engine.sha256_file(native.source)
     if dynamic:
@@ -236,6 +238,53 @@ def test_builder_creates_cache_when_no_file_exists(native) -> None:
     native.cache_path.unlink()
     assert run_build(native)
     native.config.create_timing_cache.assert_called_once_with(b"")
+
+
+@pytest.mark.parametrize("level", [0, 3])
+def test_cli_applies_and_records_builder_settings(native, level):
+    native.config.get_memory_pool_limit.return_value = 1 << 30
+    build_engine.main(
+        [
+            str(native.source),
+            "-o",
+            str(native.engine_path),
+            "--opt-level",
+            str(level),
+            "--workspace-gib",
+            "1",
+        ]
+    )
+    native.config.set_memory_pool_limit.assert_called_once_with(0, 1 << 30)
+    assert native.config.builder_optimization_level == level
+    manifest = json.loads(native.engine_path.with_suffix(".engine.json").read_text())
+    assert manifest["builder_optimization_level"] == level
+    assert manifest["workspace_limit_bytes"] == 1 << 30
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--opt-level", "-1"),
+        ("--opt-level", "6"),
+        ("--workspace-gib", "0"),
+        ("--workspace-gib", "-1"),
+        ("--workspace-gib", "1.5"),
+        ("--workspace-gib", str(1 << 34)),
+    ],
+)
+def test_bad_builder_option_is_rejected_before_loading_model(flag, value, capsys):
+    with pytest.raises(SystemExit) as exc:
+        build_engine.main(["missing.onnx", flag, value])
+    assert exc.value.code == 2
+    assert flag in capsys.readouterr().err
+
+
+def test_rejected_workspace_limit_does_not_publish_engine(native):
+    native.config.get_memory_pool_limit.return_value = 1
+    with pytest.raises(ValueError, match="did not apply --workspace-gib"):
+        run_build(native)
+    native.builder.build_serialized_network.assert_not_called()
+    assert not native.manifest_path.exists()
 
 
 def test_logger_is_cached_and_cli_propagates_build_failure(native, monkeypatch) -> None:

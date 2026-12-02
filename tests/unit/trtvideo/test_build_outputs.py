@@ -26,6 +26,7 @@ def build(tmp_path, monkeypatch, make_weighted_onnx):
     tensor = SimpleNamespace(name="input", shape=(1, 3, 4, 4), dtype="float")
     network.get_input.return_value = network.get_output.return_value = tensor
     config = builder.create_builder_config.return_value
+    config.get_memory_pool_limit.return_value = 8 << 30
     builder.build_serialized_network.return_value = b"new engine"
     config.get_timing_cache.return_value.serialize.return_value = b"new cache"
     monkeypatch.setitem(sys.modules, "tensorrt", trt)
@@ -107,7 +108,21 @@ def test_build_rejects_overlapping_outputs_before_builder(
 
 
 @pytest.mark.parametrize(
-    "change", ["none", "legacy", "uuid", "runtime", "trt", "bytes", "force", "invalid"]
+    "change",
+    [
+        "none",
+        "legacy",
+        "uuid",
+        "runtime",
+        "trt",
+        "bytes",
+        "force",
+        "invalid",
+        "no-settings",
+        "old-schema",
+        "opt-level",
+        "workspace",
+    ],
 )
 def test_timing_cache_reuse(build, change):
     run, (_, cache, _), config = build
@@ -120,12 +135,23 @@ def test_timing_cache_reuse(build, change):
         cache.write_bytes(b"unrelated")
     elif change == "invalid":
         receipt.write_text("[]")
+    elif change == "old-schema":
+        record["schema_version"] = 1
+        receipt.write_text(json.dumps(record))
+    elif change == "no-settings":
+        del record["builder_optimization_level"], record["workspace_limit_bytes"]
+        receipt.write_text(json.dumps(record))
     elif change in {"uuid", "runtime", "trt"}:
         record[
             {"uuid": "gpu_uuid", "runtime": "cuda_version", "trt": "tensorrt_version"}[change]
         ] = "other"
         receipt.write_text(json.dumps(record))
-    build_engine.load_timing_cache(config, str(cache), DEVICE, fresh=change == "force")
+    settings = build_engine.BuilderSettings(
+        3 if change == "opt-level" else 5, 1 if change == "workspace" else 8
+    )
+    build_engine.load_timing_cache(
+        config, str(cache), DEVICE, fresh=change == "force", settings=settings
+    )
     config.create_timing_cache.assert_called_with(b"new cache" if change == "none" else b"")
     if change == "legacy":
         assert run()
