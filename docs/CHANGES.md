@@ -124,6 +124,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Product-output quality checks decode each MP4 pair once for PSNR and SSIM,
   reject short comparisons without padding, and retain separate per-frame
   statistics even when the evidence directory contains FFmpeg filter characters.
+- TAS preflight reuses verified trtvideo and vs-mlrt controls across its four
+  I/O profiles. The selected pair still runs an independent full quality gate.
 - Benchmark preparation verifies each cached FP16 model against its FP32
   export, conversion settings and tool versions. Rerun asset preparation once
   for older caches; an unchanged verified resolution is not reconverted.

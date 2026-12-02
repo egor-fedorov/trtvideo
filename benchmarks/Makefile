@@ -47,6 +47,9 @@ CAMPAIGN_RUN_ARGS = --runs 1 --extra-runs 0 --idle-seconds 0
 MODEL_SPACE_DIR ?= artefacts/benchmarks/comparative/quality/model-space/$(EXECUTION_PROFILE)/$(WORKLOAD_NAME)-$(VARIANT)
 MODEL_SPACE_ARGS ?=
 PRODUCT_OUTPUT_DIR ?= artefacts/benchmarks/comparative/quality/product-output/$(EXECUTION_PROFILE)/$(WORKLOAD_NAME)-$(VARIANT)
+# Only the preflight orchestrator supplies verified source directories.
+TENSOR_CONTROL_DIR = $(or $(PREFLIGHT_TENSOR_SOURCE),$(MODEL_SPACE_DIR))
+PRODUCT_CONTROL_DIR = $(or $(PREFLIGHT_PRODUCT_SOURCE),$(PRODUCT_OUTPUT_DIR))
 QUALITY_FRAMES ?= 1000
 QUALITY_RUN_ARGS = --frames $(QUALITY_FRAMES) --runs 1 --extra-runs 0 --idle-seconds 0 --keep-outputs
 TUNING_CONTRACT ?= benchmarks/tuning/candidates.json
@@ -448,7 +451,7 @@ capture-inference-tas:
 			--engine /app/$(TAS_ENGINE) \
 			--gpu-id $(GPU_ID) \
 			--execution-profile $(EXECUTION_PROFILE) \
-			--shared-input-manifest /app/$(MODEL_SPACE_DIR)/production/trtvideo/manifest.json \
+			--shared-input-manifest /app/$(TENSOR_CONTROL_DIR)/production/trtvideo/manifest.json \
 			--output-dir /app/$(MODEL_SPACE_DIR)/inference/tas \
 			$(MODEL_SPACE_ARGS) $(TAS_ARGS)
 
@@ -458,8 +461,8 @@ compare-preprocessing:
 		$(BENCHMARK_IMAGE) python3 -m benchmarks.scripts.quality.compare_preprocessing \
 			--manifest /app/$(MANIFEST) \
 			--variant $(VARIANT) \
-			--reference /app/$(MODEL_SPACE_DIR)/production/trtvideo/manifest.json \
-			--candidate /app/$(MODEL_SPACE_DIR)/production/vstrt/manifest.json \
+			--reference /app/$(TENSOR_CONTROL_DIR)/production/trtvideo/manifest.json \
+			--candidate /app/$(TENSOR_CONTROL_DIR)/production/vstrt/manifest.json \
 			--candidate /app/$(MODEL_SPACE_DIR)/production/tas/manifest.json \
 			--output /app/$(MODEL_SPACE_DIR)/preprocessing-diagnostic.json
 
@@ -469,22 +472,28 @@ compare-inference:
 		$(BENCHMARK_IMAGE) python3 -m benchmarks.scripts.quality.compare_inference \
 			--manifest /app/$(MANIFEST) \
 			--variant $(VARIANT) \
-			--reference /app/$(MODEL_SPACE_DIR)/production/trtvideo/manifest.json \
-			--candidate /app/$(MODEL_SPACE_DIR)/inference/vstrt/manifest.json \
+			--reference /app/$(TENSOR_CONTROL_DIR)/production/trtvideo/manifest.json \
+			--candidate /app/$(TENSOR_CONTROL_DIR)/inference/vstrt/manifest.json \
 			--candidate /app/$(MODEL_SPACE_DIR)/inference/tas/manifest.json \
 			--output /app/$(MODEL_SPACE_DIR)/inference-parity.json
 
 tensor-quality:
+ifeq ($(PREFLIGHT_TENSOR_SOURCE),)
 	@printf '[quality:tensors 1/7] Capture trtvideo production tensors\n'
 	$(MAKE) capture-model-trtvideo
 	@printf '[quality:tensors 2/7] Capture vs-mlrt production preprocessing\n'
 	$(MAKE) capture-preprocessing-vstrt
+else
+	@printf 'Using verified tensor controls: %s\n' "$(TENSOR_CONTROL_DIR)"
+endif
 	@printf '[quality:tensors 3/7] Capture TheAnimeScripter production preprocessing\n'
 	$(MAKE) capture-preprocessing-tas
 	@printf '[quality:tensors 4/7] Record preprocessing diagnostic\n'
 	$(MAKE) compare-preprocessing
+ifeq ($(PREFLIGHT_TENSOR_SOURCE),)
 	@printf '[quality:tensors 5/7] Run vs-mlrt from shared RGB tensors\n'
 	$(MAKE) capture-inference-vstrt
+endif
 	@printf '[quality:tensors 6/7] Run TheAnimeScripter from shared RGB tensors\n'
 	$(MAKE) capture-inference-tas
 	@printf '[quality:tensors 7/7] Validate shared-input inference parity\n'
@@ -511,17 +520,21 @@ compare-product-output:
 		$(BENCHMARK_IMAGE) python3 -m benchmarks.scripts.quality.compare_product_output \
 			--manifest /app/$(MANIFEST) \
 			--variant $(VARIANT) \
-			--reference /app/$(PRODUCT_OUTPUT_DIR)/trtvideo/run-01/manifest.json \
-			--candidate /app/$(PRODUCT_OUTPUT_DIR)/vstrt/run-01/manifest.json \
+			--reference /app/$(PRODUCT_CONTROL_DIR)/trtvideo/run-01/manifest.json \
+			--candidate /app/$(PRODUCT_CONTROL_DIR)/vstrt/run-01/manifest.json \
 			--candidate /app/$(PRODUCT_OUTPUT_DIR)/tas/run-01/manifest.json \
 			--output /app/$(PRODUCT_OUTPUT_DIR)/product-output-parity.json \
 			--root /app
 
 product-output-parity:
+ifeq ($(PREFLIGHT_PRODUCT_SOURCE),)
 	@printf '[quality:product-output 1/4] Run trtvideo quality output\n'
 	$(MAKE) capture-output-trtvideo
 	@printf '[quality:product-output 2/4] Run vs-mlrt quality output\n'
 	$(MAKE) capture-output-vstrt
+else
+	@printf 'Using verified product controls: %s\n' "$(PRODUCT_CONTROL_DIR)"
+endif
 	@printf '[quality:product-output 3/4] Run TheAnimeScripter quality output\n'
 	$(MAKE) capture-output-tas
 	@printf '[quality:product-output 4/4] Compare decoded outputs\n'

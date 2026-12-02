@@ -250,6 +250,7 @@ def _tensor_gate(
     *,
     preprocessing: bool,
     vstrt_profile: dict[str, Any] = VSTRT_PROFILE,
+    controls: Path | None = None,
 ) -> list[str]:
     name = "preprocessing-diagnostic" if preprocessing else "inference-parity"
     report = load_json(directory / f"{name}.json")
@@ -261,7 +262,7 @@ def _tensor_gate(
         "Tensor report contract changed",
     )
     _require(report.get("acceptance_gate") is (not preprocessing), "Tensor acceptance role changed")
-    reference_path = directory / "production/trtvideo/manifest.json"
+    reference_path = (controls or directory) / "production/trtvideo/manifest.json"
     reference = _capture(
         reference_path,
         implementation="trtvideo",
@@ -290,7 +291,7 @@ def _tensor_gate(
     failures: list[str] = []
     for implementation in ("vstrt", "tas"):
         path = (
-            directory
+            ((controls or directory) if implementation == "vstrt" else directory)
             / ("production" if preprocessing else "inference")
             / implementation
             / "manifest.json"
@@ -399,6 +400,7 @@ def _product_gate(
     workload: dict[str, Any],
     *,
     vstrt_profile: dict[str, Any] = VSTRT_PROFILE,
+    controls: Path | None = None,
 ) -> list[str]:
     report = load_json(directory / "product-output-parity.json")
     _require(report.get("document_type") == "product-output-parity", "Wrong product gate document")
@@ -413,11 +415,23 @@ def _product_gate(
     ).as_dict()
     failures: list[str] = []
     for implementation, product in PRODUCTS.items():
-        path = directory / implementation / "run-01/manifest.json"
+        source = (controls or directory) if implementation != "tas" else directory
+        path = source / implementation / "run-01/manifest.json"
         evidence = OutputEvidence.load(path, root=root)
         _require(evidence.encoder == encoder, "Product-output encoder contract changed")
         manifest = load_json(path)
         nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml")
+        if controls is not None:
+            _require(isinstance(nvml, dict), f"Missing product-output NVML evidence: {path}")
+            _require(
+                manifest["parameters"].get("warmup_frames")
+                == workload["benchmark"]["warmup_frames"],
+                f"Product-output warmup changed: {path}",
+            )
+            if implementation == "trtvideo":
+                _require(
+                    manifest["parameters"].get("cuda_graph") is False, "Project CUDA Graph changed"
+                )
         _require(
             not manifest.get("errors")
             and (nvml is None or (nvml.get("valid") is True and not nvml.get("errors"))),
@@ -558,8 +572,51 @@ def verify_winner_stage(
     )
 
 
+def _control_sources(profiles: dict[str, Any]) -> dict[str, Any]:
+    """Only earlier, fully verified profiles can own controls for this session."""
+    sources: dict[str, dict[str, str]] = {}
+    for profile in profiles.values():
+        sources.setdefault("tensor-quality", profile["result"])
+        if "product_output" in profile["evidence"]:
+            sources.setdefault("product-output", profile["result"])
+    return sources
+
+
+def _control_directory(directory: Path, sources: dict[str, Any], root: Path) -> Path:
+    record = sources.get(directory.name)
+    if record is None:
+        return directory
+    return _verify_record(record, root).parent / directory.name
+
+
+def _verified_make_source(
+    stage: str, profiles: dict[str, Any], sources: dict[str, Any], root: Path
+) -> str:
+    if stage not in sources:
+        return ""
+    receipt = _verify_record(sources[stage], root)
+    owner = profiles[receipt.parent.name]
+    directory = (receipt.parent / stage).relative_to(root)
+    captures = (
+        ("production/trtvideo", "production/vstrt", "inference/vstrt")
+        if stage == "tensor-quality"
+        else ("trtvideo/run-01", "vstrt/run-01")
+    )
+    prefixes = tuple(f"{directory}/{capture}/" for capture in captures)
+    for record in owner["artifacts"]:
+        if record["path"].startswith(prefixes):
+            _verify_record(record, root)
+    return directory.as_posix()
+
+
 def _profile_result(
-    directory: Path, *, root: Path, identity: dict[str, Any], candidate_id: str, returncode: int
+    directory: Path,
+    *,
+    root: Path,
+    identity: dict[str, Any],
+    candidate_id: str,
+    returncode: int,
+    sources: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     _require(
         returncode in {0, 2}, f"Quality command failed with infrastructure exit code {returncode}"
@@ -581,20 +638,41 @@ def _profile_result(
                 nvml.get("valid") is True and not nvml.get("errors"),
                 f"Invalid quality NVML evidence: {path}: {nvml.get('errors')}",
             )
-    _tensor_gate(tensor_dir, identity, profile, workload, preprocessing=True)
-    failures = _tensor_gate(tensor_dir, identity, profile, workload, preprocessing=False)
+    tensor_controls = _control_directory(tensor_dir, sources or {}, root)
+    _tensor_gate(
+        tensor_dir, identity, profile, workload, preprocessing=True, controls=tensor_controls
+    )
+    failures = _tensor_gate(
+        tensor_dir, identity, profile, workload, preprocessing=False, controls=tensor_controls
+    )
     evidence_paths = {
         "preprocessing": tensor_dir / "preprocessing-diagnostic.json",
         "inference": tensor_dir / "inference-parity.json",
     }
     if not failures or (product_dir / "product-output-parity.json").exists():
-        failures.extend(_product_gate(product_dir, root, identity, profile, workload))
+        product_controls = (
+            _control_directory(product_dir, sources, root) if sources is not None else None
+        )
+        failures.extend(
+            _product_gate(product_dir, root, identity, profile, workload, controls=product_controls)
+        )
         evidence_paths["product_output"] = product_dir / "product-output-parity.json"
     _require(
         returncode == (2 if failures else 0), "Quality command exit code contradicts its reports"
     )
     return {
-        "schema_version": 1,
+        "schema_version": 1 if sources is None else 2,
+        **(
+            {
+                "control_sources": {
+                    stage: owner
+                    for stage, owner in sources.items()
+                    if stage != "product-output" or "product_output" in evidence_paths
+                }
+            }
+            if sources is not None
+            else {}
+        ),
         "candidate_id": candidate_id,
         "execution_profile": profile,
         "identity": identity,
@@ -611,7 +689,12 @@ def _profile_result(
 
 
 def _load_profile(
-    path: Path, *, root: Path, identity: dict[str, Any], candidate_id: str
+    path: Path,
+    *,
+    root: Path,
+    identity: dict[str, Any],
+    candidate_id: str,
+    sources: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = load_json(path)
     _require(result.get("identity") == identity, f"Stale preflight profile: {candidate_id}")
@@ -623,6 +706,7 @@ def _load_profile(
         identity=identity,
         candidate_id=candidate_id,
         returncode=result["returncode"],
+        sources=sources,
     )
     _require(result == expected, f"Preflight profile evidence changed: {candidate_id}")
     return {**result, "result": _record(path, root)}
@@ -640,7 +724,7 @@ def _load_preflight_report(
     path = _path(root, path)
     report = load_json(path)
     _require(
-        report.get("schema_version") == 1
+        report.get("schema_version") in (1, 2)
         and report.get("document_type") == "tas-quality-preflight",
         "Unsupported TAS preflight report",
     )
@@ -665,14 +749,21 @@ def _load_preflight_report(
         )
     profiles = report["profiles"]
     _require(set(profiles) == set(PROFILES), "TAS preflight profile set is incomplete")
-    for candidate_id, profile in profiles.items():
+    verified: dict[str, Any] = {}
+    for candidate_id in PROFILES:
+        profile = profiles[candidate_id]
         result_path = _verify_record(profile["result"], root)
         expected_path = path.parent / candidate_id / "result.json"
         _require(result_path == expected_path, "Preflight profile path changed")
         expected = _load_profile(
-            result_path, root=root, identity=identity, candidate_id=candidate_id
+            result_path,
+            root=root,
+            identity=identity,
+            candidate_id=candidate_id,
+            sources=_control_sources(verified) if report["schema_version"] == 2 else None,
         )
         _require(profile == expected, f"Preflight profile summary changed: {candidate_id}")
+        verified[candidate_id] = expected
     eligible = [key for key, value in profiles.items() if value["status"] == "valid"]
     _require(report.get("eligible_candidates") == eligible, "Preflight eligibility changed")
     _require(
@@ -733,7 +824,7 @@ def run_preflight(args: argparse.Namespace) -> dict[str, Any]:
     if report_path.exists():
         return load_preflight_report(report_path, root=root, expected_identity=identity)
     config_path = output / "preflight.config.json"
-    config = {"schema_version": 1, "identity": identity, "profiles": PROFILES}
+    config = {"schema_version": 2, "identity": identity, "profiles": PROFILES}
     if config_path.exists():
         _require(
             load_json(config_path) == config,
@@ -745,10 +836,12 @@ def run_preflight(args: argparse.Namespace) -> dict[str, Any]:
             "Preflight output contains partial evidence without a config",
         )
         _immutable_json(config_path, config)
-    profiles = {}
+    workload = load_manifest(manifest)
+    profiles: dict[str, Any] = {}
     for index, (candidate_id, profile) in enumerate(PROFILES.items(), 1):
         directory = output / candidate_id
         result_path = directory / "result.json"
+        sources = _control_sources(profiles)
         print(f"[TAS preflight {index}/4] {candidate_id}", flush=True)
         if not result_path.exists():
             _require(
@@ -768,6 +861,19 @@ def run_preflight(args: argparse.Namespace) -> dict[str, Any]:
                 ),
                 "MODEL_SPACE_DIR": (directory / "tensor-quality").relative_to(root).as_posix(),
                 "PRODUCT_OUTPUT_DIR": (directory / "product-output").relative_to(root).as_posix(),
+                "PREFLIGHT_TENSOR_SOURCE": _verified_make_source(
+                    "tensor-quality", profiles, sources, root
+                ),
+                "PREFLIGHT_PRODUCT_SOURCE": _verified_make_source(
+                    "product-output", profiles, sources, root
+                ),
+                "MODEL_SPACE_ARGS": "",
+                "IMPLEMENTATIONS": identity["files"]["implementations"]["path"],
+                "QUALITY_RUN_ARGS": (
+                    f"--frames {workload['clip']['frames']} "
+                    f"--warmup-frames {workload['benchmark']['warmup_frames']} "
+                    "--runs 1 --extra-runs 0 --idle-seconds 0 --keep-outputs"
+                ),
                 "BENCHMARK_IMAGE": identity["images"]["trtvideo"]["reference"],
                 "VSTRT_IMAGE": identity["images"]["vstrt"]["reference"],
                 "TAS_IMAGE": identity["images"]["tas"]["reference"],
@@ -790,17 +896,18 @@ def run_preflight(args: argparse.Namespace) -> dict[str, Any]:
                 identity=identity,
                 candidate_id=candidate_id,
                 returncode=result.returncode,
+                sources=sources,
             )
             _immutable_json(result_path, profile_result)
         else:
             print("  SKIP verified quality evidence", flush=True)
         profiles[candidate_id] = _load_profile(
-            result_path, root=root, identity=identity, candidate_id=candidate_id
+            result_path, root=root, identity=identity, candidate_id=candidate_id, sources=sources
         )
         print(f"  {profiles[candidate_id]['status']}", flush=True)
     eligible = [key for key, value in profiles.items() if value["status"] == "valid"]
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "document_type": "tas-quality-preflight",
         "status": "valid" if eligible else "invalid",
         "identity": identity,

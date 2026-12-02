@@ -1,3 +1,5 @@
+import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -5,6 +7,7 @@ import pytest
 
 from benchmarks.scripts.quality.product_output import (
     ProductOutputError,
+    compare_product_outputs,
     parse_metric_log,
     run_metrics,
 )
@@ -139,3 +142,75 @@ def test_metrics_reject_failed_decode(reference, tmp_path):
     with pytest.raises(ProductOutputError, match="FFmpeg metrics failed"):
         run_metrics(reference, invalid, output_dir=tmp_path, expected_frames=12, root=tmp_path)
     assert (tmp_path / "metrics.ffmpeg.log").stat().st_size > 0
+
+
+def test_second_profile_compares_original_controls_without_modifying_owner(reference, tmp_path):
+    owner = tmp_path / "tas-cpu-ffmpeg/product-output"
+    second = tmp_path / "tas-nvdec-nelux/product-output"
+    workload = {
+        "id": "test",
+        "clip": {"frames": 12},
+        "quality": {
+            "product_output": {
+                "thresholds": {"psnr_min_db": 35, "ssim_min": 0.95},
+                "frame_indices": [0, 11],
+                "crops": [{"name": "center", "width": 0.5, "height": 0.5, "x": 0.25, "y": 0.25}],
+            }
+        },
+    }
+    variant = {"name": "test", "benchmark_output": {"width": 96, "height": 64}}
+
+    def retain(directory, key, product):
+        run = directory / key / "run-01"
+        run.mkdir(parents=True)
+        output = run / "output.mp4"
+        shutil.copyfile(reference, output)
+        manifest = run / "manifest.json"
+        manifest.write_text(
+            json.dumps(
+                {
+                    "status": "valid",
+                    "workload_id": "test",
+                    "variant": "test",
+                    "product": product,
+                    "parameters": {"frames": 12, "encoder": {"codec": "h264"}},
+                    "reproducibility": {"publishable": True},
+                    "assets": {
+                        name: {"sha256": str(i) * 64}
+                        for i, name in enumerate(("input", "onnx", "engine"), 1)
+                    },
+                    "measured": {
+                        "validation": {"valid": True},
+                        "output": {
+                            "path": str(output.relative_to(tmp_path)),
+                            "sha256": sha256_file(output),
+                        },
+                    },
+                }
+            )
+        )
+        return manifest
+
+    project = retain(owner, "trtvideo", "trtvideo")
+    vs = retain(owner, "vstrt", "vs-mlrt")
+    first_tas = retain(owner, "tas", "TheAnimeScripter")
+    options = dict(workload=workload, variant=variant, root=tmp_path)
+    first = compare_product_outputs(project, [vs, first_tas], output_dir=owner, **options)
+    assert first["status"] == "valid"
+    snapshot = {p: sha256_file(p) for p in owner.rglob("*") if p.is_file()}
+
+    second_tas = retain(second, "tas", "TheAnimeScripter")
+    report = compare_product_outputs(project, [vs, second_tas], output_dir=second, **options)
+    assert report["status"] == "valid"
+    assert {p: sha256_file(p) for p in owner.rglob("*") if p.is_file()} == snapshot
+    records = [report["reference"], *report["comparisons"]]
+    assert [tmp_path / r["run_manifest"] for r in records] == [project, vs, second_tas]
+    assert not (second / "trtvideo/run-01").exists() and not (second / "vstrt/run-01").exists()
+    for comparison in report["comparisons"]:
+        for metric in comparison["metrics"].values():
+            path = tmp_path / metric["stats_path"]
+            assert path.is_relative_to(second) and sha256_file(path) == metric["stats_sha256"]
+    for crops in report["visual_crops"].values():
+        for crop in crops:
+            path = tmp_path / crop["path"]
+            assert path.is_relative_to(second) and sha256_file(path) == crop["sha256"]

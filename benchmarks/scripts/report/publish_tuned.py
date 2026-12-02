@@ -260,7 +260,7 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
         for writer in ("ffmpeg", "nelux")
     }
     if (
-        report.get("schema_version") != 1
+        report.get("schema_version") not in (1, 2)
         or report.get("document_type") != "tas-quality-preflight"
         or report.get("status") != "valid"
         or not isinstance(profiles, dict)
@@ -269,6 +269,7 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
         raise PublicationError(f"TAS preflight is incomplete or has an unsupported schema: {path}")
     candidates = []
     eligible = []
+    control_sources: dict[str, Any] = {}
     for candidate_id, expected_profile in expected_profiles.items():
         profile = profiles[candidate_id]
         if (
@@ -307,6 +308,20 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
                     f"TAS preflight quality status changed: {candidate_id}/{name}"
                 )
             quality[public_name] = evidence
+        if report["schema_version"] == 2:
+            expected_sources = {
+                stage: owner
+                for stage, owner in control_sources.items()
+                if stage != "product-output" or "product_output" in quality
+            }
+            if (
+                result.get("schema_version") != 2
+                or result.get("control_sources") != expected_sources
+            ):
+                raise PublicationError(f"TAS preflight control source changed: {candidate_id}")
+        control_sources.setdefault("tensor-quality", profile["result"])
+        if "product_output" in quality:
+            control_sources.setdefault("product-output", profile["result"])
         candidates.append(
             {
                 "candidate_id": candidate_id,
