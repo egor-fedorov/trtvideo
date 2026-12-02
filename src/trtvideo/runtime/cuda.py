@@ -4,62 +4,37 @@ from __future__ import annotations
 
 from contextlib import suppress
 from ctypes import string_at
-from typing import Protocol, overload, runtime_checkable
+from typing import Protocol, runtime_checkable
 from uuid import UUID
 
 import cuda.bindings.runtime as cudart
 
 from trtvideo.runtime.build_device import BuildDevice
-
-
-@overload
-def _checked[*Values](
-    result: tuple[cudart.cudaError_t, *Values], operation: str
-) -> tuple[*Values]: ...
-
-
-@overload
-def _checked(result: cudart.cudaError_t, operation: str) -> tuple[()]: ...
-
-
-def _checked[*Values](
-    result: tuple[cudart.cudaError_t, *Values] | cudart.cudaError_t, operation: str
-) -> tuple[*Values] | tuple[()]:
-    values = result if isinstance(result, tuple) else (result,)
-    error = values[0]
-    if error != cudart.cudaError_t.cudaSuccess:
-        raise RuntimeError(f"{operation} failed: {error}")
-    return values[1:]
+from trtvideo.runtime.cuda_result import checked_values, decode_device_name
 
 
 def set_device(device_id: int) -> None:
     """Select and initialize the CUDA device for the current host thread."""
-    _checked(cudart.cudaSetDevice(device_id), "cudaSetDevice")
+    checked_values(cudart.cudaSetDevice(device_id), "cudaSetDevice")
 
 
 def device_name(device_id: int) -> str:
-    """Return the CUDA device name, falling back to its ordinal."""
-    (properties,) = _checked(
+    """Return the name reported by the selected CUDA device."""
+    (properties,) = checked_values(
         cudart.cudaGetDeviceProperties(device_id),
         "cudaGetDeviceProperties",
     )
-    return _device_name(properties.name)
-
-
-def _device_name(name: bytes | str) -> str:
-    if isinstance(name, bytes):
-        return name.split(b"\0", 1)[0].decode("utf-8", errors="replace")
-    return str(name)
+    return decode_device_name(properties.name)
 
 
 def build_device_identity(device_id: int, trt_version: str) -> BuildDevice:
-    (props,) = _checked(cudart.cudaGetDeviceProperties(device_id), "cudaGetDeviceProperties")
-    (runtime_version,) = _checked(cudart.cudaRuntimeGetVersion(), "cudaRuntimeGetVersion")
+    (props,) = checked_values(cudart.cudaGetDeviceProperties(device_id), "cudaGetDeviceProperties")
+    (runtime_version,) = checked_values(cudart.cudaRuntimeGetVersion(), "cudaRuntimeGetVersion")
     # A UUID is 16 binary bytes, not a NUL-terminated CUDA string.
     uuid = props.uuid
     return BuildDevice(
         f"GPU-{UUID(bytes=string_at(uuid.getPtr(), 16))}",
-        _device_name(props.name),
+        decode_device_name(props.name),
         f"{props.major}.{props.minor}",
         int(runtime_version),
         trt_version,
@@ -84,19 +59,19 @@ class CudaEvent:
     """CUDA timing event with the subset used by ProfileCollector."""
 
     def __init__(self) -> None:
-        (self._event,) = _checked(cudart.cudaEventCreate(), "cudaEventCreate")
+        (self._event,) = checked_values(cudart.cudaEventCreate(), "cudaEventCreate")
         self._closed = False
 
     def record(self, stream: int | StreamHandle) -> None:
         """Record this event on the supplied CUDA stream."""
-        _checked(
+        checked_values(
             cudart.cudaEventRecord(self._event, _stream_handle(stream)),
             "cudaEventRecord",
         )
 
     def elapsed_time(self, end_event: CudaEvent) -> float:
         """Return elapsed milliseconds from this event to end_event."""
-        (milliseconds,) = _checked(
+        (milliseconds,) = checked_values(
             cudart.cudaEventElapsedTime(self._event, end_event._event),
             "cudaEventElapsedTime",
         )
@@ -106,7 +81,7 @@ class CudaEvent:
         """Release the CUDA event."""
         if self._closed:
             return
-        _checked(cudart.cudaEventDestroy(self._event), "cudaEventDestroy")
+        checked_values(cudart.cudaEventDestroy(self._event), "cudaEventDestroy")
         self._closed = True
 
     def __del__(self) -> None:

@@ -15,7 +15,8 @@ import cuda.bindings.runtime as cudart
 from cuda.bindings import driver, nvrtc
 import PyNvVideoCodec as nvc
 import tensorrt as trt
-from trtvideo.runtime.cuda import CudaEvent, _checked
+from trtvideo.runtime.cuda import CudaEvent
+from trtvideo.runtime.cuda_result import checked_values
 from trtvideo.cli.build_engine import load_timing_cache
 from trtvideo.runtime.build_device import BuildDevice
 from trtvideo.video.nvcodec.encoder import NvencPacket
@@ -62,8 +63,8 @@ VALID = """\
     y, uv = nv12_plane_views(tensor, height=8, width=8)
     assert_type(cvcuda.as_tensor(y, layout="NHWC"), cvcuda.Tensor)
     assert_type(cvcuda.as_tensor(frame), cvcuda.Tensor)
-    assert_type(_checked(cudart.cudaEventCreate(), "create"), tuple[cudart.cudaEvent_t])
-    assert_type(_checked(cudart.cudaSetDevice(0), "set"), tuple[()])
+    assert_type(checked_values(cudart.cudaEventCreate(), "create"), tuple[cudart.cudaEvent_t])
+    assert_type(checked_values(cudart.cudaSetDevice(0), "set"), tuple[()])
     event = CudaEvent()
     event.record(runtime.stream)
     assert_type(event.elapsed_time(event), float)

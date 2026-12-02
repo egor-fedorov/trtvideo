@@ -13,6 +13,8 @@ from shutil import disk_usage, which
 from subprocess import run
 from typing import Any
 
+from trtvideo.runtime.cuda_result import checked_values, decode_device_name
+
 _GIB = 1024**3
 
 
@@ -55,15 +57,6 @@ def _failed(component: str, exc: Exception) -> CheckResult:
     return CheckResult(component=component, passed=False, detail=_error_detail(exc))
 
 
-def _cuda_checked(cudart: Any, result: Any, operation: str) -> tuple[Any, ...]:
-    values = result if isinstance(result, tuple) else (result,)
-    if not values:
-        raise RuntimeError(f"{operation} returned no status")
-    if values[0] != cudart.cudaError_t.cudaSuccess:
-        raise RuntimeError(f"{operation} failed: {values[0]}")
-    return tuple(values[1:])
-
-
 def _cuda_version(value: int) -> str:
     major = value // 1000
     minor = (value % 1000) // 10
@@ -71,38 +64,28 @@ def _cuda_version(value: int) -> str:
     return f"{major}.{minor}.{patch}" if patch else f"{major}.{minor}"
 
 
-def _device_name(properties: Any) -> str:
-    name = properties.name
-    if isinstance(name, bytes):
-        return name.split(b"\0", 1)[0].decode("utf-8", errors="replace")
-    return str(name)
-
-
 def _inspect_cuda(gpu_id: int, *, importer: Any = import_module) -> _CudaSnapshot:
     cudart = importer("cuda.bindings.runtime")
-    (device_count,) = _cuda_checked(cudart, cudart.cudaGetDeviceCount(), "cudaGetDeviceCount")
+    (device_count,) = checked_values(cudart.cudaGetDeviceCount(), "cudaGetDeviceCount")
     if gpu_id < 0 or gpu_id >= int(device_count):
         raise RuntimeError(f"GPU {gpu_id} is unavailable; CUDA reports {device_count} device(s)")
 
-    _cuda_checked(cudart, cudart.cudaSetDevice(gpu_id), "cudaSetDevice")
-    (properties,) = _cuda_checked(
-        cudart,
+    checked_values(cudart.cudaSetDevice(gpu_id), "cudaSetDevice")
+    (properties,) = checked_values(
         cudart.cudaGetDeviceProperties(gpu_id),
         "cudaGetDeviceProperties",
     )
-    (runtime_version,) = _cuda_checked(
-        cudart,
+    (runtime_version,) = checked_values(
         cudart.cudaRuntimeGetVersion(),
         "cudaRuntimeGetVersion",
     )
-    (driver_api_version,) = _cuda_checked(
-        cudart,
+    (driver_api_version,) = checked_values(
         cudart.cudaDriverGetVersion(),
         "cudaDriverGetVersion",
     )
-    free_memory, total_memory = _cuda_checked(cudart, cudart.cudaMemGetInfo(), "cudaMemGetInfo")
+    free_memory, total_memory = checked_values(cudart.cudaMemGetInfo(), "cudaMemGetInfo")
     return _CudaSnapshot(
-        name=_device_name(properties),
+        name=decode_device_name(properties.name),
         runtime_version=int(runtime_version),
         driver_api_version=int(driver_api_version),
         total_memory=int(total_memory),
