@@ -283,6 +283,11 @@ publication matrix is valid only when both resolutions passed full quality on
 the same workload, repository revision, and GPU contract. This avoids using a
 1080p quality result to justify a 720p performance claim.
 
+Both matrix creation and publication verify the recorded SHA-256 against the
+bytes they parse, then check the report type, workload, resolution and result.
+Inference parity is a gate; preprocessing is a diagnostic. A matching digest
+identifies an artifact, but does not make it the right evidence for a claim.
+
 Each profile has separate per-implementation, product-output, and campaign
 directories.
 A campaign stores its profile and exact vs-mlrt/TAS argument strings in an

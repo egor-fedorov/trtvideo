@@ -321,6 +321,8 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
         product_path = write_json(
             quality_root / "product-output/product-output-parity.json",
             {
+                "document_type": "product-output-parity",
+                "errors": [],
                 "status": "valid",
                 "publishable": True,
                 "workload_id": workload_id,
@@ -336,6 +338,8 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             tensor_paths[kind] = write_json(
                 quality_root / f"tensor-quality/{kind}.json",
                 {
+                    "document_type": kind,
+                    "errors": [],
                     "status": status,
                     "publishable": True,
                     "workload_id": workload_id,
@@ -637,6 +641,7 @@ def test_publication_consumes_matrix_producer_evidence_contract(
                     "schema_version": 3,
                     "document_type": "tuned-winner-campaign",
                     "status": "valid",
+                    "workload_id": selection["workload_id"],
                     "variant": variant,
                     "winners": selection["winners"],
                     "campaign": entry["campaign"],
@@ -884,7 +889,14 @@ def test_publication_requires_matrix_artifact_hashes(
 @pytest.mark.parametrize("kind", ("inference_parity", "preprocessing_diagnostic", "product_output"))
 @pytest.mark.parametrize(
     ("field", "value"),
-    (("status", "invalid"), ("publishable", False), ("variant", "1080p"), ("workload_id", "other")),
+    (
+        ("status", "invalid"),
+        ("publishable", False),
+        ("variant", "1080p"),
+        ("workload_id", "other"),
+        ("document_type", "unrelated-report"),
+        ("errors", ["failed"]),
+    ),
 )
 def test_publication_rechecks_quality_contract_with_matching_hash(
     tas_evidence: EvidenceSource, kind: str, field: str, value: Any

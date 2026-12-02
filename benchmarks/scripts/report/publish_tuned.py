@@ -9,6 +9,11 @@ import math
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from benchmarks.scripts.contracts.manifest import ManifestContractError
+from benchmarks.scripts.contracts.winner_quality import (
+    WINNER_QUALITY_TYPES,
+    validate_winner_quality,
+)
 from benchmarks.scripts.runtime.io import read_verified_json, sha256_file
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.adaptive import resource_medians
@@ -678,32 +683,25 @@ def _compact_workload(
         campaign.get("status") != "valid"
         or campaign.get("publishable") is not True
         or campaign.get("execution_profile") != "tuned"
+        or campaign.get("workload_id") != workload_id
         or campaign.get("variant") != variant
     ):
         raise PublicationError(f"Campaign is not publishable: {campaign_path}")
     quality = {}
-    for name, (status, gate) in {
-        "inference_parity": ("valid", True),
-        "preprocessing_diagnostic": ("complete", False),
-        "product_output": ("valid", None),
-    }.items():
+    for name in WINNER_QUALITY_TYPES:
         path, report = _verified_artifact(
             source, matrix_variant.get("quality", {}).get(name), label=name
         )
-        if (
-            report.get("status") != status
-            or report.get("publishable") is not True
-            or report.get("variant") != variant
-            or report.get("workload_id") != campaign["workload_id"]
-        ):
-            raise PublicationError(f"{name} quality evidence is not publishable: {path}")
-        if gate is not None:
-            if report.get("acceptance_gate") is not gate:
-                raise PublicationError(f"{name} acceptance role changed: {path}")
-            if report.get("contract_version") != campaign["parameters"].get(
-                "tensor_quality_contract_version"
-            ):
-                raise PublicationError(f"{name} contract version changed: {path}")
+        try:
+            validate_winner_quality(
+                name,
+                report,
+                workload_id=workload_id,
+                variant=variant,
+                tensor_version=campaign["parameters"].get("tensor_quality_contract_version"),
+            )
+        except ManifestContractError as exc:
+            raise PublicationError(f"{exc}: {path}") from exc
         quality[name] = (path, report)
     inference_path, inference_report = quality["inference_parity"]
     preprocessing_path, preprocessing_report = quality["preprocessing_diagnostic"]
