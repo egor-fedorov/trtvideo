@@ -1,5 +1,14 @@
 # Model Contract
 
+This page describes `main`. For the published `v0.7.0` images, use the
+[contract and commands at that tag](https://github.com/egor-fedorov/trtvideo/blob/v0.7.0/docs/MODEL_CONTRACT.md).
+That release uses TensorRT's `26.06-py3` base and standalone `build-engine`;
+`main` uses `26.11-py3` and also exposes it as `trtvideo build-engine`.
+The HDR declarations and processing modes below are not in `v0.7.0`.
+Use the same image tag (or its digest) for every step of a
+compatibility report, including export, engine build, processing and resume.
+Do not combine a released image with artifacts prepared by a different checkout.
+
 An SDR checkpoint is not an HDR model just because its bindings accept floats.
 During `build-engine`, repeat `--model-color-domain` for the RGB domains the
 model author supports on **both** input and output: `sdr`, `bt2020-pq`, or

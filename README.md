@@ -342,10 +342,11 @@ After building the production image, verify the static runtime environment
 before preparing a model or processing a video:
 
 ```bash
+mkdir -p output
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD:/app" \
-  trtvideo:latest trtvideo doctor
+  -v "$PWD/output:/output" \
+  trtvideo:latest trtvideo doctor --disk-path /output
 ```
 
 The command actively initializes CUDA, TensorRT, and a minimal CV-CUDA device
@@ -374,15 +375,6 @@ the TensorRT line reports the installed TensorRT Python bindings.
 not validate a model-specific TensorRT engine, input codec, required VRAM, or
 throughput; those remain workload-dependent and require a short processing
 smoke test.
-
-Build the development image with Ruff, mypy, and ty:
-
-```bash
-make build-dev
-```
-
-Use `make format` to apply Ruff import sorting and Black-compatible
-formatting. CI runs the read-only formatting check as part of `make lint`.
 
 ## Demo Details
 
@@ -910,7 +902,8 @@ to a supported SDR space rather than just changing its tags.
 ## Quality Checks
 
 From a checkout, run `make build-dev` and `make check`; neither requires
-a GPU. See the [quality gate](docs/TESTING.md#quality-gate) for coverage
+a GPU. Use `make format` to apply Ruff's import sorting and formatting;
+`make lint` checks formatting without changing files. See the [quality gate](docs/TESTING.md#quality-gate) for coverage
 and the [contributor guide](CONTRIBUTING.md#development-workflow) for running one test.
 
 ## License
