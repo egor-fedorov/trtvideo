@@ -407,8 +407,8 @@ instructions.
 | 2026-07-27 | Pre-rewrite RTX 3090 comparison | Mixed parity and one SPAN 720p loss | Snapshot was withdrawn and preceded the corrected color path; replaced by current Madrid publications |
 | 2026-07-12 | NVENC stream synchronization | Removed host busy-wait with no stable throughput change | Measured the PyTorch runtime with non-current CPU accounting |
 | 2026-07-12 | TensorRT 26.04 -> 26.06 | No stable regression; CUDA Graph had no consistent gain | Old Quadro engines and superseded TensorRT/runtime contract |
-| 2026-05-12 | TensorRT 26.03 -> 26.04 | No improvement; 1080p regressed in that stack | Old Quadro engines and removed FP16-I/O interface |
+| 2026-05-12 | TensorRT 26.03 -> 26.04 | No improvement; 1080p regressed in that stack | Measured with the Quadro engines and FP16 I/O implementation of that release |
 | 2026-05-11 | NVDEC/NVENC buffer pool | Preallocation improved processing FPS by 2.6% | Design survives, but the profiler and runtime used for the number do not |
-| 2026-05-11 | FP16 I/O | Improved throughput by 4.1% and reduced measured memory by 41.7% | Public model contract now uses FP32 boundaries with mixed FP16 inside ONNX |
+| 2026-05-11 | FP16 I/O | Improved throughput by 4.1% and reduced measured memory by 41.7% | Not a measurement of the current runtime: it [supports FP16 or FP32 at each binding](MODEL_CONTRACT.md#runtime-contract); the Madrid benchmarks use FP32 bindings around a mixed-FP16 graph |
 | 2026-05-11 | CUDA Graph | No end-to-end gain beyond noise | Product option and legacy runtime were removed |
 | 2026-05-11 | Docker dependency cache | Warm code-only rebuild reused dependency layers | No comparable timing was recorded; this is build behavior, not performance evidence |
