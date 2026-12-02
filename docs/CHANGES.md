@@ -47,8 +47,9 @@ The version in `pyproject.toml` is increased for a release, not for every commit
 
 Before `1.0.0`, use pragmatic semantic versioning:
 
-- `0.1.PATCH` - bug fixes, runbook/documentation fixes, and compatible
-  operational changes;
+- increment `PATCH` within the current `0.MINOR` line (for example,
+  `0.7.0` to `0.7.1`) for bug fixes, runbook/documentation fixes, and
+  compatible operational changes;
 - `0.MINOR.0` - a new feature, new CLI/workflow, or changed default behavior;
 - `1.0.0` - when the CLI and Docker/runtime workflow are considered stable.
 

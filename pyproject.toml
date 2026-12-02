@@ -200,7 +200,6 @@ respect-type-ignore-comments = false
 # Native GPU APIs use the local stubs; export libraries are absent from the checks image.
 allowed-unresolved-imports = [
     "nvtx",
-    "onnx.**",
     "onnxconverter_common",
     "onnxruntime",
     "onnxscript",
