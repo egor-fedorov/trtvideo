@@ -11,7 +11,7 @@ on TensorRT 11.2.1.2. Earlier VSGAN campaigns remain in Git history, not in the
 current tables. Figure generation reads each dataset's participants rather
 than relabeling a column.
 
-- `methodology.md` - execution profiles and validity criteria.
+- [Methodology](methodology.md) - measurement contract and validity criteria.
 - `workloads/` - RealESRGAN and SPAN workload manifests.
 - `workflows/` - canonical workload/resolution matrix for complete workflows.
 - `implementations.json` - pinned implementations and execution profiles.
@@ -36,7 +36,7 @@ than relabeling a column.
 - `scripts/workloads/` - asset preparation, validation, and engine builders.
 - `tuning/candidates.json` - RealESRGAN adaptive search and selection policy.
 - `tuning/span_candidates.json` - SPAN adaptive search and selection policy.
-- `GPU_RUNBOOK.md` - acceptance sequence on the benchmark GPU.
+- [GPU runbook](GPU_RUNBOOK.md) - commands to run, resume, and inspect a campaign.
 - [`results/`](results/README.md) - committed benchmark tables and
   machine-readable sanitized snapshots; large raw artifacts remain under
   ignored `artefacts/`.
@@ -102,58 +102,15 @@ values are not borrowed from another search stage or the winner campaign.
 vs-mlrt graph-on probes remain distinct from graph-off stream curves; missing
 or invalid configurations are not represented as zero resource use.
 
-Asset preparation, runners, quality gates, and aggregation execute in Docker.
-The goal coordinator runs on the host and requires Python `>=3.10,<3.13`.
-Override its executable when needed:
-
-```bash
-HOST_PYTHON=/usr/bin/python3.12 \
-  benchmarks/bin/run-benchmark.sh comparative
-```
-
 ## Workflows
 
-Choose the intended result; the coordinator builds the required images,
-prepares and verifies assets, builds every selected engine on the current GPU,
-runs smoke checks, and executes the required measurement stages:
-
-```bash
-benchmarks/bin/run-benchmark.sh project
-benchmarks/bin/run-benchmark.sh comparative
-benchmarks/bin/run-benchmark.sh tuned
-benchmarks/bin/run-benchmark.sh diagnostics
-```
-
-With no filters, each goal covers RealESRGAN and SPAN at both 720p and 1080p.
-Scope a run when the complete matrix is not required:
-
-```bash
-benchmarks/bin/run-benchmark.sh comparative \
-  --workload span \
-  --variant 1080p
-```
-
-`--dry-run` prints the complete ordered command plan without Docker or GPU
-access. `--resume` continues the exact revision, matrix, profile, and selection
-recorded under `artefacts/benchmarks/workflows/`; it never guesses completion
-from arbitrary files. Run without `--resume` refuses to overwrite existing
-state.
-
-The goals are intentionally separate:
-
-- `project` measures only `trtvideo` for regression work;
-- `comparative` runs quality gates and rotated trtvideo/vstrt/TAS campaigns
-  using pinned upstream defaults;
-- `tuned` runs adaptive searches, winner quality gates, final campaigns, and
-  cross-resolution publication checks;
-- `diagnostics` records `trtexec` ceilings for the selection and the canonical
-  SPAN 1080p Nsight trace when that combination is selected.
-
-All workflows reuse the same runners and validation contracts. Raw artifacts
-remain separated under `artefacts/benchmarks/project/`,
-`artefacts/benchmarks/comparative/` (including tuned evidence), and
-`artefacts/benchmarks/diagnostics/`. The Make targets documented below are the
-low-level troubleshooting interface, not the normal full-cycle workflow.
+For a complete run, use the [GPU runbook's goal table](GPU_RUNBOOK.md#goal-interface)
+to choose a project-only, upstream-default, tuned, or diagnostic workflow.
+The runbook covers [host requirements](GPU_RUNBOOK.md#requirements),
+[model and resolution filters](GPU_RUNBOOK.md#selecting-a-subset),
+[resume](GPU_RUNBOOK.md#resume-and-recovery), and [raw results](GPU_RUNBOOK.md#results).
+The Make targets below are a reference for individual stages, not a checklist
+for a full campaign.
 
 ## Comparison Matrix
 
@@ -433,16 +390,10 @@ bound to the inferred scale, source, toolchain, export-contract, and full-size
 FP32 ONNX hashes and is summarized in the asset lock. It is not repeated per
 resolution candidate or included in benchmark timing.
 
-Run the independent tensor-space quality job after the GPU smoke tests:
+For the exact command for RealESRGAN or SPAN at 720p or 1080p, see
+[Run quality gates without a campaign](GPU_RUNBOOK.md#run-quality-gates-without-a-campaign).
 
-```bash
-make -C benchmarks tensor-quality \
-  VARIANT=1080p \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
-```
-
-The command captures canonical frames `0`, `499`, and `999`. It first records
+`tensor-quality` captures canonical frames `0`, `499`, and `999`. It first records
 each production preprocessing path as a diagnostic. It then injects the exact
 trtvideo FP32 CHW RGB input tensors into TRT11 vstrt and the native TAS TensorRT
 class, requires
@@ -450,23 +401,13 @@ the injected inputs to remain byte-identical, and compares only TensorRT
 outputs against fixed thresholds. Raw tensors, `inference-parity.json`, and
 `preprocessing-diagnostic.json` are written under
 `artefacts/benchmarks/comparative/quality/model-space/<profile>/<workload>-<variant>/`.
-Run the exact 720p and SPAN commands from `GPU_RUNBOOK.md`. This gate is not
-included in FPS timing. When the report exists at the canonical path,
+This gate is not included in FPS timing. When the report exists at the canonical path,
 `aggregate-campaign` verifies both reports' contract version, execution profile,
 workload, input, ONNX, and engine hashes plus exact image IDs and clean
 repository revision. Preprocessing differences are published diagnostics and
 do not fail acceptance.
 
-Run the complete quality contract together:
-
-```bash
-make -C benchmarks quality-gates \
-  VARIANT=1080p \
-  ENGINE=models/benchmarks/realesrgan-x2plus/engines/realesrgan_x2plus_1080p.engine \
-  TAS_ENGINE=models/benchmarks/realesrgan-x2plus/engines/tas/realesrgan_x2plus_1080p.engine
-```
-
-The product-output job performs one separate canonical retained-output run per
+`quality-gates` also runs the product-output job: one canonical retained-output run per
 implementation. It does not contribute FPS values to the rotated campaign.
 `product-output-parity.json`, FFmpeg metric logs, retained MP4s, and visual PNG
 crops are written under
@@ -499,5 +440,4 @@ A stability table retains all raw FPS values and reports full spread plus an
 explicit four-of-five consensus and outlier when the initial three rounds
 required two additional rounds.
 
-The production image contains neither NVML nor external benchmark tools. The
-complete GPU workflow is documented in `GPU_RUNBOOK.md`.
+The production image contains neither NVML nor external benchmark tools.

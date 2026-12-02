@@ -37,7 +37,7 @@ Source = "https://github.com/egor-fedorov/trtvideo"
 Issues = "https://github.com/egor-fedorov/trtvideo/issues"
 Documentation = "https://github.com/egor-fedorov/trtvideo/blob/main/docs/ARCHITECTURE.md"
 Changelog = "https://github.com/egor-fedorov/trtvideo/blob/main/docs/CHANGES.md"
-"Benchmark Results" = "https://github.com/egor-fedorov/trtvideo/tree/main/benchmarks/results/rtx-3090"
+"Benchmark Results" = "https://github.com/egor-fedorov/trtvideo/blob/main/benchmarks/results/README.md"
 
 [build-system]
 requires = ["setuptools>=77.0.3"]

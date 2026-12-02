@@ -60,12 +60,8 @@ and performs the complete ordered lifecycle:
 | `tuned` | Build and smoke the full matrix, sweep declared candidates, validate selected winners, run final campaigns, then verify both-resolution evidence |
 | `diagnostics` | Build project images and TRT11 engines, smoke, run `trtexec` ceilings, and capture the canonical SPAN 1080p Nsight trace when selected |
 
-The comparative workflow uses the scheduling defaults recorded from each
-pinned upstream:
-
-```bash
-benchmarks/bin/run-benchmark.sh comparative
-```
+For a comparison at the pinned upstreams' default scheduling settings, choose
+`comparative`. To reproduce the published winner selection, choose `tuned`.
 
 Tuned search and selection rules come from the workload-specific contracts
 under [`tuning/`](tuning/). vs-mlrt uses one-run stream reconnaissance with an
@@ -160,6 +156,32 @@ jq '.statistics.median_lifecycle_intervals_sec' \
 
 This diagnostic breakdown does not replace the suite's external end-to-end FPS
 or make a project-only result comparative.
+
+### Run Quality Gates Without A Campaign
+
+To print the exact commands for either model at both resolutions, preview
+its upstream-default workflow from the repository root:
+
+```bash
+benchmarks/bin/run-benchmark.sh comparative --workload realesrgan --dry-run
+benchmarks/bin/run-benchmark.sh comparative --workload span --dry-run
+```
+
+Find **Run upstream-default quality gates** for the resolution you need. After
+the builds, asset verification and smoke steps have passed on the target GPU,
+run just the `make ... quality-gates` command printed under that heading. It
+includes the manifest, variant, project engine, TAS engine, ONNX and profile.
+For example, to see only the SPAN 720p plan:
+
+```bash
+benchmarks/bin/run-benchmark.sh comparative --workload span --variant 720p --dry-run
+```
+
+For just the shared-input and preprocessing checks, replace the target
+`quality-gates` with `tensor-quality`, leaving its arguments unchanged. The full
+gate also compares decoded product MP4s. Neither command starts an FPS
+campaign or validates a tuned winner. To run the entire comparative workflow
+for the selected subset instead, omit `--dry-run`.
 
 ## Preview
 

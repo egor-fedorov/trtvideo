@@ -415,9 +415,9 @@ prevents a different preprocessing path from silently reducing output quality.
 The former combined model-space gate compared each product's production input
 and output in one thresholded report. Legal luma excursions in the Madrid clip
 exposed that this could reject different preprocessing semantics before testing
-the model itself. Contract v3 therefore separates exact shared-input inference
-from non-gating production preprocessing. Evidence from the former contract is
-historical and cannot satisfy a v3 campaign.
+the model itself. The tensor-quality contract (`quality.model_space.contract_version`
+3) separates exact shared-input inference from non-gating production
+preprocessing. Reports from the former gate cannot satisfy this quality check.
 
 Every raw tensor and capture manifest is size-checked and hashed. Reports
 require identical video and ONNX hashes, immutable image IDs, clean repository
@@ -473,12 +473,17 @@ The primary metric is full-process end-to-end FPS. An external monotonic timer
 includes startup, decode, colorspace conversion, inference, encode, flush, and
 mux.
 
-Canonical frame budgets are workload-specific:
+Canonical frame budgets come from each Madrid manifest's `benchmark` section:
 
-| Workload contract | Warmup frames | Measured frames |
+| Workload ID (manifest) | Warmup frames | Measured frames |
 |---|---:|---:|
-| RealESRGAN_x2plus v3 | 30 | 1000 |
-| LiveAction SPAN v1 | 100 | 1000 |
+| [`realesrgan-x2plus-madrid-v1`](workloads/realesrgan_x2plus_madrid.json) | 30 | 1000 |
+| [`liveaction-span-madrid-v1`](workloads/liveaction_span_madrid.json) | 100 | 1000 |
+
+Both use `benchmark.contract_version` 2. The `v1` suffix identifies the
+workload, not the measurement rules. The top-level `schema_version` describes
+the manifest format; the [tensor-quality contract](#quality-contract) versions
+the quality evidence independently.
 
 RealESRGAN retains a 1000-frame measured window because the project's
 PyNvVideoCodec encoder cannot request NVENC filler-data insertion. A trial
