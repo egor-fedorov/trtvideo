@@ -1,14 +1,50 @@
 from __future__ import annotations
 
 import copy
+from subprocess import CompletedProcess
 
 import pytest
 
+from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
 from benchmarks.scripts.runtime.validation import (
     OutputContract,
     _final_frame_count,
+    validate_output,
     validate_output_probe,
 )
+
+
+@pytest.mark.parametrize(
+    "detail", ["no-moov", "wrong-header", "Permission denied", "Input/output error"]
+)
+def test_unfinalized_mp4_is_not_a_generic_ffprobe_failure(tmp_path, monkeypatch, detail):
+    path = tmp_path / "output.mp4"
+    path.write_bytes(b"not media" if detail == "wrong-header" else b"\0\0\0\x18ftypisom")
+    stderr = (
+        f"[mov,mp4 @ 0xab] moov atom not found\n{path}: Invalid data found when processing input"
+        if detail in {"no-moov", "wrong-header"}
+        else f"{path}: {detail}"
+    )
+    monkeypatch.setattr(
+        "subprocess.run", lambda argv, **_: CompletedProcess(argv, 1, stdout="", stderr=stderr)
+    )
+    result = validate_output(path, contract())
+    assert not result["valid"]
+    assert (result["errors"] == [INCOMPLETE_MP4]) == (detail == "no-moov")
+    assert stderr in result.get("details", result["errors"])[0]
+
+
+@pytest.mark.parametrize("wrong_color", [False, True])
+def test_finalized_prefix_must_otherwise_meet_the_contract(tmp_path, monkeypatch, wrong_color):
+    probe, packets = canonical_probe(24)
+    if wrong_color:
+        probe["streams"][0]["color_space"] = "bt470bg"
+    monkeypatch.setattr(
+        "benchmarks.scripts.runtime.validation.probe_output", lambda _: (probe, packets, None)
+    )
+    result = validate_output(tmp_path / "output.mp4", contract())
+    assert not result["valid"]
+    assert (result["errors"] == [INCOMPLETE_MP4]) == (not wrong_color)
 
 
 def canonical_probe(frames: int = 48) -> tuple[dict, list[dict]]:

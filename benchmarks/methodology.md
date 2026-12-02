@@ -209,7 +209,9 @@ early-stop sentinel reaches the ceiling, the preceding decline must still satisf
 the declared patience rule. If the measured process exits before one sampling
 interval elapses, its own hashed CUDA OOM stderr can still establish a ceiling
 when complete, clean NVML readings bracket the process and only the in-process
-readings are missing. This does not yield FPS or energy evidence. Missing
+readings are missing. A missing output, an unfinished MP4, or a decodable prefix
+that otherwise meets the media contract is consistent with that early exit.
+A bad file alone is never OOM evidence. This does not yield FPS or energy evidence. Missing
 boundaries, isolation failures, or thermal slowdown still invalidate the attempt.
 Any non-OOM candidate failure remains fatal.
 

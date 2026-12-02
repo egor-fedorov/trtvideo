@@ -143,10 +143,11 @@ class NvcodecPipeline:
         except (OSError, ValueError) as exc:
             raise PipelineError(str(exc)) from exc
         if self._hdr:
-            from trtvideo.video.nvcodec.hdr_processor import check_hdr_hardware
+            from trtvideo.video.nvcodec.capabilities import require_encoder, require_main10_decoder
 
-            check_hdr_hardware(
-                self.config.gpu_id, self._hdr.mode, self.config.codec, info.width, info.height
+            require_main10_decoder(self.config.gpu_id, (info.width, info.height))
+            require_encoder(
+                self.config.gpu_id, self.config.codec, ten_bit=self._hdr.mode == "preserve"
             )
             self._static_hdr = inspect_hdr(self.config.input_path, info.stream_side_data)
         self._total_frames = self.config.max_frames if self.config.max_frames > 0 else None

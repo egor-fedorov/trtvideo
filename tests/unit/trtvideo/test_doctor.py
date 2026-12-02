@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -148,7 +149,8 @@ def test_hdr_driver_and_compiler_checks_are_independent():
     assert driver.passed and not compiler.passed and "nvrtcVersion failed" in compiler.detail
 
 
-def test_hdr_prerequisites_are_only_required_when_requested(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def ready_runtime(monkeypatch):
     passed = CheckResult("test component", True, "ok")
     for name in (
         "check_environment",
@@ -162,6 +164,12 @@ def test_hdr_prerequisites_are_only_required_when_requested(tmp_path, monkeypatc
     ):
         monkeypatch.setattr(doctor, name, lambda *args: passed)
     monkeypatch.setattr(doctor, "check_cuda", lambda _: (passed, passed, passed))
+
+
+def test_hdr_prerequisites_are_only_required_when_requested(
+    tmp_path, monkeypatch, capsys, ready_runtime
+):
+    monkeypatch.setattr(doctor, "check_hdr_codecs", lambda *_: ())
     calls = []
 
     def missing_compiler(name):
@@ -176,6 +184,52 @@ def test_hdr_prerequisites_are_only_required_when_requested(tmp_path, monkeypatc
     assert calls == [] and "NVRTC" not in capsys.readouterr().out
     assert cli.main([*args, "--hdr"]) == 1
     assert "NVRTC shared library missing" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("flags", "decode", "caps", "codec", "expected"),
+    [
+        ([], False, {}, None, 0),
+        (["--hdr"], True, {"support_10bit_encode": 1}, "hevc", 0),
+        (["--hdr", "preserve"], False, {"support_10bit_encode": 1}, "hevc", 1),
+        (["--hdr", "preserve"], True, {"support_10bit_encode": 0}, "hevc", 1),
+        (["--hdr", "tonemap"], True, {"support_10bit_encode": 0}, "h264", 0),
+        (["--hdr", "tonemap"], True, {}, "h264", 1),
+    ],
+)
+def test_cli_checks_profiles_on_selected_gpu(
+    tmp_path, monkeypatch, capsys, ready_runtime, flags, decode, caps, codec, expected
+):
+    calls = []
+
+    def decoder_caps(**kwargs):
+        calls.append(kwargs)
+        return {"supported": decode}
+
+    def encoder_caps(**kwargs):
+        calls.append(kwargs)
+        return caps
+
+    monkeypatch.setitem(
+        sys.modules,
+        "PyNvVideoCodec",
+        SimpleNamespace(
+            cudaVideoCodec=SimpleNamespace(HEVC=8),
+            GetDecoderCaps=decoder_caps,
+            GetEncoderCaps=encoder_caps,
+        ),
+    )
+    monkeypatch.setattr(doctor, "check_hdr", lambda: ())
+    assert cli.main(["--disk-path", str(tmp_path), "--gpu-id", "2", *flags]) == expected
+    output = capsys.readouterr().out
+    if codec is None:
+        assert not calls and "Main10" not in output
+    else:
+        assert calls == [{"gpuid": 2, "codec": 8, "bitdepth": 10}, {"gpuid": 2, "codec": codec}]
+        assert ("[PASS] HEVC Main10 NVDEC" if decode else "[FAIL] HEVC Main10 NVDEC") in output
+        encoder = "HEVC Main10 NVENC" if codec == "hevc" else "H.264 8-bit NVENC"
+        supported = bool(caps.get("support_10bit_encode") if codec == "hevc" else caps)
+        assert f"[{'PASS' if supported else 'FAIL'}] {encoder}" in output
 
 
 def test_driver_version_comes_from_nvidia_smi() -> None:
