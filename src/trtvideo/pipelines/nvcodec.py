@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import nullcontext
 from fractions import Fraction
 from functools import partial
@@ -26,6 +26,7 @@ from trtvideo.pipelines.reporting import (
     summarize_process_timing,
     write_process_result,
 )
+from trtvideo.runtime.cleanup import release_after
 from trtvideo.runtime.errors import EngineError
 from trtvideo.video.color import ColorContractError, ColorTags, SdrColorContract
 from trtvideo.video.hdr import HLG, HdrContract, hdr_contract
@@ -172,16 +173,8 @@ class NvcodecPipeline:
                 self._working_output_path = working_output_path
                 self._track_path = Path(tmp) / "video.mp4"
                 self._lifecycle.mark_phase("preservation_preflight_completed")
-                try:
+                with release_after(self._cleanup):
                     frame_loop_sec, active_pipeline_sec = self._execute_pipeline(frame_times)
-                except BaseException as error:
-                    try:
-                        self._cleanup()
-                    except Exception as cleanup_error:
-                        error.add_note(f"Pipeline cleanup also failed: {cleanup_error}")
-                    raise
-                else:
-                    self._cleanup()
             self._lifecycle.mark_phase("output_committed")
         finally:
             self._working_output_path = None
@@ -251,13 +244,15 @@ class NvcodecPipeline:
             )
 
         wall_start = time.perf_counter()
+        frames = self._decode_frames()
         with (
             self._nvtx.range("trtvideo.frame_loop"),
             self._profiler.capture(runtime.create_timing_event)
             if self._profiler
             else nullcontext(),
+            release_after(frames.close),
         ):
-            self._run_frame_loop(frame_times, frame_loop_started=wall_start)
+            self._run_frame_loop(frames, frame_times, frame_loop_started=wall_start)
         frame_loop_sec = time.perf_counter() - wall_start
         self._lifecycle.mark_phase("frame_loop_completed")
         with self._nvtx.range("trtvideo.finalize"):
@@ -412,7 +407,7 @@ class NvcodecPipeline:
             "Pass --bitrate-mbps explicitly."
         )
 
-    def _decode_frames(self) -> Iterator[DecodedFrame]:
+    def _decode_frames(self) -> Generator[DecodedFrame, None, None]:
         """Yield native surfaces while respecting ThreadedDecoder ownership."""
         runtime = self._runtime()
         decoder = self._decoder_instance()
@@ -433,6 +428,7 @@ class NvcodecPipeline:
 
     def _run_frame_loop(
         self,
+        frames: Iterator[DecodedFrame],
         frame_times: list[float],
         *,
         frame_loop_started: float,
@@ -444,7 +440,7 @@ class NvcodecPipeline:
             self._progress_writer is not None and self._progress_writer.enabled
         )
         timeline = self._packet_timeline()
-        for raw_frame in self._decode_frames():
+        for raw_frame in frames:
             pts = raw_frame.getPTS()
             if 0 < self.config.max_frames <= frame_index:
                 timeline.set_end(pts)
@@ -563,6 +559,7 @@ class NvcodecPipeline:
             timeline.receive(self._encoder_instance().EndEncode())
             timeline.check_complete()
         self._lifecycle.mark_phase("encoder_drained")
+        self._release_codecs()
         assert self._track is not None
         self._close_track()
         self._lifecycle.mark_phase("mux_input_closed")
@@ -646,14 +643,22 @@ class NvcodecPipeline:
         if track is not None:
             track.close()
 
+    def _release_codecs(self) -> None:
+        self._encoder = None
+        decoder, self._decoder = self._decoder, None
+        if decoder is not None:
+            decoder.end()
+
     def _cleanup(self) -> None:
-        try:
+        self._timeline = None
+        processor, self._frame_processor = self._frame_processor, None
+        with (
+            release_after(processor.close)
+            if isinstance(processor, HdrFrameProcessor)
+            else nullcontext(),
+            release_after(self._release_codecs),
+        ):
             self._close_track()
-        finally:
-            self._timeline = None
-            processor, self._frame_processor = self._frame_processor, None
-            if isinstance(processor, HdrFrameProcessor):
-                processor.close()
         self._lifecycle.mark_phase("cleanup_completed")
 
     def _report_profile(self, frame_times: list[float], wall_total: float) -> None:

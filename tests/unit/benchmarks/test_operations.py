@@ -230,10 +230,13 @@ def test_tuning_operations_forward_selection(tmp_path, monkeypatch, op, entry):
     assert ops.run(tmp_path, op, replace(JOB, resume=True)) == 2
     (ns,) = seen
     assert ns.manifest == tmp_path / JOB.manifest and ns.tas_engine == tmp_path / JOB.tas_engine
-    assert ns.variant == JOB.variant and ns.gpu_id == JOB.gpu_id and ns.resume
-    assert ns.sweep_dir == tmp_path / JOB.directory("tuning")
+    assert ns.variant == JOB.variant and ns.gpu_id == JOB.gpu_id
     if preflight:
-        assert ns.output_dir == ns.sweep_dir / "tas-preflight"
+        assert isinstance(ns, preflight_tas.PreflightOptions)
+        assert ns.output_dir == tmp_path / JOB.directory("tuning") / "tas-preflight"
+    else:
+        assert isinstance(ns, workflow.TuningOptions) and ns.resume
+        assert ns.sweep_dir == tmp_path / JOB.directory("tuning")
 
 
 def test_verify_matrix_uses_both_variants_and_writes_report(tmp_path, monkeypatch):

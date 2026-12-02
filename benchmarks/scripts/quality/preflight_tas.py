@@ -8,6 +8,7 @@ import json
 import math
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from benchmarks.scripts.contracts.engine import (
 )
 from benchmarks.scripts.contracts.manifest import (
     artifact_path,
+    clean_build_flag,
     execution_profile,
     hardware_environment,
     load_json,
@@ -446,7 +448,7 @@ def _product_gate(
         _require(
             image.get("id") == identity["images"][implementation]["id"]
             and image.get("repository_revision") == identity["repository_revision"]
-            and str(image.get("source_dirty")) == "0",
+            and clean_build_flag(image.get("source_dirty")),
             "Product-output source/image identity changed",
         )
         if implementation != "trtvideo":
@@ -798,7 +800,18 @@ def load_preflight_report(
         raise PreflightError(f"Cannot validate TAS preflight evidence: {exc}") from exc
 
 
-def run_preflight(args: argparse.Namespace) -> dict[str, Any]:
+@dataclass(frozen=True)
+class PreflightOptions:
+    root: Path
+    manifest: Path
+    variant: str
+    engine: Path
+    tas_engine: Path
+    gpu_id: int = 0
+    output_dir: Path | None = None
+
+
+def run_preflight(args: PreflightOptions) -> dict[str, Any]:
     """Run every I/O configuration; reuse only immutable, verified completed profiles."""
     root = Path(args.root).resolve()
     manifest = _path(root, args.manifest)
@@ -917,19 +930,19 @@ def run_preflight(args: argparse.Namespace) -> dict[str, Any]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", required=True)
-    parser.add_argument("--manifest", required=True)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--variant", choices=["720p", "1080p"], required=True)
-    parser.add_argument("--engine", required=True)
-    parser.add_argument("--tas-engine", required=True)
+    parser.add_argument("--engine", type=Path, required=True)
+    parser.add_argument("--tas-engine", type=Path, required=True)
     parser.add_argument("--gpu-id", type=int, default=0)
-    parser.add_argument("--output-dir", default=None)
+    parser.add_argument("--output-dir", type=Path, default=None)
     return parser
 
 
 def main() -> None:
     try:
-        report = run_preflight(build_parser().parse_args())
+        report = run_preflight(PreflightOptions(**vars(build_parser().parse_args())))
     except (
         RuntimeError,
         OSError,

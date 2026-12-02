@@ -46,6 +46,7 @@ from benchmarks.scripts.runtime.environment import (
     sha256_file,
     write_json,
 )
+from benchmarks.scripts.runtime.io import read_verified_json
 from benchmarks.scripts.runtime.lifecycle import median_detailed_phase_intervals
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from trtvideo.benchmarking.lifecycle import LifecycleTimingError
@@ -670,9 +671,12 @@ def _validate_common_contract(
     workload_path = root / str(workload_asset.get("path", ""))
     if not workload_path.is_file():
         raise CampaignError(f"Canonical workload manifest not found: {workload_path}")
-    if sha256_file(workload_path) != workload_asset.get("sha256"):
-        raise CampaignError("Canonical workload manifest SHA256 changed")
-    workload = load_json(workload_path)
+    workload = read_verified_json(
+        workload_path,
+        sha256=workload_asset.get("sha256"),
+        label="Canonical workload manifest",
+        error=CampaignError,
+    )
     benchmark = workload.get("benchmark", {})
     canonical_checks = {
         "contract version": (

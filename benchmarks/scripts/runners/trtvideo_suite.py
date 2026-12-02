@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from benchmarks.scripts.runtime.video_suite import (
     run_video_measurement,
     run_video_suite,
 )
+from trtvideo.video.metadata import VideoMetadata
 from trtvideo.video.nvcodec.encoder import NvencCbrContract, gop_size_for_one_second
 from trtvideo.video.probe import probe_video
 
@@ -200,12 +201,9 @@ def build_trtvideo_command(
 def output_contract(
     config: BenchmarkConfig,
     sidecar: dict[str, Any],
-    *,
-    frames: int,
-    enforce_bitrate: bool,
+    info: VideoMetadata,
 ) -> OutputContract:
     """Derive exact output expectations from input metadata and engine sidecar."""
-    info = probe_video(str(config.input_path))
     input_shape = sidecar["input"]["shape"]
     output_shape = sidecar["output"]["shape"]
     if [info.height, info.width] != [input_shape[2], input_shape[3]]:
@@ -218,10 +216,10 @@ def output_contract(
         width=output_shape[3],
         height=output_shape[2],
         fps=info.fps_str,
-        frames=frames,
+        frames=config.frames,
         has_b_frames=0,
         gop_frames=gop_frames,
-        target_bitrate_mbps=config.bitrate_mbps if enforce_bitrate else None,
+        target_bitrate_mbps=config.bitrate_mbps if config.validate_bitrate else None,
         require_monotonic_pts=True,
     )
 
@@ -239,7 +237,7 @@ def run_one(
     config: BenchmarkConfig,
     *,
     run_index: int,
-    sidecar: dict[str, Any],
+    contract: OutputContract,
     assets: dict[str, Any],
     workload_id: str | None,
     benchmark_contract_version: int | None,
@@ -306,18 +304,10 @@ def run_one(
                     stderr,
                 ),
             ),
-            warmup_contract=output_contract(
-                config,
-                sidecar,
-                frames=config.warmup_frames,
-                enforce_bitrate=False,
+            warmup_contract=replace(
+                contract, frames=config.warmup_frames, target_bitrate_mbps=None
             ),
-            measured_contract=output_contract(
-                config,
-                sidecar,
-                frames=config.frames,
-                enforce_bitrate=config.validate_bitrate,
-            ),
+            measured_contract=contract,
             lifecycle_reader=lambda _result: load_frame_markers(lifecycle_path),
             extra_artifacts={"lifecycle": lifecycle_path},
         ),
@@ -352,6 +342,7 @@ def run_suite(config: BenchmarkConfig, root: Path | None = None) -> tuple[dict[s
     )
     assert config.bitrate_mbps is not None
     info = probe_video(str(config.input_path))
+    contract = output_contract(config, sidecar, info)
     encoder_parameters = NvencCbrContract(
         bitrate_bps=int(config.bitrate_mbps * 1_000_000),
         gop_frames=gop_size_for_one_second(info.fps_str),
@@ -370,7 +361,7 @@ def run_suite(config: BenchmarkConfig, root: Path | None = None) -> tuple[dict[s
             return run_one(
                 config,
                 run_index=run_index,
-                sidecar=sidecar,
+                contract=contract,
                 assets=assets,
                 workload_id=workload_id,
                 benchmark_contract_version=benchmark_contract_version,

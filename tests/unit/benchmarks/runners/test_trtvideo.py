@@ -3,11 +3,14 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import replace
+from functools import partial
 from io import StringIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from benchmarks.scripts.runners import trtvideo_suite
 from benchmarks.scripts.runners.trtvideo import workload_config
 from benchmarks.scripts.runners.trtvideo_suite import (
     PRODUCT_NAME,
@@ -16,6 +19,7 @@ from benchmarks.scripts.runners.trtvideo_suite import (
     build_trtvideo_command,
     validate_config,
 )
+from benchmarks.scripts.runtime import video_suite
 from benchmarks.scripts.runtime.environment import relative_artifact_path, sanitize_command
 from benchmarks.scripts.runtime.suite import (
     SuitePolicy,
@@ -27,6 +31,8 @@ from benchmarks.scripts.runtime.suite import (
     should_extend_suite,
     suite_publishability_errors,
 )
+from trtvideo.benchmarking.lifecycle import FrameLifecycleMarkers
+from trtvideo.video.metadata import VideoMetadata
 
 
 def config(tmp_path: Path, bitrate_mbps: float | None = 35.0) -> BenchmarkConfig:
@@ -63,6 +69,61 @@ def test_build_trtvideo_command_has_no_profiling_flags(tmp_path: Path) -> None:
 def test_validate_config_requires_explicit_nvenc_bitrate(tmp_path: Path) -> None:
     with pytest.raises(BenchmarkError, match="explicit positive"):
         validate_config(config(tmp_path, bitrate_mbps=None))
+
+
+def test_extended_suite_probes_input_once_and_validates_each_output(tmp_path, monkeypatch):
+    benchmark = replace(config(tmp_path), idle_seconds=0)
+    sidecar = {"input": {"shape": [1, 3, 2, 4]}, "output": {"shape": [1, 3, 4, 8]}}
+    probe = Mock(return_value=VideoMetadata(4, 2, 24.0, "24/1", 1200))
+    validate = Mock(return_value={"valid": True, "errors": []})
+    sampler = Mock()
+    sampler.samples_relative_to.return_value = []
+    monkeypatch.setattr(trtvideo_suite, "probe_video", probe)
+    monkeypatch.setattr(
+        trtvideo_suite, "load_engine_contract", lambda _: (sidecar, benchmark.engine)
+    )
+    monkeypatch.setattr(trtvideo_suite, "collect_assets", lambda *_: ({}, None))
+    monkeypatch.setattr(trtvideo_suite, "collect_environment", lambda _: {})
+    monkeypatch.setattr(video_suite, "NvmlSampler", lambda *_: sampler)
+    monkeypatch.setattr(
+        video_suite,
+        "summarize_samples",
+        lambda *a, **kw: {"valid": True, "errors": [], "power": {"limit_w": 250.0}},
+    )
+    monkeypatch.setattr(
+        trtvideo_suite,
+        "load_frame_markers",
+        lambda _: FrameLifecycleMarkers(100, 900_000_000, benchmark.frames, "test"),
+    )
+    monkeypatch.setattr(
+        trtvideo_suite,
+        "run_video_measurement",
+        partial(video_suite.run_video_measurement, validate=validate),
+    )
+
+    def run_child(command, _stdout, _stderr):
+        output = Path(command[command.index("--output") + 1])
+        output.write_bytes(b"video")
+        # A slower second round forces the real 3+2 policy to extend.
+        end = 1_100_000_000 if output.parent.name == "run-02" else 1_000_000_000
+        return video_suite.ProcessResult(0, 0, end)
+
+    monkeypatch.setattr(trtvideo_suite, "run_child", run_child)
+    summary, _ = trtvideo_suite.run_suite(benchmark, tmp_path)
+
+    assert len(summary["runs"]) == 5
+    probe.assert_called_once_with(str(benchmark.input_path))
+    assert [
+        (p.parent.name, p.name, c.frames, c.target_bitrate_mbps)
+        for (p, c), _ in validate.call_args_list
+    ] == [
+        (f"run-{i:02}", name, frames, bitrate)
+        for i in range(1, 6)
+        for name, frames, bitrate in [
+            ("warmup.mp4", benchmark.warmup_frames, None),
+            ("output.mp4", benchmark.frames, benchmark.bitrate_mbps),
+        ]
+    ]
 
 
 def test_suite_statistics_and_automatic_extension() -> None:

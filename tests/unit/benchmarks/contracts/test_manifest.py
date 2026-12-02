@@ -7,11 +7,22 @@ import pytest
 from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
     RunExpectation,
+    clean_build_flag,
     execution_profile,
     hardware_environment,
     validate_execution_profile,
     validate_run_manifest,
 )
+
+
+@pytest.mark.parametrize("value", [0, "0"])
+def test_clean_build_flag_accepts_the_recorded_zero(value):
+    assert clean_build_flag(value)
+
+
+@pytest.mark.parametrize("value", [False, 0.0, None, "false", "", "unknown", 1, "1"])
+def test_clean_build_flag_does_not_coerce_unknown_or_dirty_values(value):
+    assert not clean_build_flag(value)
 
 
 def _manifest() -> dict[str, Any]:

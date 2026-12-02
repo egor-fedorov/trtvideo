@@ -223,6 +223,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
   processing error or replace an existing output.
 - Keeping a pipeline object after processing no longer keeps its input file,
   codec sessions or TensorRT runtime alive, including when profiling is enabled.
+  The source decoder and encoder are released before HDR output light measurement or remux.
 - Reject explicitly unsupported SDR matrices and unsignallable color tags
   before inference instead of processing with or reporting the wrong matrix.
 - Invalid engines and missing execution contexts raise catchable exceptions

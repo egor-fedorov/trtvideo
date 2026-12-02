@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import ctypes as ct
 import math
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from trtvideo.runtime.cleanup import release_after
 from trtvideo.video.color import ColorContractError
-from trtvideo.video.hdr import HLG, HdrContract, release_after
+from trtvideo.video.hdr import HLG, HdrContract
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
 from trtvideo.video.nvcodec.hdr_kernels import HdrKernels, _checked
 
@@ -144,7 +146,8 @@ class HdrFrameProcessor:
         )
         return self.surface
 
-    def _finished_frames(self, path: Path) -> Iterator[nvc.DecodedFrame]:
+    @contextmanager
+    def _finished_frames(self, path: Path) -> Generator[Iterator[nvc.DecodedFrame], None, None]:
         import PyNvVideoCodec as nvc
 
         dec = nvc.ThreadedDecoder(
@@ -154,9 +157,12 @@ class HdrFrameProcessor:
             use_device_memory=True,
             output_color_type=nvc.OutputColorType.NATIVE,
         )
-        yield from iter_locked_decode_frames(
+        frames = iter_locked_decode_frames(
             dec.get_batch_frames, batch_size=8, release_batch=self.runtime.synchronize
         )
+
+        with release_after(dec.end), release_after(frames.close):
+            yield frames
 
     def measure_light(self, path: Path, expected: int) -> tuple[int, int]:
         from cuda.bindings import driver
@@ -169,29 +175,30 @@ class HdrFrameProcessor:
             _checked(driver.cuMemsetD8Async(ptr, 0, 32, k.stream), "light reset")
             totals = ct.c_void_p(int(ptr))
             count = 0
-            for raw in self._finished_frames(path):
-                surface = self.wrap_surface(raw)
-                addr, pitch = surface_layout(surface, w, h, 2)
-                k.launch(
-                    "light_blocks",
-                    w,
-                    h,
-                    ct.c_void_p(addr),
-                    totals,
-                    *(
-                        ct.c_int(i)
-                        for i in (
-                            pitch,
-                            w,
-                            h,
-                            self.full,
-                            self.top,
-                            int(self.contract.source.color_transfer == HLG),
-                        )
-                    ),
-                )
-                k.launch("light_frame", 1, 1, totals, ct.c_int(w * h))
-                count += 1
+            with self._finished_frames(path) as frames:
+                for raw in frames:
+                    surface = self.wrap_surface(raw)
+                    addr, pitch = surface_layout(surface, w, h, 2)
+                    k.launch(
+                        "light_blocks",
+                        w,
+                        h,
+                        ct.c_void_p(addr),
+                        totals,
+                        *(
+                            ct.c_int(i)
+                            for i in (
+                                pitch,
+                                w,
+                                h,
+                                self.full,
+                                self.top,
+                                int(self.contract.source.color_transfer == HLG),
+                            )
+                        ),
+                    )
+                    k.launch("light_frame", 1, 1, totals, ct.c_int(w * h))
+                    count += 1
             self.runtime.synchronize()
             if count != expected:
                 raise ColorContractError(

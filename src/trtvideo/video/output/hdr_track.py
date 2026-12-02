@@ -4,8 +4,8 @@ from ctypes import string_at
 from fractions import Fraction
 from pathlib import Path
 
+from trtvideo.runtime.cleanup import release_after
 from trtvideo.video.color import ColorContractError
-from trtvideo.video.hdr import release_after
 from trtvideo.video.hevc_hdr import StaticHdr, with_static_sei
 from trtvideo.video.nvcodec.encoder import NvencPacket
 from trtvideo.video.output.timed_track import TimedVideoTrack

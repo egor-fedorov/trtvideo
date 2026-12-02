@@ -349,7 +349,9 @@ codec, pixel format, color tags, FPS, duration, frame count, B-frames, keyframe
 interval, actual bitrate, and monotonic PTS/DTS. The full FFmpeg decode reports
 the frame count with timestamp passthrough; the container's declared count
 cannot substitute for it. Packet count and timestamps are checked separately.
-These checks are outside the timed process. A valid MP4 may be deleted after
+These checks are outside the timed process. The trtvideo suite probes the input
+once in the parent and checks each warmup and measured output independently.
+The timed product process still opens and probes its own input. A valid MP4 may be deleted after
 SHA256 is calculated; invalid output is retained for diagnosis.
 
 ## Quality Contract

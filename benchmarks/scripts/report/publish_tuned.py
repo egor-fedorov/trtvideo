@@ -9,7 +9,7 @@ import math
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from benchmarks.scripts.contracts.manifest import ManifestContractError
+from benchmarks.scripts.contracts.manifest import ManifestContractError, clean_build_flag
 from benchmarks.scripts.contracts.winner_quality import (
     WINNER_QUALITY_TYPES,
     validate_winner_quality,
@@ -165,7 +165,7 @@ def _candidate_measurement(
             campaign["environment"],
             label=str(path),
         )
-        if str(image.get("source_dirty")) != "0":
+        if not clean_build_flag(image.get("source_dirty")):
             raise PublicationError(f"Candidate run was built from dirty source: {path}")
         metrics = run["measured"]["metrics"]
         nvml, cpu = metrics.get("nvml", {}), metrics.get("cpu", {})
@@ -477,7 +477,7 @@ def _compact_result(
             campaign["environment"],
             label=str(path),
         )
-        if str(image.get("source_dirty")) != "0":
+        if not clean_build_flag(image.get("source_dirty")):
             raise PublicationError(f"Campaign run was built from dirty source: {path}")
         if implementation in EXTERNAL_IMPLEMENTATIONS:
             recorded = environment.get("implementation", {})
