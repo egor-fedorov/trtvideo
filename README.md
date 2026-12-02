@@ -18,25 +18,97 @@ use identical frames and final encoding. Source:
 ["Jacqueville beach in may 2026 (0)"](https://commons.wikimedia.org/wiki/File:Jacqueville_beach_in_may_2026_(0).webm)
 by Poro26, CC BY-SA 4.0. The comparison is silent.*
 
+On RTX 4090, SPAN 720p reached **100.149 FPS** versus **91.755 FPS** for
+TheAnimeScripter, the fastest tuned alternative on this workload, using
+**0.74 vs 2.14 CPU cores**. The [full comparison](#measured-throughput-and-resource-use)
+also shows where throughput was at parity.
+
 ## Contents
 
-- [Measured Throughput And Resource Use](#measured-throughput-and-resource-use)
-- [Quick Start](#quick-start)
-- [Native Linux With uv](#native-linux-with-uv)
-- [Architecture](#architecture)
-- [Scope And Alternatives](#scope-and-alternatives)
-- [Documentation](#documentation)
-- [Host Requirements](#host-requirements)
-- [Build The Image](#build-the-image)
-- [Environment Check](#environment-check)
-- [Demo Details](#demo-details)
-- [Models](#models)
-- [Docker Workflow](#docker-workflow)
-- [CLI Reference](#cli-reference)
-- [Encoding](#encoding)
-- [Media Contract](#media-contract)
-- [Quality Checks](#quality-checks)
-- [License](#license)
+- **Run it:** [Docker Quick Start](#quick-start) · [Native Linux with uv](#native-linux-with-uv) · [Demo details](#demo-details)
+- **Compare results:** [RTX 4090](#rtx-4090) · [RTX 3090](benchmarks/results/rtx-3090/README.md) · [Scope and alternatives](#scope-and-alternatives)
+- **Use your model:** [Compatibility matrix](#compatibility-matrix) · [Check another model](#check-another-model) · [Docker workflow](#docker-workflow)
+- **Process your video:** [CLI reference](#cli-reference) · [Encoding](#encoding) · [SDR and HDR media contract](#media-contract)
+- **Set up a host:** [Host requirements](#host-requirements) · [Build the image](#build-the-image) · [Environment check](#environment-check)
+- **Develop or reproduce:** [Architecture](#architecture) · [Quality checks](#quality-checks) · [GPU benchmark runbook](benchmarks/GPU_RUNBOOK.md#goal-interface) · [Documentation](#documentation) · [License](#license)
+
+## Quick Start
+
+Try the five-second demo from any writable directory on a Linux host with an
+NVIDIA driver and Docker GPU passthrough. No checkout or model preparation is
+needed. This command uses the published **v0.7.0** image:
+
+```bash
+docker run --rm --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD:/work" --workdir /work \
+  ghcr.io/egor-fedorov/trtvideo-model-tools:v0.7.0 \
+  python3 -m trtvideo.cli.demo --root .demo
+```
+
+The first run downloads the source clip and RealESRGAN weights, builds an
+engine for your GPU, and upscales five seconds of video. Open
+`.demo/output/demo_1440p.mp4` on the host. Rerun from the same directory to
+reuse the downloads and engine. See [Demo Details](#demo-details) for the
+validation report and cache options.
+
+The [v0.7.0 release](https://github.com/egor-fedorov/trtvideo/blob/v0.7.0/README.md) uses the
+module command above, not the `trtvideo demo` subcommand. The rest of this
+README describes `main`: use `make demo` from a checkout. Build from `main`
+for HDR modes, source VFR timing, or preservation of display rotation and
+non-square pixels. For a Docker-free installation, see [native Linux with uv](#native-linux-with-uv).
+
+**Already have an engine?** Use the smaller production image for your own video:
+
+```bash
+docker pull ghcr.io/egor-fedorov/trtvideo:v0.7.0
+docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD:/work" \
+  --workdir /work \
+  ghcr.io/egor-fedorov/trtvideo:v0.7.0 trtvideo \
+  --engine model.engine \
+  --input input.mp4 \
+  --output output.mp4
+```
+
+Use a version tag instead of `latest` for reproducible deployments. TensorRT
+engines are GPU- and runtime-specific, so they are not bundled in the image.
+See the [Docker workflow](#docker-workflow) to prepare your own model.
+
+## Native Linux With uv
+
+The native path targets **Linux x86_64, Python 3.12 and an NVIDIA GPU**.
+Install the NVIDIA driver with NVDEC/NVENC support (`nvidia-smi`,
+`libnvcuvid.so.1`, `libnvidia-encode.so.1`), FFmpeg including `ffprobe`
+and `libx264`, and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+No system TensorRT, CUDA toolkit, Docker daemon or global Python packages are
+required. The TensorRT library download alone is about 3.84 GB; allow additional
+disk space for the unpacked environment and uv cache. Allow access to
+PyPI and NVIDIA's wheel server; the demo also uses the CPU PyTorch index and
+downloads the pinned assets.
+
+**Install from source.** v0.7.0 was a Docker release, not a PyPI release.
+From a fresh checkout, use the repository lock:
+
+```bash
+git clone https://github.com/egor-fedorov/trtvideo.git
+cd trtvideo
+uv run --locked --no-dev --extra gpu trtvideo doctor
+uv run --locked --no-dev --extra demo trtvideo demo --root .demo-native
+```
+
+The `gpu` extra does not install PyTorch. For `demo` and `export` the lock
+selects CPU PyTorch. If installing a [local wheel](docs/TESTING.md#native-package)
+instead, the wheel does not carry uv's CPU index configuration.
+The `demo` extra adds CPU model export; video
+processing still runs on the GPU. With the command above, look for
+`.demo-native/output/demo_1440p.mp4` and `.demo-native/demo-result.json`. Use different engine, timing-cache and demo paths
+for native and Docker installs: the native TensorRT wheel is 11.5.0.63, not
+the NGC build. Rebuild engines from the static ONNX when switching runtimes.
+Published benchmarks and compatibility reports still require their Docker
+environments. On platforms other than Linux x86_64 the `gpu` and `demo`
+extras install only the base CLI, not a working inference stack. WSL is not
+a validated target either. Use `trtvideo doctor` to check runtime readiness.
 
 ## Measured Throughput And Resource Use
 
@@ -95,134 +167,20 @@ and retried; all 36 retained campaign runs passed. See the
 
 </details>
 
-## Quick Start
-
-These commands use the published Docker release **v0.7.0**. Its
-[versioned README](https://github.com/egor-fedorov/trtvideo/blob/v0.7.0/README.md)
-describes that release; the rest of this README describes `main`. Build from
-source for HDR modes, source VFR timing, or preservation of display rotation
-and non-square pixels; these are not v0.7.0 features. Docker is
-the reference environment for benchmarks and compatibility reports. To run
-without Docker, use the [native Linux checkout](#native-linux-with-uv).
-
-On Linux with an NVIDIA driver and working Docker GPU passthrough, you can try
-the demo in any writable directory. No checkout, weights, or engine needed:
-
-```bash
-docker run --rm --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD:/work" --workdir /work \
-  ghcr.io/egor-fedorov/trtvideo-model-tools:v0.7.0 \
-  python3 -m trtvideo.cli.demo --root .demo
-```
-
-The module invocation is intentional: v0.7.0 does not have a public
-`trtvideo demo` subcommand. From a checkout of `main`, use `make demo`.
-The first run downloads the source clip and RealESRGAN weights, builds an
-engine for your GPU, and upscales five seconds of video. Open
-`.demo/output/demo_1440p.mp4` on the host. Rerun from the same directory to
-reuse the downloads and engine. See [Demo Details](#demo-details) for the
-validation report and cache options.
-
-**Already have an engine?** Use the smaller production image for your own video:
-
-```bash
-docker pull ghcr.io/egor-fedorov/trtvideo:v0.7.0
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -v "$PWD:/work" \
-  --workdir /work \
-  ghcr.io/egor-fedorov/trtvideo:v0.7.0 trtvideo \
-  --engine model.engine \
-  --input input.mp4 \
-  --output output.mp4
-```
-
-Use a version tag instead of `latest` for reproducible deployments. TensorRT
-engines are GPU- and runtime-specific, so they are not bundled in the image.
-See the [Docker workflow](#docker-workflow) to prepare your own model.
-
-## Native Linux With uv
-
-The native path targets **Linux x86_64, Python 3.12 and an NVIDIA GPU**.
-Install the NVIDIA driver with NVDEC/NVENC support (`nvidia-smi`,
-`libnvcuvid.so.1`, `libnvidia-encode.so.1`), FFmpeg including `ffprobe`
-and `libx264`, and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-No system TensorRT, CUDA toolkit, Docker daemon or global Python packages are
-required. The TensorRT library download alone is about 3.84 GB; allow additional
-disk space for the unpacked environment and uv cache. Allow access to
-PyPI and NVIDIA's wheel server; the demo also uses the CPU PyTorch index and
-downloads the pinned assets.
-
-**Install from source.** v0.7.0 was a Docker release, not a PyPI release.
-From a fresh checkout, use the repository lock:
-
-```bash
-git clone https://github.com/egor-fedorov/trtvideo.git
-cd trtvideo
-uv run --locked --no-dev --extra gpu trtvideo doctor
-uv run --locked --no-dev --extra demo trtvideo demo --root .demo-native
-```
-
-The `gpu` extra does not install PyTorch. For `demo` and `export` the lock
-selects CPU PyTorch. If installing a [local wheel](docs/TESTING.md#native-package)
-instead, the wheel does not carry uv's CPU index configuration.
-The `demo` extra adds CPU model export; video
-processing still runs on the GPU. Look for `.demo/output/demo_1440p.mp4` and
-`.demo/demo-result.json`. Use different engine, timing-cache and demo paths
-for native and Docker installs: the native TensorRT wheel is 11.5.0.63, not
-the NGC build. Rebuild engines from the static ONNX when switching runtimes.
-Published benchmarks and compatibility reports still require their Docker
-environments. On platforms other than Linux x86_64 the `gpu` and `demo`
-extras install only the base CLI, not a working inference stack. WSL is not
-a validated target either. Use `trtvideo doctor` to check runtime readiness.
-
 ## Architecture
 
 ### trtvideo GPU-Resident Path
 
-```mermaid
-flowchart LR
-  subgraph project_input_memory["Host memory"]
-    project_input["Compressed packets"]
-  end
-  subgraph project_vram["VRAM"]
-    direction LR
-    nvdec["NVDEC"] --> pre["CV-CUDA"] --> trt["TensorRT"] --> post["CV-CUDA"] --> nvenc["NVENC"]
-  end
-  subgraph project_output_memory["Host memory"]
-    project_output["Compressed bitstream / mux"]
-  end
-  project_input --> nvdec
-  nvenc --> project_output
-```
+On the SDR path, NVDEC hands a GPU surface to CV-CUDA, TensorRT transforms
+the frame, and NVENC encodes the result without sending raw pixels back to
+the CPU. See the [pipeline diagram and buffer lifecycle](docs/ARCHITECTURE.md#trtvideo-gpu-resident-path).
 
 ### VapourSynth Benchmark Path (As Measured)
 
-```mermaid
-flowchart LR
-  subgraph measured_source["Host memory: source and preprocess"]
-    direction LR
-    bestsource["BestSource"] --> zimg_in["zimg / RGBS"]
-  end
-  subgraph measured_inference["VRAM: inference"]
-    vstrt["TensorRT / libvstrt"]
-  end
-  subgraph measured_output["Host memory: postprocess and pipe"]
-    direction LR
-    zimg_out["zimg / YUV420"] --> y4m["Y4M pipe"] --> ffmpeg["FFmpeg"]
-  end
-  subgraph measured_encode["VRAM: encode"]
-    external_nvenc["NVENC"]
-  end
-  zimg_in -->|"H2D 24.9 MB/frame"| vstrt
-  vstrt -->|"D2H 99.5 MB/frame"| zimg_out
-  ffmpeg -->|"H2D 12.4 MB/frame"| external_nvenc
-```
-
-The transfer labels are computed payload sizes for the declared FP32 RGBS and
-YUV420 contracts at 1080p -> 4K. A measured SPAN 1080p Nsight trace found no
-H2D or D2H copy in the `trtvideo` frame loop. Only compressed input and output
-cross its host/device boundary.
+The measured vs-mlrt configuration runs TensorRT on the GPU but transfers
+frames for host-side processing. The [comparison diagram](docs/ARCHITECTURE.md#vapoursynth-benchmark-path-as-measured)
+shows where the copies occur. It describes that benchmark configuration,
+not all VapourSynth pipelines or TheAnimeScripter.
 
 ## Scope And Alternatives
 
@@ -482,96 +440,15 @@ Statuses describe evidence, not an architectural allowlist:
   successful run, but the model has not passed the publication protocol;
 - `untested` - no accepted compatibility evidence exists yet.
 
-There are deliberately no `planned` rows. To test another model, run the
-[one-command compatibility check](docs/MODEL_CONTRACT.md#one-command-compatibility-check)
-and file the generated issue body.
-A reviewed successful report receives the `community-reported` label, after
-which the maintainer adds the matrix row with the issue as evidence. The
-reporter does not need to open a second pull request. Only published quality-
-gated evidence can promote the model to `validated`.
-
 ### Check Another Model
 
-The model-tools image turns a Spandrel-compatible checkpoint into a complete,
-issue-ready compatibility bundle in one command. It downloads and verifies the
-pinned CC BY-SA live-action fixture, exports and checks ONNX, builds a
-GPU-specific engine, processes 120 frames, fully validates the result, and
-retains every intermediate under the selected output directory:
-
-```bash
-IMAGE=ghcr.io/egor-fedorov/trtvideo-model-tools:vX.Y.Z
-
-docker pull "$IMAGE"
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v "$PWD:/work" \
-  --workdir /work \
-  "$IMAGE" trtvideo compatibility-check \
-  --checkpoint BSRGANx2.pth \
-  --model-name BSRGANx2 \
-  --model-source https://openmodeldb.info/models/2x-BSRGAN \
-  --model-license Apache-2.0 \
-  --output-dir compatibility-report
-```
-
-`/work` is deliberately the container working directory and all CLI paths are
-relative to it, so paths printed to the terminal also resolve from the host
-directory after the container exits. For sharing, `commands.txt` and the issue
-body use a [portable directory layout](docs/MODEL_CONTRACT.md#one-command-compatibility-check)
-instead of your local directories.
-
-Replace `vX.Y.Z` with an immutable release tag; do not use `latest` for
-submitted evidence. A run normally takes 10-30 minutes depending on the model
-and GPU. Progress names every low-level command and emits an elapsed-time
-heartbeat every 30 seconds. Use `--dry-run` to inspect the plan without creating
-files or touching the GPU, and `--resume` after an interruption. Completed
-steps are reused only while their hashes and the source/image/GPU context still
-match. If final validation rejects the model, its diagnostic JSON and Markdown
-remain available; `--resume` retries that unsuccessful tail without rebuilding
-verified artifacts.
-
-Pass `--onnx model.onnx` instead of `--checkpoint` to start from ONNX.
-Static ONNX determines the fixture resolution and goes directly to engine
-compilation, so this route also works in the narrower production image. Dynamic
-ONNX is made static first in model-tools and needs `--scale N` unless the graph
-carries trustworthy scale metadata. `--input sample.mp4` replaces the
-pinned fixture with SDR BT.709 user material and preserves its input resolution.
-HDR and non-BT.709 custom inputs are rejected rather than silently relabeled.
-
-For a static ONNX, use the production image and otherwise keep the same command:
-
-```bash
-IMAGE=ghcr.io/egor-fedorov/trtvideo:vX.Y.Z
-
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -v "$PWD:/work" \
-  --workdir /work \
-  "$IMAGE" trtvideo compatibility-check \
-  --onnx model.onnx \
-  --model-name ExampleModel \
-  --model-source https://example.org/models/ExampleModel \
-  --model-license Apache-2.0 \
-  --output-dir compatibility-report
-```
-
-The final files are `model-compatibility-report.json` and
-`model-compatibility-issue.md`. Review the Markdown, then submit it without
-re-entering its fields:
-
-```bash
-gh issue create \
-  --repo egor-fedorov/trtvideo \
-  --title "[Model]: BSRGANx2" \
-  --label "model compatibility" \
-  --body-file compatibility-report/model-compatibility-issue.md
-```
-
-The browser [model compatibility form](https://github.com/egor-fedorov/trtvideo/issues/new?template=model_compatibility.yml)
-remains available for manual or failed reports. The low-level commands remain
-public for diagnosis; see the
-[model contract](docs/MODEL_CONTRACT.md#manual-low-level-workflow).
+Use the [one-command compatibility check](docs/MODEL_CONTRACT.md#one-command-compatibility-check)
+for the Docker commands and the final issue submission. Choose **model-tools**
+for a checkpoint or dynamic ONNX; a static ONNX also works in the production
+image. Use a versioned image for public evidence. No input video is required.
+The check writes `compatibility-report/model-compatibility-issue.md` on your
+host; review and submit that file. No matrix PR is needed from the reporter.
+For a failed step, see the [manual workflow](docs/MODEL_CONTRACT.md#manual-low-level-workflow).
 
 ### Local Layout
 
@@ -864,23 +741,11 @@ docker run --rm --gpus all \
 
 ### 5. Prepare A Benchmark Workload
 
-The default workload uses `RealESRGAN_x2plus` and a 70-second CC0 live-action
-Madrid source. The resumable first download is approximately 168 MiB.
-Preparation deterministically samples its roughly 60 fps timeline to 24 fps,
-creates 1000-frame H.264 inputs for 720p/1080p, and exports static mixed-FP16
-ONNX files. It does not build a TensorRT engine; engines must be built on the GPU
-used for the benchmark.
-
-```bash
-make -C benchmarks build
-make -C benchmarks prepare
-make -C benchmarks verify
-```
-
-Models and videos remain in ignored `models/` and `videos/` directories. Pinned
-sources, checksums, license attribution, and the complete measurement contract
-are documented in
-[Benchmark Methodology](benchmarks/methodology.md).
+Skip this and the following step for ordinary inference. To reproduce a
+benchmark, the [GPU runbook](benchmarks/GPU_RUNBOOK.md#goal-interface)
+prepares the pinned inputs and builds the engines on the selected GPU. For
+asset preparation or verification alone, use the [asset commands](benchmarks/README.md#assets).
+Workload parameters and source licenses are in the [methodology](benchmarks/methodology.md).
 
 ### 6. Benchmark
 
@@ -1031,17 +896,9 @@ to a supported SDR space rather than just changing its tags.
 
 ## Quality Checks
 
-Checks run through the Docker development image. Unit tests do not require a GPU
-and must not import TensorRT, CV-CUDA, or PyNvVideoCodec.
-
-Docker-based checks:
-
-```bash
-make build-dev
-make check
-```
-
-The test-layer architecture is documented in `docs/TESTING.md`.
+From a checkout, run `make build-dev` and `make check`; neither requires
+a GPU. See the [quality gate](docs/TESTING.md#quality-gate) for coverage
+and the [contributor guide](CONTRIBUTING.md#development-workflow) for running one test.
 
 ## License
 

@@ -89,6 +89,10 @@ does not supply the image identity needed for public evidence.
 image; native video processing does not. You can run
 `trtvideo prepare-compatibility-input` natively with FFmpeg and ffprobe.
 
+For example, with `BSRGANx2.pth` in your working directory, run the
+following command. Replace `vX.Y.Z` with an immutable published version;
+for another model, replace its filename, name, source and license too.
+
 ```bash
 IMAGE=ghcr.io/egor-fedorov/trtvideo-model-tools:vX.Y.Z
 
@@ -98,9 +102,9 @@ docker run --rm --gpus all \
   -v "$PWD:/work" \
   --workdir /work \
   "$IMAGE" trtvideo compatibility-check \
-  --checkpoint models/pretrained/model.pth \
-  --model-name 2xExampleModel \
-  --model-source https://example.org/models/2xExampleModel \
+  --checkpoint BSRGANx2.pth \
+  --model-name BSRGANx2 \
+  --model-source https://openmodeldb.info/models/2x-BSRGAN \
   --model-license Apache-2.0 \
   --output-dir compatibility-report
 ```
@@ -131,7 +135,7 @@ evidence into the browser form:
 ```bash
 gh issue create \
   --repo egor-fedorov/trtvideo \
-  --title "[Model]: 2xExampleModel" \
+  --title "[Model]: BSRGANx2" \
   --label "model compatibility" \
   --body-file compatibility-report/model-compatibility-issue.md
 ```
