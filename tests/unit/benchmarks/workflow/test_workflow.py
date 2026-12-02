@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -206,7 +207,7 @@ def test_unjournaled_smoke_is_archived_then_rerun(tmp_path, old):
     )
     step = next(s for s in plan if s.key.startswith("smoke:"))
     assert next(s.job.resume for s in plan if s.key.startswith("tuned:quality:"))
-    dest = step.retry_output
+    (dest,) = step.retry_outputs
     dest.mkdir(parents=True)
     evidence = "log" if old == "partial" else "suite.json"
     (dest / evidence).write_text(old)
@@ -222,6 +223,89 @@ def test_unjournaled_smoke_is_archived_then_rerun(tmp_path, old):
     assert calls == [step]
     (saved,) = (dest.parent / ".retries").glob(f"*/{evidence}")
     assert saved.read_text() == old
+
+
+@pytest.mark.parametrize(
+    ("goal", "op", "outputs"),
+    [
+        ("project", "run-trtvideo", ("trtvideo",)),
+        ("comparative", "quality-gates", ("tensor", "product")),
+        ("diagnostics", "run-trtexec", ("trtexec",)),
+        ("diagnostics", "profile-nsight", ("nsight",)),
+    ],
+)
+def test_resume_preserves_every_unjournaled_output(tmp_path, goal, op, outputs):
+    plan = build_plan(
+        root=tmp_path,
+        matrix=load_workflow_matrix(MATRIX_PATH),
+        options=WorkflowOptions(goal, resume=True),
+    )
+    step = next(s for s in plan if s.operation == op and not s.key.startswith("smoke:"))
+    dirs = tuple(tmp_path / step.job.directory(k) for k in outputs)
+    assert step.retry_outputs == dirs
+    state = WorkflowState.open(tmp_path / "state.json", context={"goal": goal}, resume=False)
+    for path in dirs:
+        path.mkdir(parents=True)
+        (path / "evidence").write_text("interrupted")
+    calls = []
+
+    def run(step, root):
+        calls.append(step.key)
+        for path in dirs:
+            assert not path.exists()
+            path.mkdir()
+            (path / "evidence").write_text("new")
+
+    run_plan([step], root=tmp_path, state=None, dry_run=True, executor=run)
+    for _ in range(2):
+        run_plan([step], root=tmp_path, state=state, dry_run=False, executor=run)
+    assert calls == [step.key]
+    for path in dirs:
+        (archived,) = (path.parent / ".retries").glob(f"{path.name}-*/evidence")
+        assert archived.read_text() == "interrupted"
+        assert (path / "evidence").read_text() == "new"
+
+
+def test_comparative_workflow_resumes_only_existing_campaign(tmp_path):
+    plan = build_plan(
+        root=tmp_path,
+        matrix=load_workflow_matrix(MATRIX_PATH),
+        options=WorkflowOptions("comparative", resume=True),
+    )
+    steps = [s for s in plan if s.operation == "run-comparative"]
+    (tmp_path / steps[0].job.directory("campaign")).mkdir(parents=True)
+    calls = []
+    run_plan(
+        steps,
+        root=tmp_path,
+        state=WorkflowState(tmp_path / "state.json", {}, []),
+        dry_run=False,
+        executor=lambda s, _: calls.append(s.job.resume),
+    )
+    assert calls == [True, False, False, False]
+
+
+def test_printed_step_replays_custom_matrix_selection(tmp_path, monkeypatch, capsys):
+    document = json.loads(MATRIX_PATH.read_text())
+    document["workloads"] = [document["workloads"][1]]
+    document["workloads"][0]["key"] = "custom"
+    document["diagnostics"]["nsight"]["workload"] = "custom"
+    matrix = tmp_path / "custom matrix.json"
+    matrix.write_text(json.dumps(document))
+    plan = build_plan(
+        root=tmp_path,
+        matrix=load_workflow_matrix(matrix),
+        options=WorkflowOptions("project", workload_key="custom", variant_name="720p"),
+    )
+    run_plan(plan, root=tmp_path, matrix_path=matrix.name, state=None, dry_run=True)
+    from benchmarks.scripts.workflow import operations
+
+    calls = []
+    monkeypatch.setattr(operations, "run", lambda root, op, job: calls.append((op, job)) or 0)
+    for line in capsys.readouterr().out.splitlines():
+        if line.startswith("  "):
+            assert _step(shlex.split(line)[4:]) == 0
+    assert calls == [(step.operation, step.job) for step in plan]
 
 
 def test_resume_rejects_different_context(tmp_path: Path) -> None:

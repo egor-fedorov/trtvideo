@@ -327,8 +327,11 @@ python3.12 -m benchmarks step build-tas-engine --variant 720p
 The graph is already mixed-FP16 with FP32 boundaries. TAS uses `--half false`
 to retain those boundaries, not to re-export or promote the entire graph.
 
-Command-generation checks do not require a GPU. The future TAS engine path
-must be supplied, but the file itself is optional in dry-run mode:
+With the corresponding benchmark images built, these commands print JSON plans
+on stdout. No GPU, downloaded video, engine, or output directory is required.
+The matrix supplies the engine paths (override with `--engine` or
+`--tas-engine`). Prepared inputs, if present, are mounted read-only and
+reported as present; a missing input is not created by planning:
 
 ```bash
 python3.12 -m benchmarks step plan-vstrt --variant 720p -- --frames 120 --warmup-frames 24

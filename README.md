@@ -62,7 +62,7 @@ non-square pixels. For a Docker-free installation, see [native Linux with uv](#n
 ```bash
 docker pull ghcr.io/egor-fedorov/trtvideo:v0.7.0
 docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD:/work" \
   --workdir /work \
   ghcr.io/egor-fedorov/trtvideo:v0.7.0 trtvideo \
@@ -341,7 +341,7 @@ before preparing a model or processing a video:
 
 ```bash
 docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD:/app" \
   trtvideo:latest trtvideo doctor
 ```
@@ -757,17 +757,27 @@ short smoke tests before measurement. You can [select one model and resolution](
 or [run its quality gates without timing a campaign](benchmarks/GPU_RUNBOOK.md#run-quality-gates-without-a-campaign).
 
 `benchmark-trtvideo` can also be called directly for an arbitrary video-only
-input. It requires an explicit bitrate and a separate output directory:
+input. Build the benchmark image and compile the ONNX from step 2 inside that
+same image on the target GPU. Do not reuse the engine from step 3: the
+benchmark pins TensorRT 11.2.1.2 (26.08), while production uses 26.11.
+Keep the benchmark engine separate, then supply an explicit bitrate and a new
+output directory:
 
 ```bash
-mkdir -p artefacts
+python3.12 -m benchmarks step build
+mkdir -p models/engines/benchmark artefacts
+docker run --rm --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD/models:/app/models" \
+  trtvideo:benchmark build-engine models/onnx/model_720p_fp16.onnx \
+  -o models/engines/benchmark/model_720p.engine
+
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/models:/app/models" \
   -v "$PWD/videos:/app/videos" \
   -v "$PWD/artefacts:/app/artefacts" \
   trtvideo:benchmark benchmark-trtvideo \
-  --engine models/engines/model_720p.engine \
+  --engine models/engines/benchmark/model_720p.engine \
   --input videos/input.mp4 \
   --bitrate-mbps 35 \
   --output-dir artefacts/manual-run \

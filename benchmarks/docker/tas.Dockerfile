@@ -33,7 +33,9 @@ COPY src/ src/
 COPY benchmarks/ benchmarks/
 ARG VCS_REF=unknown
 ARG VCS_DIRTY=unknown
-ENV TRTVIDEO_TAS_REVISION=${TAS_REVISION} \
+ARG IMAGE_REFERENCE=trtvideo:benchmark-tas
+ENV TRTVIDEO_IMAGE_REF=${IMAGE_REFERENCE} \
+    TRTVIDEO_TAS_REVISION=${TAS_REVISION} \
     TRTVIDEO_BASE_IMAGE=ubuntu:24.04@sha256:33ceb71981b602c1a7443a53469e4dba065f7503eab3078a2d7a57a2ab987517 \
     TRTVIDEO_BUILD_REVISION=${VCS_REF} TRTVIDEO_BUILD_DIRTY=${VCS_DIRTY}
 LABEL org.opencontainers.image.source="https://github.com/NevermindNilas/TheAnimeScripter" \

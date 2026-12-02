@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,7 +25,7 @@ def output(*argv: str, root: Path) -> str:
 
 
 def execute(argv: Sequence[str], root: Path) -> int:
-    print(f"  {shlex.join(argv)}", flush=True)
+    print(f"  {shlex.join(argv)}", file=sys.stderr, flush=True)
     return subprocess.run(argv, cwd=root, check=False).returncode
 
 
@@ -34,6 +35,7 @@ def container(
     argv: Sequence[str],
     *,
     mounts: Sequence[str],
+    read_only_files: Sequence[str] = (),
     gpu: bool = False,
     offline: bool = False,
     identity: bool = False,
@@ -45,7 +47,7 @@ def container(
         cmd += ["--network", "none"]
     if gpu:
         cmd += ["--gpus", "all"]
-    cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
     if timeout:
         cmd += ["-e", "TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS"]
     if identity:
@@ -53,6 +55,11 @@ def container(
         cmd += ["-e", f"TRTVIDEO_IMAGE_REF={image}", "-e", f"TRTVIDEO_IMAGE_ID={image_id}"]
     for value in env:
         cmd += ["-e", value]
+    for name in read_only_files:
+        source = root / name
+        if not source.is_file():
+            raise ValueError(f"Missing read-only file: {source}")
+        cmd += ["-v", f"{source}:/app/{name}:ro"]
     for mount in mounts:
         name, _, mode = mount.partition(":")
         source = root / name
@@ -66,7 +73,7 @@ def container(
 
 
 def build(root: Path, participant: str) -> int:
-    args = ["docker", "build"]
+    args = ["docker", "build", "--build-arg", f"IMAGE_REFERENCE={IMAGES[participant]}"]
     if participant != "vstrt":
         revision = output("git", "rev-parse", "HEAD", root=root)
         dirty = bool(output("git", "status", "--porcelain", root=root))

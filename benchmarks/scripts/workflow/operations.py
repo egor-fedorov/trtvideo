@@ -76,6 +76,7 @@ class Job:
     cache: str = docker.TIMING_CACHE
     idle_seconds: float = 10
     source_dir: str = ""
+    workload: str = ""
 
     @classmethod
     def selected(cls, s: Selection, gpu_id: int) -> Job:
@@ -87,6 +88,7 @@ class Job:
             s.variant.onnx,
             s.workload.tuning_contract,
             gpu_id,
+            workload=s.workload.key,
         )
 
     @property
@@ -133,15 +135,25 @@ def _suite(root: Path, op: str, job: Job) -> int:
         "--output-dir",
         f"/app/{job.output_dir or job.directory(who)}",
     ]
-    mounts = ["artefacts"]
-    if who != "nsight" or not planning:
-        mounts += ["models" if who == "trtvideo" else "models:ro"]
-        if who != "trtexec":
-            mounts += ["videos" if who == "trtvideo" else "videos:ro"]
+    inputs = ("models",) if who == "trtexec" else ("models", "videos")
+    files = []
+    if planning:
+        # Use the image's runner, not host Python modules layered over its installed runtime.
+        files.append(job.manifest)
+        mounts = [f"{name}:ro" for name in inputs if (root / name).is_dir()]
+        if who != "nsight":
+            files.append("benchmarks/implementations.json")
+        # A stdout plan does not create host directories. Persist explicitly requested JSON.
+        if any(
+            (arg == "--json" and job.args[i + 1 : i + 2] not in ((), ("-",)))
+            or (arg.startswith("--json=") and arg != "--json=-")
+            for i, arg in enumerate(job.args)
+        ):
+            mounts.append("artefacts")
+    else:
+        mounts = ["artefacts", *(name if who == "trtvideo" else f"{name}:ro" for name in inputs)]
     if who not in {"nsight", "trtvideo"}:
         args += ["--implementations", "/app/benchmarks/implementations.json"]
-        if planning and who != "tas":
-            mounts += ["benchmarks:ro"]
     if who in {"tas", "vstrt"}:
         args += ["--execution-profile", job.profile]
     if who == "nsight":
@@ -159,6 +171,7 @@ def _suite(root: Path, op: str, job: Job) -> int:
         image,
         command,
         mounts=mounts,
+        read_only_files=files,
         gpu=not planning,
         identity=not planning or who == "nsight",
         offline=who == "tas",
@@ -408,6 +421,7 @@ def run(root: Path, op: str, job: Job) -> int:
             mounts=("models",),
             gpu=True,
             identity=tas,
+            offline=tas,
         )
     if op in {*(f"run-{who}" for who in RUNNERS), "profile-nsight"} or op.startswith("plan-"):
         return _suite(root, op, job)

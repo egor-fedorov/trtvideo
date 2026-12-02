@@ -100,6 +100,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Benchmark workflows run through `python3.12 -m benchmarks` from the checkout.
   Replace low-level `make -C benchmarks` recipes with `python3.12 -m benchmarks step --help`;
   the existing workflow launcher and root figure targets remain available.
+  GPU-free plans work before asset preparation and print JSON on stdout.
+  Resume archives unfinished project, diagnostic and comparative quality
+  attempts without overwriting their evidence.
 - Benchmark output validation and lifecycle analysis now live in the repository
   harness, not the Python distributions. The harness counts frames in its full
   decode instead of decoding each output twice. The processing CLI emits the
@@ -169,8 +172,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Replaced VSGAN-tensorrt-docker with pinned TheAnimeScripter in the active
   comparative and tuned benchmark matrix. TAS has a separate engine/runtime
   and a quality-gated CPU/NVDEC x FFmpeg/neLux search; vs-mlrt retains its
-  stream search. Use `build-tas`, `build-tas-engine`, `run-tas`, `TAS_ENGINE`,
-  `TAS_ARGS`, and `--tas-engine` instead of the VSGAN interfaces. Old workflow
+  stream search. Use the `build-tas`, `build-tas-engine` and `run-tas` steps
+  with `--tas-engine`, `--decode-method` and `--writer` for overrides. Old workflow
   states cannot resume the new participant contract. The TAS adapter fixes
   static-engine shape binding, uses image-locked initialization, and normalizes
   NVENC settings without changing native per-frame operations. Cached quality
