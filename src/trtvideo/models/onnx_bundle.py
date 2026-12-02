@@ -11,6 +11,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypedDict
 
 
+from trtvideo.artifacts import sha256_file
+
+
 class OnnxBundleError(ValueError):
     """The graph or one of its referenced files cannot be identified safely."""
 
@@ -84,11 +87,6 @@ def parse_onnx_identity(value: object) -> OnnxIdentity:
         external_file_count=count,
         bundle_sha256=digest,
     )
-
-
-def sha256_file(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _external_locations(message: Any, tensor_type: Any) -> Iterator[str]:

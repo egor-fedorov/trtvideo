@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import shlex
 import subprocess
 import sys
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from trtvideo.artifacts import sha256_file
 from trtvideo.cli.export_onnx import (
     PIXEL_UNSHUFFLE_EXPORT_METADATA_KEY,
     PIXEL_UNSHUFFLE_EXPORT_METADATA_VALUE,
@@ -59,15 +57,8 @@ from trtvideo.models.export_conformance import (
     export_tool_versions,
     validate_conformance_report,
 )
+from trtvideo.pinned_assets import download_verified, matches_pin
 from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _run(command: list[str]) -> None:
@@ -78,18 +69,14 @@ def _run(command: list[str]) -> None:
         raise DemoError(f"command failed: {shlex.join(command)}") from exc
 
 
-def _verify_pinned_asset(path: Path, *, size_bytes: int, sha256: str) -> bool:
-    return path.is_file() and path.stat().st_size == size_bytes and _sha256_file(path) == sha256
-
-
 def verify_pinned_weights(path: Path) -> bool:
     """Return whether cached model weights exactly match the pinned source."""
-    return _verify_pinned_asset(path, size_bytes=MODEL_SIZE_BYTES, sha256=MODEL_SHA256)
+    return matches_pin(path, size_bytes=MODEL_SIZE_BYTES, sha256=MODEL_SHA256)
 
 
 def verify_pinned_video(path: Path) -> bool:
     """Return whether the cached live-action source matches the pinned transcode."""
-    return _verify_pinned_asset(path, size_bytes=VIDEO_SIZE_BYTES, sha256=VIDEO_SHA256)
+    return matches_pin(path, size_bytes=VIDEO_SIZE_BYTES, sha256=VIDEO_SHA256)
 
 
 def _download_pinned_asset(
@@ -101,31 +88,19 @@ def _download_pinned_asset(
     sha256: str,
     force: bool,
 ) -> None:
-    if _verify_pinned_asset(path, size_bytes=size_bytes, sha256=sha256):
+    if matches_pin(path, size_bytes=size_bytes, sha256=sha256):
         print(f"Using verified {label}: {path}")
         return
     if path.exists() and not force:
         raise DemoError(f"cached {label} is invalid: {path}. Rerun with --force to replace it.")
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(f"{path.suffix}.part")
-    partial.unlink(missing_ok=True)
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "trtvideo-demo/1"},
-    )
     print(f"Downloading pinned {label} ({size_bytes / 1e6:.1f} MB)...")
     try:
-        with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as output:
-            while chunk := response.read(8 * 1024 * 1024):
-                output.write(chunk)
+        download_verified(
+            path, url=url, user_agent="trtvideo-demo/1", size_bytes=size_bytes, sha256=sha256
+        )
     except OSError as exc:
         raise DemoError(f"{label} download failed: {exc}") from exc
-
-    if not _verify_pinned_asset(partial, size_bytes=size_bytes, sha256=sha256):
-        partial.unlink(missing_ok=True)
-        raise DemoError(f"downloaded {label} failed size/SHA256 verification")
-    os.replace(partial, path)
     print(f"Verified {label}: {path}")
 
 
@@ -204,7 +179,7 @@ def _valid_export_conformance(paths: DemoPaths) -> bool:
             source_size_bytes=MODEL_SIZE_BYTES,
             exported_files={
                 paths.fp32_onnx.name: (
-                    _sha256_file(paths.fp32_onnx),
+                    sha256_file(paths.fp32_onnx),
                     paths.fp32_onnx.stat().st_size,
                 )
             },
@@ -226,8 +201,8 @@ def _valid_engine_cache(paths: DemoPaths, device: BuildDevice) -> bool:
     return (
         isinstance(manifest, dict)
         and device.matches(manifest)
-        and manifest.get("engine_sha256") == _sha256_file(paths.engine)
-        and manifest.get("model_sha256") == _sha256_file(paths.fp16_onnx)
+        and manifest.get("engine_sha256") == sha256_file(paths.engine)
+        and manifest.get("model_sha256") == sha256_file(paths.fp16_onnx)
         and isinstance(manifest.get("input"), dict)
         and manifest["input"].get("shape") == [1, 3, DEMO_INPUT_HEIGHT, DEMO_INPUT_WIDTH]
         and isinstance(manifest.get("output"), dict)
@@ -291,7 +266,7 @@ def _valid_input_cache(paths: DemoPaths) -> bool:
         return False
     return (
         all(manifest.get(key) == value for key, value in _input_manifest_contract(paths).items())
-        and manifest.get("input_sha256") == _sha256_file(paths.input_video)
+        and manifest.get("input_sha256") == sha256_file(paths.input_video)
         and manifest.get("input_size_bytes") == paths.input_video.stat().st_size
     )
 
@@ -299,7 +274,7 @@ def _valid_input_cache(paths: DemoPaths) -> bool:
 def _write_input_manifest(paths: DemoPaths) -> None:
     manifest = {
         **_input_manifest_contract(paths),
-        "input_sha256": _sha256_file(paths.input_video),
+        "input_sha256": sha256_file(paths.input_video),
         "input_size_bytes": paths.input_video.stat().st_size,
     }
     paths.input_manifest.write_text(
@@ -411,7 +386,7 @@ def _write_report(
     def asset(path: Path) -> dict[str, Any]:
         return {
             "path": path.relative_to(paths.root).as_posix(),
-            "sha256": _sha256_file(path),
+            "sha256": sha256_file(path),
             "size_bytes": path.stat().st_size,
         }
 

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
 from typing import Any
 
+from trtvideo.artifacts import sha256_file
 from trtvideo.models.color_domain import parse_model_color_domains, rgb_processing_versions
 from trtvideo.models.export_conformance import (
     EXPORT_CONFORMANCE_DOCUMENT_TYPE,
@@ -56,15 +56,6 @@ _EXPORT_TOOL_PACKAGES = ("torch", "onnx", "onnxruntime", "onnxscript", "spandrel
 
 class CompatibilityEvidenceError(ValueError):
     """Raised when supplied evidence is missing, inconsistent, or unsafe."""
-
-
-def sha256_file(path: Path) -> str:
-    """Hash one evidence artifact without exposing its path."""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def file_identity(path: Path) -> dict[str, Any]:

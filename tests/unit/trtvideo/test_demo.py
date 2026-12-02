@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from trtvideo.artifacts import sha256_file
 from trtvideo.cli.demo import build_parser
 from trtvideo.demo import DemoError
 from trtvideo.demo import workflow as demo_workflow
@@ -173,8 +174,8 @@ def test_engine_cache_bound_to_device_not_ordinal(tmp_path, change):
         path.write_bytes(b"test")
     record = dict(
         device.metadata(),
-        engine_sha256=demo_workflow._sha256_file(paths.engine),
-        model_sha256=demo_workflow._sha256_file(paths.fp16_onnx),
+        engine_sha256=sha256_file(paths.engine),
+        model_sha256=sha256_file(paths.fp16_onnx),
         input={"shape": [1, 3, 720, 1280]},
         output={"shape": [1, 3, 1440, 2560]},
     )

@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import subprocess
-import urllib.request
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 from trtvideo.artifacts import staged_outputs, validate_destinations
@@ -19,7 +16,6 @@ from trtvideo.compatibility.evidence import (
     file_identity,
     load_json_object,
     public_value,
-    sha256_file,
 )
 from trtvideo.demo.config import (
     VIDEO_AUTHOR,
@@ -32,6 +28,7 @@ from trtvideo.demo.config import (
     VIDEO_URL,
 )
 from trtvideo.demo.media import build_live_action_input_command
+from trtvideo.pinned_assets import download_verified, matches_pin
 from trtvideo.video.geometry import DEFAULT_GEOMETRY, DisplayGeometry
 
 INPUT_SCHEMA_VERSION = 1
@@ -139,38 +136,24 @@ def _probe_custom_input(path: Path) -> tuple[int, int, DisplayGeometry]:
         raise CompatibilityInputError(f"Unsupported custom input geometry: {exc}") from exc
 
 
-def _verify_pinned_source(path: Path) -> bool:
-    return (
-        path.is_file()
-        and path.stat().st_size == VIDEO_SIZE_BYTES
-        and sha256_file(path) == VIDEO_SHA256
-    )
-
-
 def download_pinned_source(path: Path) -> None:
     """Download and hash-check the immutable CC BY-SA live-action source."""
-    if _verify_pinned_source(path):
+    if matches_pin(path, size_bytes=VIDEO_SIZE_BYTES, sha256=VIDEO_SHA256):
         print(f"Using verified live-action source: {path}", flush=True)
         return
     if path.exists():
         raise CompatibilityInputError(
             f"Pinned source cache is invalid: {path}; remove it before retrying"
         )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(VIDEO_URL, headers={"User-Agent": "trtvideo/compatibility"})
     print(f"Downloading pinned live-action source ({VIDEO_SIZE_BYTES / 1e6:.1f} MB)...", flush=True)
     try:
-        with TemporaryDirectory(dir=path.parent) as tmp:
-            partial = Path(tmp) / path.name
-            with (
-                urllib.request.urlopen(request, timeout=60) as response,
-                partial.open("wb") as output,
-            ):
-                while chunk := response.read(8 * 1024 * 1024):
-                    output.write(chunk)
-            if not _verify_pinned_source(partial):
-                raise CompatibilityInputError("Downloaded source failed size/SHA256 verification")
-            os.replace(partial, path)
+        download_verified(
+            path,
+            url=VIDEO_URL,
+            user_agent="trtvideo/compatibility",
+            size_bytes=VIDEO_SIZE_BYTES,
+            sha256=VIDEO_SHA256,
+        )
     except OSError as exc:
         raise CompatibilityInputError(f"Pinned source download failed: {exc}") from exc
 
