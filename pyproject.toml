@@ -92,7 +92,7 @@ dev = [
     "pytest>=8,<9",
     "ruff>=0.11,<1",
     "mypy>=1.15,<2",
-    "ty==0.0.111",
+    "ty==0.0.114",
 ]
 
 [project.scripts]
