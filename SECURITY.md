@@ -32,6 +32,25 @@ default configuration or integration materially changes their impact.
 
 ## Dependency Review
 
+Keep Dependabot alerts enabled and triage advisories as they arrive, without
+waiting for a scheduled update. Automatic security PRs and auto-merge stay off.
+
+The [Dependabot configuration](.github/dependabot.yml) proposes monthly version
+updates for two sets of dependencies:
+
+- GitHub Actions in workflows and the release composite action. Review minor
+  and patch updates together and major updates individually. Keep external
+  actions pinned to full commit SHAs.
+- Ruff, mypy, ty, and pytest in a single dev-tools PR. Keep ty exactly pinned
+  and the other tools within their declared ranges. Inspect the shared
+  `uv.lock` diff: tool dependencies may change, unrelated runtime packages
+  must not. Rebuild the checks image with `make build-dev` before `make check`.
+
+Update the NVIDIA base image, GPU runtime libraries, and model export stack
+manually as compatible sets. Exercise decode, inference, and encode for runtime
+changes, and model export and conformance for export changes. Keep historical
+benchmark pins separate from production upgrades.
+
 When updating dependencies or preparing a release, maintainers review upstream
 advisories against the Python versions pinned in `uv.lock`, the GitHub Actions
 revisions used by workflows, and the OS and runtime packages in each candidate
