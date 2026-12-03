@@ -126,6 +126,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - GHCR releases stop on ambiguous manifest lookups and use lowercase package
   names for forks. A read-only report identifies old candidate-only versions
   for manual review without removing published images.
+- `make check-benchmark-abi` and its manual GPU workflow verify the current
+  lock on the pinned benchmark TensorRT base with a synthetic H.264 round trip.
 - `make check-dockerfiles` runs the same static checks as CI for the
   production, development and benchmark Dockerfiles without building GPU images.
 - Engine builds stop with an explicit error if TensorRT cannot create required

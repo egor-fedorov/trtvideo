@@ -394,7 +394,9 @@ changes to dependencies in `pyproject.toml`/`uv.lock` or to
 version change does not require an image rebuild. The checks image pins its
 Python and uv bases by registry index digest. When refreshing either base,
 verify the tag and its index digest with `docker buildx imagetools inspect`
-and rebuild. Edits to tests, stubs or benchmark scripts should leave its
+and rebuild. The root Dockerfile uses the same pinned uv image for
+production, model-tools and project benchmarks; update both uv pins together.
+Edits to tests, stubs or benchmark scripts should leave its
 project installation layer cached.
 
 For production, model-tools and benchmark images, a change to `src/` should
@@ -423,6 +425,25 @@ development, TAS and vs-mlrt Dockerfiles using image metadata, without
 building GPU images. For vs-mlrt, the static check substitutes the pinned
 benchmark TensorRT base for the locally built benchmark image. It does not
 test the plugin ABI or run the pipeline. PR checks do not require a GPU.
+
+### Historical Benchmark ABI
+
+Before a new campaign, or after updating the lock or benchmark base, run
+`make check-benchmark-abi` on a GPU host. It rebuilds the project benchmark
+image using `benchmarks/docker/base-image.txt` under a separate local tag,
+checks the embedded lock against the checkout and the installed CUDA bindings
+against that lock, then runs doctor and a synthetic H.264 round trip through
+NVDEC, CV-CUDA, TensorRT and NVENC. No model downloads, existing engines or
+idle RTX 4090 are required. This is a functional check, not a timing run or
+an ABI test for TAS or the vs-mlrt plugin.
+
+In Actions, manually dispatch **Benchmark runtime ABI smoke** on the default
+branch with a trusted ephemeral `trtvideo-benchmark` GPU runner available.
+Use a runner isolated from PR code and release credentials; the label routes
+the job, it is not an access control. The job does not push images and does
+not run automatically on pull requests. The smoke container has no network;
+if BuildKit cannot reach package indexes through its bridge, only the local
+build can be retried with `BENCHMARK_BUILD_NETWORK=host make check-benchmark-abi`.
 
 ### Full-Dependency Type Audit
 

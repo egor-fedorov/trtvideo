@@ -150,7 +150,7 @@ def test_inference_output_failure_can_disqualify_candidate(tmp_path: Path) -> No
     report = tmp_path / "inference.json"
     _invalid_inference_report(report, "output frame 499: rmse exceeded")
 
-    assert workflow._failed_inference_implementations(report) == {
+    assert workflow._candidate_failures(report, tensor=True) == {
         "vstrt": "output frame 499: rmse exceeded"
     }
 
@@ -162,7 +162,7 @@ def test_shared_input_failure_aborts_tuning_instead_of_disqualifying_candidates(
     _invalid_inference_report(report, "input frame 499: canonical input tensor differs")
 
     with pytest.raises(workflow.TuningWorkflowError, match="Shared-input inference"):
-        workflow._failed_inference_implementations(report)
+        workflow._candidate_failures(report, tensor=True)
 
 
 def _invalid_product_report(path: Path, *, hashes: tuple[str, str]) -> None:
@@ -194,11 +194,8 @@ def test_identical_invalid_product_outputs_are_a_common_path_failure(
     report = tmp_path / "product.json"
     _invalid_product_report(report, hashes=("a" * 64, "a" * 64))
 
-    failure = workflow._common_product_output_failure(report)
-
-    assert failure is not None
-    assert "same invalid MP4" in failure
-    assert "not evidence against either scheduling candidate" in failure
+    with pytest.raises(workflow.TuningWorkflowError, match="same invalid MP4.*not evidence"):
+        workflow._candidate_failures(report, tensor=False)
 
 
 def test_distinct_invalid_product_outputs_remain_candidate_specific(
@@ -207,7 +204,39 @@ def test_distinct_invalid_product_outputs_remain_candidate_specific(
     report = tmp_path / "product.json"
     _invalid_product_report(report, hashes=("a" * 64, "b" * 64))
 
-    assert workflow._common_product_output_failure(report) is None
+    assert workflow._candidate_failures(report, tensor=False) == {
+        "vstrt": "PSNR below threshold",
+        "tas": "PSNR below threshold",
+    }
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_failure_classification_uses_one_snapshot(tensor, monkeypatch):
+    snapshots = iter(
+        [
+            {
+                "comparisons": [
+                    {
+                        "implementation": "vs-mlrt",
+                        "status": "invalid",
+                        "errors": ["output frame 1: rmse"],
+                    }
+                ]
+            }
+        ]
+    )
+    monkeypatch.setattr(workflow, "_load_json", lambda _: next(snapshots))
+    assert workflow._candidate_failures(Path("report.json"), tensor=tensor) == {
+        "vstrt": "output frame 1: rmse",
+    }
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_failed_gate_without_candidate_evidence_is_fatal(tmp_path, tensor):
+    report = tmp_path / "empty.json"
+    report.write_text('{"comparisons": []}')
+    with pytest.raises(workflow.TuningWorkflowError, match="without a candidate-specific failure"):
+        workflow._candidate_failures(report, tensor=tensor)
 
 
 def _paths(tmp_path: Path) -> workflow.WorkflowPaths:

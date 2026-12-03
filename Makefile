@@ -40,7 +40,10 @@ build-dev:
 		-f docker/checks.Dockerfile \
 		-t $(DEV_IMAGE) .
 
-.PHONY: check-dockerfiles
+.PHONY: check-dockerfiles check-benchmark-abi
+check-benchmark-abi:
+	bash tests/gpu/check-benchmark-abi.sh
+
 check-dockerfiles:
 	docker buildx build --check .
 	docker buildx build --check -f docker/checks.Dockerfile .

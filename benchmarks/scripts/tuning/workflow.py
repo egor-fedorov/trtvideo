@@ -892,12 +892,26 @@ def _winner_signature(winners: dict[str, Candidate]) -> str:
     return "__".join(winners[implementation].candidate_id for implementation in sorted(winners))
 
 
-def _failed_implementations(report_path: Path) -> dict[str, str]:
-    report = _load_json(report_path)
+def _candidate_failures(report_path: Path, *, tensor: bool) -> dict[str, str]:
+    """Classify one report snapshot; shared-path failures must not eliminate winners."""
+    comparisons = [c for c in _load_json(report_path).get("comparisons", []) if isinstance(c, dict)]
+    if not tensor and (common := _common_product_output_failure(comparisons)):
+        raise TuningWorkflowError(common)
     failures = {}
-    for comparison in report.get("comparisons", []):
-        if not isinstance(comparison, dict) or comparison.get("status") == "valid":
+    for comparison in comparisons:
+        if comparison.get("status") == "valid":
             continue
+        errors = comparison.get("errors", [])
+        if tensor:
+            infrastructure = [
+                str(error) for error in errors if not str(error).startswith("output frame ")
+            ]
+            if infrastructure:
+                implementation = comparison.get("implementation", "unknown implementation")
+                raise TuningWorkflowError(
+                    f"Shared-input inference evidence failed for {implementation}: "
+                    + "; ".join(infrastructure)
+                )
         product = comparison.get("implementation")
         implementation = next(
             (name for name, expected in PRODUCTS.items() if product == expected),
@@ -905,18 +919,19 @@ def _failed_implementations(report_path: Path) -> dict[str, str]:
         )
         if implementation is None:
             continue
-        errors = comparison.get("errors")
-        reason = "; ".join(str(error) for error in errors) if errors else "invalid"
-        failures[implementation] = reason
+        failures[implementation] = (
+            "; ".join(str(error) for error in errors) if errors else "invalid"
+        )
+    if not failures:
+        stage = "inference" if tensor else "product-output"
+        raise TuningWorkflowError(
+            f"Winner {stage} gate failed without a candidate-specific failure: {report_path}"
+        )
     return failures
 
 
-def _common_product_output_failure(report_path: Path) -> str | None:
+def _common_product_output_failure(comparisons: list[dict[str, Any]]) -> str | None:
     """Identify one byte-identical invalid output shared by both competitors."""
-    report = _load_json(report_path)
-    comparisons = [
-        comparison for comparison in report.get("comparisons", []) if isinstance(comparison, dict)
-    ]
     if (
         len(comparisons) != len(PRODUCTS)
         or {comparison.get("implementation") for comparison in comparisons}
@@ -942,23 +957,6 @@ def _common_product_output_failure(report_path: Path) -> str | None:
         f"({output_sha256[:12]}): {detail}. This is a common product-path "
         "failure, not evidence against either scheduling candidate"
     )
-
-
-def _failed_inference_implementations(report_path: Path) -> dict[str, str]:
-    """Return model-output failures; shared-input or identity failures are fatal."""
-    report = _load_json(report_path)
-    for comparison in report.get("comparisons", []):
-        if not isinstance(comparison, dict) or comparison.get("status") == "valid":
-            continue
-        errors = [str(error) for error in comparison.get("errors", [])]
-        infrastructure_errors = [error for error in errors if not error.startswith("output frame ")]
-        if infrastructure_errors:
-            implementation = comparison.get("implementation", "unknown implementation")
-            raise TuningWorkflowError(
-                f"Shared-input inference evidence failed for {implementation}: "
-                + "; ".join(infrastructure_errors)
-            )
-    return _failed_implementations(report_path)
 
 
 def _record_disqualifications(
@@ -1113,61 +1111,33 @@ def run_winner_quality(args: TuningOptions) -> dict[str, Any]:
             tas_profile=winners["tas"].execution_profile(),
         )
 
-        _progress(f"[tuned quality attempt {attempt}] Tensor-space quality")
-        inference_result = _quality_stage(
-            runner,
-            "tensor-quality",
-            variables,
-            directory=tensor_quality_dir,
-            report=inference_report,
-            selection_sha=selection_sha,
-            resume=args.resume,
-            verify=partial(verify, tensor_quality_dir, tensor=True),
-        )
-        if inference_result != 0:
-            failures = _failed_inference_implementations(inference_report)
-            if not failures:
-                raise TuningWorkflowError(
-                    "Winner inference gate failed without a candidate-specific "
-                    f"failure: {inference_report}"
-                )
+        for target, directory, report in (
+            ("tensor-quality", tensor_quality_dir, inference_report),
+            ("product-output-parity", product_output_dir, product_report),
+        ):
+            tensor = target == "tensor-quality"
+            _progress(f"[tuned quality attempt {attempt}] {target}")
+            code = _quality_stage(
+                runner,
+                target,
+                variables,
+                directory=directory,
+                report=report,
+                selection_sha=selection_sha,
+                resume=args.resume,
+                verify=partial(verify, directory, tensor=tensor),
+            )
+            if not code:
+                continue
             _record_disqualifications(
                 disqualifications_path,
                 winners=winners,
-                failures=failures,
-                evidence=inference_report,
+                failures=_candidate_failures(report, tensor=tensor),
+                evidence=report,
                 paths=paths,
             )
-            continue
-
-        _progress(f"[tuned quality attempt {attempt}] Product-output gate")
-        product_result = _quality_stage(
-            runner,
-            "product-output-parity",
-            variables,
-            directory=product_output_dir,
-            report=product_report,
-            selection_sha=selection_sha,
-            resume=args.resume,
-            verify=partial(verify, product_output_dir, tensor=False),
-        )
-        if product_result != 0:
-            common_failure = _common_product_output_failure(product_report)
-            if common_failure is not None:
-                raise TuningWorkflowError(common_failure)
-            failures = _failed_implementations(product_report)
-            if not failures:
-                raise TuningWorkflowError(
-                    "Winner product-output gate failed without a candidate-specific "
-                    f"failure: {product_report}"
-                )
-            _record_disqualifications(
-                disqualifications_path,
-                winners=winners,
-                failures=failures,
-                evidence=product_report,
-                paths=paths,
-            )
+            break
+        if code:
             continue
 
         final_report = {
