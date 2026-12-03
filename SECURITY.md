@@ -38,9 +38,9 @@ waiting for a scheduled update. Automatic security PRs and auto-merge stay off.
 The [Dependabot configuration](.github/dependabot.yml) proposes monthly version
 updates for two sets of dependencies:
 
-- GitHub Actions in workflows and the release composite action. Review minor
-  and patch updates together and major updates individually. Keep external
-  actions pinned to full commit SHAs.
+- GitHub Actions in workflows and the release composite action are grouped,
+  including major updates. Review migration notes for each major update in
+  the group and keep external actions pinned to full commit SHAs.
 - Ruff, mypy, ty, and pytest in a single dev-tools PR. Keep ty exactly pinned
   and the other tools within their declared ranges. Inspect the shared
   `uv.lock` diff: tool dependencies may change, unrelated runtime packages
