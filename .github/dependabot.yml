@@ -6,11 +6,10 @@ updates:
       - /.github/actions/release-candidate
     schedule:
       interval: monthly
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 1
     groups:
-      actions-minor-patch:
+      github-actions:
         patterns: ["*"]
-        update-types: [minor, patch]
     commit-message:
       prefix: "ci(deps)"
 
