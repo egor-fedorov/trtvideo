@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
 ARG BASE_IMAGE=nvcr.io/nvidia/tensorrt:26.11-py3@sha256:115a1b4a7c77fb72c019e57518601a047192b50d683bafb7cd16b38258d81039
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f
+FROM ${UV_IMAGE} AS uv
 FROM ${BASE_IMAGE} AS runtime-deps
 
 ARG BASE_IMAGE
@@ -19,9 +21,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends ffmpeg
 
-ARG UV_VERSION=0.13.10
-RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
-    python -m pip install "uv==${UV_VERSION}"
+COPY --from=uv /uv /uvx /usr/local/bin/
 
 ARG INSTALL_DEV=0
 COPY pyproject.toml uv.lock ./
