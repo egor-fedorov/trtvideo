@@ -1,0 +1,45 @@
+{
+  "kind": "cuda_wait_policy_direct_enqueue",
+  "date": "2026-12-03",
+  "source_revision": "5c98bb27f28eda97ea6db142789aeadb58c857f8",
+  "runtime_image_id": "sha256:7dc997625066750ffdb186eb81c8249239333886811372c137d89f43f943de65",
+  "gpu": "RTX 3090",
+  "cpu": "Intel Xeon E5-2666 v3",
+  "driver": "580.126.09",
+  "tensorrt": "11.5.0.61",
+  "power_limit_w": 370,
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "engine_sha256": {
+    "span": "a2bee5f6be28dd31d2912a23143357773801d07f0ce6e771341ac7c3f5b5f9fe",
+    "realesrgan": "5bc1d313d5081c5aa85fae56074861dbe5d268ae70e9eb4439895804250deb32"
+  },
+  "measured_output_sha256": {
+    "span": "ab133887f25b7f1aef6034901297599dd2ea8759973c350c86bfaa32cb63543c",
+    "realesrgan": "a10ca4f45c0f33af305f8cbd6e89613ccdf73f3b3578f0ee867d6682bb22522c"
+  },
+  "columns": ["model", "pair", "policy", "frames", "process_wall_s", "process_tree_cpu_s"],
+  "initial_series": [
+    ["span",1,"default",1000,17.9292699130001,20.167596],
+    ["span",1,"blocking",1000,18.280806172999746,5.7424000000000035],
+    ["span",2,"blocking",1000,18.276518976999796,5.695426999999993],
+    ["span",2,"default",1000,17.982590688000073,20.172143000000002],
+    ["span",3,"default",1000,17.98919572099976,20.232279000000005],
+    ["span",3,"blocking",1000,18.235786516999724,5.680053999999994],
+    ["realesrgan",1,"default",120,21.2287481569997,22.991683000000005],
+    ["realesrgan",1,"blocking",120,21.284624871999767,6.208506999999996],
+    ["realesrgan",2,"blocking",120,21.337834349999866,6.327959999999992],
+    ["realesrgan",2,"default",120,21.24834010199993,23.020725999999993],
+    ["realesrgan",3,"default",120,21.264255586999752,23.048421000000012],
+    ["realesrgan",3,"blocking",120,21.570156889000373,6.389315999999997]
+  ],
+  "initial_series_telemetry": {
+    "samples": 2540,
+    "peak_gpu_c": 58,
+    "sw_thermal_flag_samples": 11,
+    "sw_thermal_counter_delta_us": 0,
+    "hw_thermal_counter_delta_us": 0,
+    "hw_power_brake_counter_delta_us": 0,
+    "sw_power_cap_counter_delta_us": 176583277,
+    "exclude": "RealESRGAN pair 3: sampled SW thermal flag near process boundaries; retain both raw rows but do not use the pair for inference."
+  }
+}
