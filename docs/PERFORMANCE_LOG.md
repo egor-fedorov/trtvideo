@@ -23,12 +23,18 @@ process-tree CPU usage from **1.125 to 0.312 cores**, but throughput also fell:
 -1.92%, -1.61% and -1.35%. Both arms used direct TensorRT enqueue. The
 17-frame controls were excluded; all six 1000-frame outputs were byte-identical.
 
-On RealESRGAN x2plus, the first two 120-frame pairs used about 0.79 fewer CPU
-cores with blocking; paired FPS changed by -0.26% and -0.42%. Exclude the
-third pair: 11 samples indicated SW thermal slowdown near process boundaries
-despite a zero thermal-counter delta. This attempt alone is not a valid
-three-pair RealESRGAN result. All outputs passed frame count, PTS and color
-checks and matched byte-for-byte within each model and frame count.
+On RealESRGAN x2plus, a separate repeat after idle yielded three clean
+120-frame pairs. Blocking reduced median CPU use from **1.081 to 0.293 cores**;
+median throughput went from 5.639 to 5.620 FPS. Paired FPS changes were -0.07%,
+-0.32% and -1.53%. None of the 1,400 telemetry samples flagged thermal or
+hardware slowdown; the ordinary software power cap was active (peak 56 C).
+All six measured MP4s matched the initial series and passed frame count, PTS
+and SDR color checks.
+
+The initial series is retained separately. Its third RealESRGAN pair was
+excluded because 11 samples flagged SW thermal slowdown near process boundaries
+despite a zero thermal-counter delta. The repeat recorded timestamps bracketing
+each child process to verify sample attribution.
 
 The idle RTX 3090 used its stock **370 W** limit, Xeon E5-2666 v3, driver
 580.126.09 and TensorRT 11.5.0.61. Same application checkout (`5c98bb2`),
@@ -36,7 +42,7 @@ workloads and AB/BA/AB ordering as the 4060 Ti experiment below; the engines
 were built on this GPU. This is a within-host wait-policy comparison, not a
 new competitive benchmark or a reason to change the default.
 [Process times, exclusions and hashes](measurements/2026-12-03-rtx3090-cuda-wait.json)
-and [issue #9 follow-up](https://github.com/egor-fedorov/trtvideo/issues/9#issuecomment-7385791455).
+and [issue #9 follow-up](https://github.com/egor-fedorov/trtvideo/issues/9#issuecomment-7385960858).
 
 ## 2026-12-02 - Keep the current 4K P010 packing kernel on RTX 4060 Ti
 

@@ -41,5 +41,26 @@
     "hw_power_brake_counter_delta_us": 0,
     "sw_power_cap_counter_delta_us": 176583277,
     "exclude": "RealESRGAN pair 3: sampled SW thermal flag near process boundaries; retain both raw rows but do not use the pair for inference."
+  },
+  "realesrgan_retry": [
+    ["realesrgan",1,"default",120,21.29405081999994,22.928639000000004],
+    ["realesrgan",1,"blocking",120,21.309398677000445,6.288789000000005],
+    ["realesrgan",2,"blocking",120,21.350794520999898,6.260489000000002],
+    ["realesrgan",2,"default",120,21.2816413139999,22.99812699999999],
+    ["realesrgan",3,"default",120,21.255626281999866,23.000594999999997],
+    ["realesrgan",3,"blocking",120,21.586470735999683,6.271623999999997]
+  ],
+  "realesrgan_retry_telemetry": {
+    "samples": 1400,
+    "peak_gpu_c": 56,
+    "max_sample_gap_ms": 145,
+    "clock_event_mask_counts": {"0x0": 227, "0x1": 14, "0x4": 1159},
+    "samples_within_measured_processes_in_row_order": [211,212,212,211,211,215],
+    "invalid_throttle_samples": 0,
+    "sw_thermal_counter_delta_us": 0,
+    "hw_thermal_counter_delta_us": 0,
+    "hw_power_brake_counter_delta_us": 0,
+    "sw_power_cap_counter_delta_us": 90978682,
+    "scope": "New RealESRGAN-only series after idle, same device, image, engine and input. Two 17-frame controls excluded from throughput. Telemetry assigned by recorded process start/end times; all six measured outputs matched the initial series hash."
   }
 }
