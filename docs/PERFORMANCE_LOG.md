@@ -15,6 +15,27 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-05 - SPAN workspace on an 8 GiB RTX 3070
+
+The same static SPAN 720p mixed-FP16 ONNX built at optimization level 5
+with both workspace limits on a physical 8 GiB RTX 3070 (driver 580.126.09,
+TensorRT 11.5.0.61). Each setting ran once in a fresh container without a
+persisted timing or CUDA JIT cache.
+
+| Workspace limit | Cold build incl. container startup | Sampled peak board VRAM | 24-frame smoke |
+|---|---:|---:|---|
+| 8 GiB (default) | 88.345 s | 1041 MiB | Passed |
+| 1 GiB | 88.074 s | 1055 MiB | Passed |
+
+Both outputs were 2560x1440 H.264, limited-range BT.709, with exactly
+24 frames and the source PTS and durations. FFmpeg measured **46.23 dB
+PSNR / 0.991749 SSIM** between the decoded outputs; they were not identical.
+The cap did not lower sampled board VRAM in this test: it limits tactic
+workspace, not total allocation. This verifies the default for this model
+and stack, not for larger models, and one build per setting does not establish
+a speed difference. Defaults and comparative benchmarks are unchanged.
+[Environment, samples and hashes](measurements/2026-12-05-rtx3070-span-workspace.json).
+
 ## 2026-12-03 - CUDA wait policy on RTX 3090
 
 On Madrid SPAN 720p, blocking instead of default CUDA waits lowered median

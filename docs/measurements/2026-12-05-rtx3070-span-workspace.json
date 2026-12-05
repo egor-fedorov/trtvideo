@@ -1,0 +1,110 @@
+{
+  "kind": "span_workspace_physical_8gib_smoke",
+  "date": "2026-12-05",
+  "source_revision": "ba01773df292d334602762b10067fadebd5c1341",
+  "runtime_image_id": "sha256:7dc997625066750ffdb186eb81c8249239333886811372c137d89f43f943de65",
+  "gpu": "RTX 3070",
+  "board_vram_mib": 8192,
+  "doctor_free_vram_gib": 7.49,
+  "cpu": "AMD Ryzen 5 5600",
+  "nvidia_driver": "580.126.09",
+  "tensorrt": "11.5.0.61",
+  "cuda_runtime": "13.5",
+  "power_limit_w": 240,
+  "onnx_sha256": "24e89c6b0fea7b0fd11c02ca0f45fed82d0d94c5df7450461702a3c0d9589d0a",
+  "madrid_input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "build_protocol": "One build per setting (8 then 1 GiB), fresh network-disabled containers, no persisted timing or CUDA JIT cache. Timings include Docker startup. Board memory sampled every 100 ms; TensorRT logged allocator memory separately.",
+  "video_protocol": "First 24 Madrid 720p24 frames, SPAN x2, H.264 SDR BT.709 at target 12 Mbps; FFmpeg n9.1 compared the decoded outputs, not engine tensors.",
+  "cases": [
+    {
+      "workspace_gib": 8,
+      "opt_level": 5,
+      "build_exit": 0,
+      "build_wall_s": 88.345,
+      "samples": 882,
+      "gpu_memory_baseline_mib": 9,
+      "gpu_memory_peak_mib": 1041,
+      "limits_w": [
+        240
+      ],
+      "start_gpu_c": 24,
+      "peak_gpu_c": 53,
+      "clock_event_masks": {
+        "0x0": 731,
+        "0x1": 12,
+        "0x4": 139
+      },
+      "clock_event_counter_deltas_us": {
+        "SW Power Capping": 0,
+        "SW Thermal Slowdown": 0,
+        "HW Thermal Slowdown": 0,
+        "HW Power Braking": 0
+      },
+      "tensorrt_logged_gpu_peak_mib": 824,
+      "engine_sha256": "3e403119da11562613d842069f43126b80b6bc21a799d4321c4c6e9409b740e7",
+      "run_exit": 0,
+      "output": {
+        "codec_name": "h264",
+        "width": 2560,
+        "height": 1440,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709",
+        "bitrate_bps": 11314040,
+        "frames": 24,
+        "duration_s": 1,
+        "pts_and_durations_match_source": true,
+        "sha256": "89d9da107d3b160a3d3d4f4270be7baa197b41a01aa78b8b51d08fbf51e995e2"
+      }
+    },
+    {
+      "workspace_gib": 1,
+      "opt_level": 5,
+      "build_exit": 0,
+      "build_wall_s": 88.074,
+      "samples": 879,
+      "gpu_memory_baseline_mib": 9,
+      "gpu_memory_peak_mib": 1055,
+      "limits_w": [
+        240
+      ],
+      "start_gpu_c": 27,
+      "peak_gpu_c": 54,
+      "clock_event_masks": {
+        "0x0": 711,
+        "0x1": 11,
+        "0x4": 157
+      },
+      "clock_event_counter_deltas_us": {
+        "SW Power Capping": 0,
+        "SW Thermal Slowdown": 0,
+        "HW Thermal Slowdown": 0,
+        "HW Power Braking": 0
+      },
+      "tensorrt_logged_gpu_peak_mib": 814,
+      "engine_sha256": "41b603d1d4e10bcebc85fe18c0c31e24a862677369f172feb970db7ce19d8324",
+      "run_exit": 0,
+      "output": {
+        "codec_name": "h264",
+        "width": 2560,
+        "height": 1440,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709",
+        "bitrate_bps": 11315248,
+        "frames": 24,
+        "duration_s": 1,
+        "pts_and_durations_match_source": true,
+        "sha256": "c8c96bf2e9de29f2e734af79ee3386770d79de192618217b3e398de5373e58a1"
+      }
+    }
+  ],
+  "quality_1gib_vs_8gib": {
+    "psnr": 46.233681,
+    "ssim": 0.991749
+  }
+}
