@@ -39,8 +39,10 @@ class NativeWheelTest(unittest.TestCase):
         )
         self.assertEqual(list(totals), [0, 0, 3, 2])
 
-    def test_installed_gpu_profile(self):
+    def test_gpu_extra_excludes_torch(self):
         self.assertIsNone(find_spec("torch"), "the gpu extra should not install PyTorch")
+
+    def test_installed_gpu_profile(self):
         scripts = Path(sys.executable).parent
         self.assertEqual(driver.cuInit(0)[0], driver.CUresult.CUDA_SUCCESS)
         status, visible_device = driver.cuDeviceGet(0)

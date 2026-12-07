@@ -10,7 +10,7 @@ mkdir -p "$out"
 test -z "$(ls -A "$out")" || { echo "Distribution directory must be empty" >&2; exit 2; }
 uv build --no-sources --out-dir "$out"
 rm -f -- "$out/.gitignore" # uv adds this marker; it is not a release artifact.
-python3 .github/scripts/verify-python-dist.py "$out"
+uv run --no-project --with packaging .github/scripts/verify-python-dist.py "$out"
 cd "$work"
 unset PYTHONPATH TRTVIDEO_IMAGE_VARIANT
 
