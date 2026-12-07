@@ -15,6 +15,35 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-05 - CUDA waits and fused SDR on RTX 4090
+
+On an RTX 4090 / Ryzen 7 5700X3D at its stock 450 W limit (ECC enabled),
+blocking CUDA waits freed CPU time but did not increase throughput. Both arms
+used direct TensorRT enqueue. The table shows independent medians for three
+pairs, plus the FPS change within each pair in execution order.
+
+| Madrid 720p workload | Logical CPU cores, auto / blocking | End-to-end FPS, auto / blocking | Paired FPS changes |
+|---|---:|---:|---|
+| SPAN, 1000 frames | 1.143 / 0.352 | 94.52 / 94.21 | -2.41%, -0.26%, -0.32% |
+| RealESRGAN x2plus, 120 frames | 1.092 / 0.401 | 8.238 / 8.186 | -0.93%, -0.24%, -0.63% |
+
+In a separate SPAN experiment, fusing the two SDR conversion stages raised
+median throughput from **94.08 to 96.33 FPS**. All four pairs favored fusion:
+the median paired gain was **2.29%** (range 2.14% to 2.79%). The median sampled
+peak for the compute process fell from 1817 to 1736 MiB; individual reductions
+were 82, 82, 14 and 80 MiB. A separate 65-frame Nsight trace found **10 to 2**
+color-kernel launches per frame; inference stayed at 27. Trace times were not
+used to calculate FPS.
+
+All measured outputs matched byte-for-byte within each workload. The synthetic
+test also matched at the FP32 model input and the NV12 encoder surface.
+Neither long series showed thermal or hardware slowdown; ordinary power
+capping occurred. These are within-host comparisons, not new public benchmark
+numbers. Keep CUDA scheduling unchanged. The second positive fusion result
+supports testing a production candidate, but only limited-range BT.709 with
+dense FP32 bindings has been covered; it does not justify removing CV-CUDA.
+[Paired process timings, telemetry, hashes and trace](measurements/2026-12-05-rtx4090-wait-and-sdr-fusion.json).
+
 ## 2026-12-05 - SPAN workspace on an 8 GiB RTX 3070
 
 The same static SPAN 720p mixed-FP16 ONNX built at optimization level 5
@@ -104,8 +133,7 @@ frame count, presentation timestamps and color tags. Power capping occurred;
 thermal and power-brake counters did not increase.
 
 The [issue #9 experiment](https://github.com/egor-fedorov/trtvideo/issues/9#issuecomment-7346041822)
-was followed by the RTX 3090 measurements above; RTX 4090 replication is
-still outstanding. This local result does
+was followed by the RTX 3090 and RTX 4090 measurements above. This local result does
 not change the production default or the published benchmark numbers.
 
 ## 2026-12-02 - Count benchmark output frames in the full decode
@@ -244,8 +272,8 @@ All eight MP4s were byte-identical; packet PTS and durations matched the source.
 A separate synthetic test with a padded source and rounding-edge values also
 matched exactly at the model input and encoder surface. This only tests parity
 with the current path, **not** its accuracy against an independent color
-reference. Keep the prototype out of production pending broader color/FP16
-coverage and replication on the 4090; this is not evidence to drop CV-CUDA.
+reference. The RTX 4090 replication above also favored fusion. Broader
+color/FP16 coverage remains outstanding; this is not evidence to drop CV-CUDA.
 [Paired timings, trace and parity evidence](measurements/2026-12-01-sdr-fusion.json).
 
 ## 2026-12-01 - Lower VRAM for full-range SDR

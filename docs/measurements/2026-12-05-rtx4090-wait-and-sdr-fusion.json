@@ -1,0 +1,77 @@
+{
+  "kind": "rtx4090_within_host_cuda_wait_and_sdr_fusion",
+  "date": "2026-12-05",
+  "application_revision": "5c98bb27f28eda97ea6db142789aeadb58c857f8",
+  "runtime_image_id": "sha256:7dc997625066750ffdb186eb81c8249239333886811372c137d89f43f943de65",
+  "gpu": "RTX 4090, ECC enabled, 23028 MiB reported",
+  "cpu": "AMD Ryzen 7 5700X3D",
+  "driver": "580.126.09",
+  "tensorrt": "11.5.0.61",
+  "stock_power_limit_w": 450,
+  "replay_kit_sha256": "099f086198084f6c6e7105baf94da40022ed75dc388d2ff288b5ca5b010957a7",
+  "workload": "Madrid 720p24 to 1440p H.264 at 12 Mbps; limited BT.709, mixed-FP16 model with FP32 bindings. Both engines built on the measured GPU at opt level 5.",
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "engine_sha256": {
+    "span": "d01932a827b5a16bceb774c491171c1dc39b5f993230ff18cb64067307af4e7c",
+    "realesrgan": "ecbee0c17307e67f80ff1ebe04fc247c036ff9a86d708aa56412f4c565bcd6fe"
+  },
+  "long_mp4_sha256": {
+    "span": "3ffee523bbd44c1fd05a3a8888b65f1c74ea0457b627b6874298d8ba0da00607",
+    "realesrgan": "a069bd10496f4c24991f3fb0696b30525b70e4a03d3692f2e69aa7b310f13b76"
+  },
+  "cuda_wait": {
+    "method": "Fresh direct-enqueue processes; default scheduling or blocking flag set on the inactive primary context. AB/BA/AB per model. The recorded 17-frame controls are not throughput trials. FPS = frames / process wall; logical cores = process-tree CPU seconds / wall.",
+    "columns": ["model", "pair", "policy", "frames", "wall_s", "cpu_s"],
+    "rows": [
+      ["span",1,"default",1000,10.3384375,12.005182],
+      ["span",1,"blocking",1000,10.5937908,3.682419],
+      ["span",2,"blocking",1000,10.6329087,3.758728],
+      ["span",2,"default",1000,10.6055756,12.087933],
+      ["span",3,"default",1000,10.5800769,12.095529],
+      ["span",3,"blocking",1000,10.6140934,3.738855],
+      ["realesrgan",1,"default",120,14.5592571,15.912279],
+      ["realesrgan",1,"blocking",120,14.6962338,5.902549],
+      ["realesrgan",2,"blocking",120,14.6052018,5.836992],
+      ["realesrgan",2,"default",120,14.5698087,15.894662],
+      ["realesrgan",3,"default",120,14.5671165,15.900388],
+      ["realesrgan",3,"blocking",120,14.6598979,5.88333]
+    ],
+    "board_samples_100ms": 1630,
+    "peak_gpu_c": 80,
+    "max_sample_gap_ms": 118,
+    "clock_mask_counts": {"0x0": 427, "0x1": 5, "0x4": 1198},
+    "sw_power_cap_counter_delta_us": 22280554
+  },
+  "sdr_fusion": {
+    "method": "SPAN only; four alternating pairs of fresh processes, 1000 frames per arm. PTX compilation excluded, module load included. Wall measured from before spawn to wait return. NVML compute-PID memory samples at nominal 20 ms. Separate 65-frame Nsight runs are not used for FPS.",
+    "sm89_ptx_sha256": "67a3c37301991898ed2e15638d664fafb057d48b642479dc46ad0603ad2bc965",
+    "columns": ["pair", "arm", "process_s", "frame_loop_s", "peak_mib", "vram_samples"],
+    "rows": [
+      [1,"base",10.639506,9.0873962,1818.12890625,503],
+      [1,"fused",10.4057058,8.9537283,1736.12890625,493],
+      [2,"fused",10.3662228,8.9635419,1736.12890625,493],
+      [2,"base",10.6075486,9.1452104,1818.12890625,503],
+      [3,"base",10.6487943,9.1554223,1752.12890625,503],
+      [3,"fused",10.3592984,8.9731531,1738.12890625,492],
+      [4,"fused",10.3965638,8.978184,1736.12890625,493],
+      [4,"base",10.6195493,9.1587147,1816.12890625,502]
+    ],
+    "trace_columns": ["arm", "stage", "launches_per_frame", "mean_sum_kernel_ms_per_frame"],
+    "trace_rows": [
+      ["normal","nv12_to_rgb",5,0.0283183],
+      ["normal","rgb_to_nv12",5,0.132009],
+      ["normal","tensorrt",27,8.7398871],
+      ["fused","nv12_to_rgb",1,0.0137919],
+      ["fused","rgb_to_nv12",1,0.0184651],
+      ["fused","tensorrt",27,8.7294841]
+    ],
+    "synthetic_boundary": {"input_tensor":{"elements":36660,"different":0,"max_abs":0},"encoded_surface":{"elements":73320,"different":0,"max_abs":0},"pitch_bytes":256,"seed":312},
+    "cleanup": "An ignored exception inside the prototype destructor followed the synthetic parity assertions at interpreter shutdown. Repeating only that check with the same container shell entry and explicit cleanup produced identical boundary data and no destructor exception. A separate direct-Python invocation could not load PTX (CUDA 222); it is not part of either timing series. All eight timed child logs were empty.",
+    "board_samples_100ms": 991,
+    "peak_gpu_c": 82,
+    "max_sample_gap_ms": 124,
+    "clock_mask_counts": {"0x0": 256, "0x1": 10, "0x4": 725},
+    "sw_power_cap_counter_delta_us": 59169334
+  },
+  "acceptance": "Each model's long MP4s matched byte-for-byte, with expected packet counts, PTS, durations, H.264 dimensions, pixel format and color tags. Both long series had zero sampled thermal or hardware slowdown and zero thermal and HW power-brake counter deltas. Stock SW power capping was allowed. No timed pairs removed or retried."
+}
