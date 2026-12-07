@@ -29,10 +29,10 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv venv "${VIRTUAL_ENV}" --system-site-packages && \
     if [ "$INSTALL_DEV" = "1" ]; then \
-        uv export --frozen --no-emit-project --extra docker --group dev \
+        uv export --frozen --no-emit-project --group docker --group dev \
             --output-file /tmp/requirements.txt; \
     else \
-        uv export --frozen --no-emit-project --no-dev --extra docker \
+        uv export --frozen --no-emit-project --no-dev --group docker \
             --output-file /tmp/requirements.txt; \
     fi && \
     uv pip install --python "${VIRTUAL_ENV}" -r /tmp/requirements.txt && \
@@ -50,12 +50,12 @@ ENTRYPOINT []
 FROM runtime-deps AS model-tools-deps
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --active --inexact --no-install-project \
-        --extra docker --extra export
+        --group docker --extra export
 
 FROM model-tools-deps AS benchmark-deps
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --active --inexact --no-install-project \
-        --extra docker --extra export --extra benchmark
+        --group docker --extra export --group benchmark
 
 # Install just the project into a relocatable filesystem overlay, not another venv.
 FROM runtime-deps AS project

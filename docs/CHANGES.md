@@ -76,7 +76,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   encoder on the requested GPU without making them SDR requirements.
 - Added native Linux x86_64 processing and demo installs with the `gpu` and
   `demo` Python extras. The environment doctor works without Docker and checks
-  FFmpeg and ffprobe. Docker remains the benchmark and compatibility reference.
+  FFmpeg and ffprobe. On this platform `export` and `demo` require CPU PyTorch;
+  image-only dependencies are private groups, not installable extras.
+  Docker remains the benchmark and compatibility reference.
 - `trtvideo --version` prints the installed package version without initializing
   the GPU. Running `export-onnx` without export dependencies now explains which
   extra or Docker image to use before creating any output.

@@ -226,5 +226,5 @@ def test_sampler_explains_missing_optional_dependency(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(nvml_module.importlib, "import_module", missing_module)
 
-    with pytest.raises(NvmlError, match="benchmark optional extra"):
+    with pytest.raises(NvmlError, match="--group benchmark"):
         NvmlSampler(gpu_id=0).initialize()

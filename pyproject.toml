@@ -54,20 +54,13 @@ gpu = [
     "tensorrt-cu13==11.5.0.63; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 demo = ["trtvideo[gpu,export]; sys_platform == 'linux' and platform_machine == 'x86_64'"]
-docker = [
-    "cuda-bindings>=13,<14",
-    "pynvvideocodec>=2.2.4,<3",
-    "cvcuda-cu13>=0.19,<1",
-    "onnx>=1.16,<2",
-]
-benchmark = [
-    "numpy>=2.0,<3",
-    "nvidia-ml-py>=13.610,<14",
-    "nvtx>=0.2,<1",
-]
 export = [
-    "torch>=2.15,<2.16",
-    "torchvision>=0.29.2,<0.30",
+    # Wheel consumers do not inherit tool.uv.sources. Do not satisfy these
+    # requirements with a CUDA build on the native GPU runtime platform.
+    "torch==2.15.0+cpu; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torchvision==0.29.2+cpu; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torch>=2.15,<2.16; sys_platform != 'linux' or platform_machine != 'x86_64'",
+    "torchvision>=0.29.2,<0.30; sys_platform != 'linux' or platform_machine != 'x86_64'",
     "onnx>=1.16,<2",
     "onnxconverter-common>=1.16,<2",
     "onnxruntime>=1.23,<2",
@@ -85,6 +78,17 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [dependency-groups]
+docker = [
+    "cuda-bindings>=13,<14",
+    "pynvvideocodec>=2.2.4,<3",
+    "cvcuda-cu13>=0.19,<1",
+    "onnx>=1.16,<2",
+]
+benchmark = [
+    "numpy>=2.0,<3",
+    "nvidia-ml-py>=13.610,<14",
+    "nvtx>=0.2,<1",
+]
 dev = [
     "matplotlib>=3.10,<4",
     "numpy>=2.0,<3",

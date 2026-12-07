@@ -21,3 +21,11 @@ uv pip install --no-config --default-index https://pypi.org/simple \
 uv pip check --python venv/bin/python
 venv/bin/python -I -c 'import sys, trtvideo; from pathlib import Path; assert Path(trtvideo.__file__).resolve().is_relative_to(sys.prefix)'
 venv/bin/python -B "$root/tests/gpu/check_native_wheel.py" -v
+
+# Test the documented upgrade of a working GPU install outside the checkout.
+# demo includes export on this platform. Do not rely on tool.uv.sources.
+uv pip install --no-config --default-index https://pypi.org/simple --torch-backend cpu \
+    --python venv/bin/python "${wheels[0]}[demo]"
+uv pip check --python venv/bin/python
+venv/bin/python -I -c 'import torch, torchvision, spandrel, onnxruntime; assert torch.version.cuda is None; assert torchvision.__version__.endswith("+cpu")'
+venv/bin/python -B "$root/tests/gpu/check_native_wheel.py" NativeWheelTest.test_installed_gpu_profile -v

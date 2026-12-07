@@ -122,8 +122,9 @@ command, so changes cannot silently diverge from `make demo`.
 The wheel exposes the `trtvideo` CLI, not a supported typed Python API.
 The `gpu` extra includes ONNX so the same install can run `build-engine`
 as well as `process`. Processing an existing engine does not read the ONNX
-model. The `docker` and `benchmark` extras are used to assemble repository
-images; native users do not need to select them.
+model. Only `gpu`, `export` and `demo` are public extras. The repository
+images use private dependency groups (`--group docker` and, for the benchmark
+image, `--group benchmark`); neither group is in wheel metadata.
 
 For the native path, build the sdist and wheel with
 `bash .github/scripts/build-python-dist.sh /tmp/trtvideo-dist` (empty destination).
@@ -132,7 +133,9 @@ Linux GPU host. It installs the wheel with the `gpu` extra in a fresh Python
 3.12 venv outside the checkout, checks the installed doctor, builds a small
 static ONNX, processes eight frames and probes the resulting MP4. The same
 venv must compile the packaged `p010.cu` with NVRTC, launch its HDR light-level
-kernel and return the expected peak and average. Set
+kernel and return the expected peak and average. The gate then adds `[demo]`
+(which includes `[export]`) to that same venv, checks CPU torch/torchvision and
+dependency consistency, and repeats the eight-frame native GPU test. Set
 `RUNNER_TEMP` to a directory on disk if `/tmp` is a small tmpfs.
 To test a candidate wheel like an end user, start in an unrelated directory
 and point `wheel` at the built file. Do not rely on the checkout's uv sources:
@@ -144,14 +147,16 @@ uv pip install --no-config --python .venv/bin/python --torch-backend cpu "${whee
 .venv/bin/trtvideo --version
 ```
 
-For checkpoint export alone, use `[export]` in place of `[demo]`. If using
-pip, install compatible CPU builds in the same Python 3.12 venv **first**.
+For checkpoint export alone, use `[export]` in place of `[demo]`; use
+`[gpu,export]` to request both processing and export explicitly. If using
+pip on Linux x86_64, install the required CPU builds in the same Python 3.12 venv **first**.
 The CPU index is needed only for that step; do not make it the default for
 TensorRT or for the project:
 
 ```bash
-python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.15,<2.16' 'torchvision>=0.29.2,<0.30'
-python -m pip install "${wheel}[export]"
+python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.15.0+cpu' 'torchvision==0.29.2+cpu'
+python -m pip install "${wheel}[demo]"
+python -m pip check
 ```
 
 On the dedicated GPU, run the full demo

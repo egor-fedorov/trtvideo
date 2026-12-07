@@ -7,9 +7,24 @@ import zipfile
 from email.parser import BytesHeaderParser
 from pathlib import Path, PurePosixPath
 
+from packaging.requirements import Requirement
 
-def check_license(raw: bytes) -> None:
+
+def check_metadata(raw: bytes) -> None:
     headers = BytesHeaderParser().parsebytes(raw)
+    if set(headers.get_all("Provides-Extra", [])) != {"gpu", "export", "demo"}:
+        raise ValueError("expected only the public gpu, export and demo extras")
+    target = {"sys_platform": "linux", "platform_machine": "x86_64", "extra": "export"}
+    requirements = [Requirement(r) for r in headers.get_all("Requires-Dist", [])]
+    for package in ("torch", "torchvision"):
+        specs = [
+            spec
+            for req in requirements
+            if req.name == package and (req.marker is None or req.marker.evaluate(target))
+            for spec in req.specifier
+        ]
+        if not any(spec.operator == "==" and spec.version.endswith("+cpu") for spec in specs):
+            raise ValueError(f"Linux x86_64 export must require a CPU build of {package}")
     if headers.get("License-Expression") != "Apache-2.0" or headers.get_all("License-File") != [
         "LICENSE"
     ]:
@@ -32,7 +47,7 @@ def verify(directory: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         names = {info.filename for info in archive.infolist() if not info.is_dir()}
         metadata = f"{package}.dist-info/"
-        check_license(archive.read(metadata + "METADATA"))
+        check_metadata(archive.read(metadata + "METADATA"))
         required = sources | {
             metadata + name
             for name in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE", "entry_points.txt")
@@ -53,7 +68,7 @@ def verify(directory: Path) -> None:
         pkg_info = archive.extractfile(f"{package}/PKG-INFO")
         if pkg_info is None:
             raise ValueError("missing sdist metadata")
-        check_license(pkg_info.read())
+        check_metadata(pkg_info.read())
         expected = {"src/" + file for file in sources}
         expected.update({"LICENSE", "README.md", "PKG-INFO", "pyproject.toml"})
         allowed = expected | {"setup.cfg"}
