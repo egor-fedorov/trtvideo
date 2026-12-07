@@ -99,9 +99,13 @@ uv run --locked --no-dev --extra gpu trtvideo doctor
 uv run --locked --no-dev --extra demo trtvideo demo --root .demo-native
 ```
 
-The `gpu` extra does not install PyTorch. For `demo` and `export` the lock
-selects CPU PyTorch. If installing a [local wheel](docs/TESTING.md#native-package)
-instead, the wheel does not carry uv's CPU index configuration.
+The `gpu` extra does not install PyTorch. On Linux x86_64, `demo` and
+`export` require CPU builds of PyTorch and torchvision. The checkout already
+selects their index. When adding either extra to an existing GPU venv from a
+[built wheel](docs/TESTING.md#native-package), use
+`uv pip install --torch-backend cpu "${wheel}[demo]"` (or `[gpu,export]`).
+Without access to the CPU builds a fresh install fails rather than adding
+PyTorch's CUDA stack alongside TensorRT.
 The `demo` extra adds CPU model export; video
 processing still runs on the GPU. With the command above, look for
 `.demo-native/output/demo_1440p.mp4` and `.demo-native/demo-result.json`. Use different engine, timing-cache and demo paths

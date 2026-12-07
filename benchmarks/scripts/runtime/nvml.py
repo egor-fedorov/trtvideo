@@ -336,7 +336,7 @@ class NvmlSampler:
             nvml = importlib.import_module("pynvml")
         except ModuleNotFoundError as exc:
             raise NvmlError(
-                "nvidia-ml-py is not installed; use the benchmark optional extra "
+                "nvidia-ml-py is not installed; use --group benchmark in the checkout "
                 "or the trtvideo:benchmark Docker image"
             ) from exc
         try:
