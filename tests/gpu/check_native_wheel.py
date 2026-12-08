@@ -14,6 +14,7 @@ from check_onnx_provenance import write_input, write_model
 from cuda.bindings import driver, runtime
 
 from trtvideo.video.nvcodec.hdr_kernels import HdrKernels
+from trtvideo.video.nvcodec.kernel_module import KernelModule
 
 
 class NativeWheelTest(unittest.TestCase):
@@ -31,7 +32,7 @@ class NativeWheelTest(unittest.TestCase):
         )
         kernels = HdrKernels(0, 0)
         self.addCleanup(kernels.close)
-        kernels.launch("light_frame", 1, 1, c_void_p(ptr), c_int(2))
+        kernels.launch("light_frame", 1, 1, c_void_p(ptr), c_int(2), block=1)
         self.assertEqual(runtime.cudaDeviceSynchronize(), (ok,))
         self.assertEqual(
             runtime.cudaMemcpy(addressof(totals), ptr, sizeof(totals), kind.cudaMemcpyDeviceToHost),
@@ -41,6 +42,24 @@ class NativeWheelTest(unittest.TestCase):
 
     def test_gpu_extra_excludes_torch(self):
         self.assertIsNone(find_spec("torch"), "the gpu extra should not install PyTorch")
+
+    def test_installed_sdr_kernel(self):
+        # A zero RGB model output must encode as neutral limited-range black.
+        status, ptr = runtime.cudaMalloc(48 + 6)
+        self.assertEqual(status, runtime.cudaError_t.cudaSuccess)
+        self.addCleanup(runtime.cudaFree, ptr)
+        self.assertEqual(runtime.cudaMemset(ptr, 0, 54), (runtime.cudaError_t.cudaSuccess,))
+        kernels = KernelModule(0, 0, "sdr_bt709.cu", cubin=True)
+        self.addCleanup(kernels.close)
+        kernels.launch(
+            "sdr_output", 1, 1, c_void_p(ptr), c_void_p(ptr + 48), c_int(2), c_int(2), c_int(2)
+        )
+        output = bytearray(6)
+        self.assertEqual(
+            runtime.cudaMemcpy(output, ptr + 48, 6, runtime.cudaMemcpyKind.cudaMemcpyDeviceToHost),
+            (runtime.cudaError_t.cudaSuccess,),
+        )
+        self.assertEqual(list(output), [16, 16, 16, 16, 128, 128])
 
     def test_installed_gpu_profile(self):
         scripts = Path(sys.executable).parent

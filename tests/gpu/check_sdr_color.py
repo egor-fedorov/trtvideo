@@ -11,16 +11,44 @@ import cvcuda
 import numpy as np
 import PyNvVideoCodec as nvc
 from check_binding_strides import _build_identity, _copy_planes, cudart, trt
-from sdr_reference import MATRICES, boundary_errors
+from sdr_reference import MATRICES, boundary_errors, sample_boundaries
 
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.color import SdrColorContract
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
+from trtvideo.video.nvcodec.sdr_processor import create_sdr_processor
 from trtvideo.video.probe import probe_video
 
 
 class SdrColorTest(unittest.TestCase):
+    def test_fused_boundaries_match_cvcuda_exactly(self):
+        h, w = 94, 130
+        rng = np.random.default_rng(312)
+        nv12 = rng.integers(0, 256, (h * 3 // 2, w), dtype=np.uint8)
+        rgb = rng.uniform(-0.1, 1.1, (1, 3, h, w)).astype(np.float32)
+        rgb[:, 0, :4] = ((np.arange(w) + 0.5) % 255) / 255
+        with TemporaryDirectory() as directory:
+            engine = Path(directory, "identity.engine")
+            _build_identity(engine, rgb.shape, trt.float32)
+            runtime = CvcudaTensorRTRuntime(str(engine), quiet=True)
+            results = []
+            for candidate in (False, True):
+                proc = create_sdr_processor(
+                    runtime, gpu=0, color_spec_name="BT709", limited_range=True, try_fused=candidate
+                )
+                try:
+                    self.assertEqual(proc.backend, "fused-bt709-fp32" if candidate else "cvcuda")
+                    results.append(sample_boundaries(proc, nv12, rgb, rowalign=256))
+                    for diff in boundary_errors(
+                        proc, matrix="BT709", limited=True, dtype=np.float32
+                    ).values():
+                        self.assertLessEqual(np.abs(diff).max(), 2)
+                finally:
+                    proc.close()
+            for stock, fused in zip(*results, strict=True):
+                self.assertEqual(stock.tobytes(), fused.tobytes())
+
     def test_full_range_h264_round_trip(self):
         width, height = 320, 192
         levels = [0, 16, 128, 235, 255]
@@ -149,6 +177,11 @@ class SdrColorTest(unittest.TestCase):
                                 self.assertLessEqual(np.abs(diff).max(), 2, channel)
 
     def test_decoded_surfaces_are_ready_across_batches(self):
+        for fused in (False, True):
+            with self.subTest(fused=fused):
+                self._check_decode_batches(fused)
+
+    def _check_decode_batches(self, fused):
         width, height = 128, 96
         levels = [32 + 8 * i for i in range(17)]
         yuv = np.full((len(levels), height * 3 // 2, width), 128, dtype=np.uint8)
@@ -184,7 +217,11 @@ class SdrColorTest(unittest.TestCase):
             engine = Path(directory, "identity.engine")
             _build_identity(engine, shape, trt.float32)
             runtime = CvcudaTensorRTRuntime(str(engine), quiet=True)
-            processor = NvcodecFrameProcessor(runtime, color_spec_name="BT709", limited_range=True)
+            processor = create_sdr_processor(
+                runtime, gpu=0, color_spec_name="BT709", limited_range=True, try_fused=fused
+            )
+            self.addCleanup(processor.close)
+            self.assertEqual(processor.backend, "fused-bt709-fp32" if fused else "cvcuda")
             actual = np.empty(shape, dtype=np.float32)
             snapshots = [
                 cvcuda.Tensor(shape, cvcuda.Type.F32, layout="NCHW", rowalign=1) for _ in levels
