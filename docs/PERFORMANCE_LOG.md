@@ -15,6 +15,16 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-08 - Integrated SDR candidate on RTX 4060 Ti
+
+Two 65-frame SPAN traces on Madrid 720p show **5 + 5 to 1 + 1** color-kernel
+launches per frame, with 28 inference kernels in both arms. The fused trace
+had no frame-loop device-wide sync calls; nine stream synchronizations
+remained. Both output files were byte-identical. These are launch counts,
+not an end-to-end speedup or a claim that the CPU stopped waiting. CV-CUDA
+remains the default pending the dedicated cold-start and throughput A/B.
+See the [trace evidence](measurements/2026-12-08-integrated-sdr-trace.json).
+
 ## 2026-12-05 - CUDA waits and fused SDR on RTX 4090
 
 On an RTX 4090 / Ryzen 7 5700X3D at its stock 450 W limit (ECC enabled),

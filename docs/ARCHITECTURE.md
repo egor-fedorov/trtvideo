@@ -153,7 +153,15 @@ flowchart LR
   nvenc --> project_output
 ```
 
-On the SDR path, frames stay in device memory through NVENC. Only the
+The CLI and model-space capture share the same SDR processor selector.
+CV-CUDA remains the default. The integrated candidate for [#108](https://github.com/egor-fedorov/trtvideo/issues/108)
+uses two NVRTC kernels only for even-sized limited-range BT.709 NV12 and
+dense FP32 NCHW input and output bindings. It waits for the decoder event
+on the runtime stream, writes the bound model input directly, and reads the
+model output into a single encoder surface. Missing NVRTC or an unsupported
+target leaves SDR on CV-CUDA; kernel failures do not trigger a frame retry.
+
+On the default SDR path, frames stay in device memory through NVENC. Only the
 compressed packets are written to the private track:
 
 1. `PyNvVideoCodec.ThreadedDecoder` decodes the compressed stream through NVDEC
