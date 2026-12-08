@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from trtvideo.runtime.buffers import CudaArrayInterface, CudaBufferProvider
+from trtvideo.video.color import ColorContractError
 
 
 class CudaArrayView:
@@ -112,3 +113,29 @@ def nv12_plane_views(
         )
 
     return plane(height, 0), plane(height // 2, height * row_stride)
+
+
+def surface_layout(
+    tensor: CudaBufferProvider, width: int, height: int, word: int
+) -> tuple[int, int]:
+    interface = tensor.cuda().__cuda_array_interface__
+    shape = interface["shape"]
+    strides = interface.get("strides")
+    if word == 1 and len(shape) == 4 and shape[0] == 1:
+        shape = shape[1:]
+        strides = strides[1:] if strides else None
+    if (
+        len(shape) not in (2, 3)
+        or shape[0] < height * 3 // 2
+        or (word == 2 and shape[0] != height * 3 // 2)
+        or shape[1] < width
+        or (len(shape) == 3 and shape[2] != 1)
+        or interface["typestr"] not in (("<u2", "=u2") if word == 2 else ("|u1", "<u1"))
+    ):
+        raise ColorContractError(
+            f"Expected a native {word}-byte 4:2:0 surface, got {shape} {interface['typestr']}"
+        )
+    pitch = strides[0] if strides else shape[1] * word
+    if pitch % word or pitch < width * word or (strides and strides[1] != word):
+        raise ColorContractError(f"Invalid native surface byte strides: {strides}")
+    return int(interface["data"][0]), pitch

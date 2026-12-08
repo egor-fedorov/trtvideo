@@ -13,33 +13,15 @@ from trtvideo.runtime.cleanup import release_after
 from trtvideo.video.color import ColorContractError
 from trtvideo.video.hdr import HLG, HdrContract
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
-from trtvideo.video.nvcodec.hdr_kernels import HdrKernels, _checked
+from trtvideo.video.nvcodec.hdr_kernels import HdrKernels
+from trtvideo.video.nvcodec.kernel_module import _checked
+from trtvideo.video.nvcodec.surface import surface_layout as surface_layout
 
 if TYPE_CHECKING:
     import cvcuda
     import PyNvVideoCodec as nvc
 
     from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
-
-
-def surface_layout(tensor: cvcuda.Tensor, width: int, height: int, word: int) -> tuple[int, int]:
-    interface = tensor.cuda().__cuda_array_interface__
-    shape = interface["shape"]
-    strides = interface.get("strides")
-    if (
-        len(shape) not in (2, 3)
-        or shape[0] != height * 3 // 2
-        or shape[1] < width
-        or (len(shape) == 3 and shape[2] != 1)
-        or interface["typestr"] not in (("<u2", "=u2") if word == 2 else ("|u1", "<u1"))
-    ):
-        raise ColorContractError(
-            f"Expected a native {word}-byte 4:2:0 surface, got {shape} {interface['typestr']}"
-        )
-    pitch = strides[0] if strides else shape[1] * word
-    if pitch % word or pitch < width * word or (strides and strides[1] != word):
-        raise ColorContractError(f"Invalid native surface byte strides: {strides}")
-    return int(interface["data"][0]), pitch
 
 
 class HdrFrameProcessor:
@@ -178,7 +160,7 @@ class HdrFrameProcessor:
                             )
                         ),
                     )
-                    k.launch("light_frame", 1, 1, totals, ct.c_int(w * h))
+                    k.launch("light_frame", 1, 1, totals, ct.c_int(w * h), block=1)
                     count += 1
             self.runtime.synchronize()
             if count != expected:

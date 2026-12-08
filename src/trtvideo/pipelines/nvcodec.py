@@ -41,6 +41,7 @@ from trtvideo.video.nvcodec.encoder import (
 )
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
 from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor
+from trtvideo.video.nvcodec.sdr_processor import FusedSdrFrameProcessor, create_sdr_processor
 from trtvideo.video.output import (
     AtomicOutputTransaction,
     MediaPreservationError,
@@ -71,12 +72,10 @@ class NvcodecPipeline:
         self._output_stage = "rgb_to_p010" if hdr else "rgb_to_nv12"
         self._stage_keys = {
             (
-                "P010 to SDR RGB" if tone else ("P010 to RGB" if hdr else "NV12→RGB (cvcuda)")
+                "P010 to SDR RGB" if tone else ("P010 to RGB" if hdr else "NV12→RGB")
             ): self._input_stage,
             "TRT inference": "trt",
-            (
-                "RGB to P010" if hdr else ("RGB to NV12" if tone else "RGB→NV12 (cvcuda)")
-            ): self._output_stage,
+            ("RGB to P010" if hdr else ("RGB to NV12" if tone else "RGB→NV12")): self._output_stage,
             "NVENC encode": "encode",
         }
         self._info: VideoMetadata | None = None
@@ -89,7 +88,9 @@ class NvcodecPipeline:
         self._track: TimedVideoTrack | None = None
         self._timeline: PacketTimeline | None = None
         self._slot = 0
-        self._frame_processor: NvcodecFrameProcessor | HdrFrameProcessor | None = None
+        self._frame_processor: (
+            NvcodecFrameProcessor | FusedSdrFrameProcessor | HdrFrameProcessor | None
+        ) = None
         self._profiler: ProfileCollector | None = None
         self._working_output_path: Path | None = None
         self._total_frames: int | None = None
@@ -324,11 +325,13 @@ class NvcodecPipeline:
             if self._hdr.mode == "tonemap":
                 self._log(f"HDR tonemap: {peak:g}-nit source to BT.709 100 nits before inference")
         else:
-            self._frame_processor = NvcodecFrameProcessor(
+            self._frame_processor = create_sdr_processor(
                 runtime,
+                gpu=self.config.gpu_id,
                 color_spec_name=color.cvcuda_spec_name,
                 limited_range=color.limited_range,
             )
+            self._log(f"SDR color conversion: {self._frame_processor.backend}")
         bitrate = self._resolve_bitrate(runtime)
         try:
             encoder_fps = format_nvenc_fps(info.fps_str)
@@ -654,9 +657,7 @@ class NvcodecPipeline:
         self._timeline = None
         processor, self._frame_processor = self._frame_processor, None
         with (
-            release_after(processor.close)
-            if isinstance(processor, HdrFrameProcessor)
-            else nullcontext(),
+            release_after(processor.close) if processor is not None else nullcontext(),
             release_after(self._release_codecs),
         ):
             self._close_track()
@@ -715,7 +716,7 @@ class NvcodecPipeline:
             raise RuntimeError("TensorRT runtime is not initialized")
         return self._runtime_engine
 
-    def _processor(self) -> NvcodecFrameProcessor | HdrFrameProcessor:
+    def _processor(self) -> NvcodecFrameProcessor | FusedSdrFrameProcessor | HdrFrameProcessor:
         if self._frame_processor is None:
             raise RuntimeError("NVCodec frame processor is not initialized")
         return self._frame_processor

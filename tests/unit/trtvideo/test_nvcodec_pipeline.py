@@ -59,7 +59,7 @@ def test_encoder_dispatch(tmp_path, monkeypatch, mode, surface, profile):
         sys.modules, "PyNvVideoCodec", SimpleNamespace(CreateEncoder=create_encoder)
     )
     with (
-        patch.object(nvcodec, "NvcodecFrameProcessor") as sdr_processor,
+        patch.object(nvcodec, "create_sdr_processor") as sdr_processor,
         patch.object(nvcodec, "HdrFrameProcessor") as hdr_processor,
         patch.object(nvcodec, "TimedVideoTrack"),
     ):
@@ -71,7 +71,7 @@ def test_encoder_dispatch(tmp_path, monkeypatch, mode, surface, profile):
         assert pipeline._frame_processor is hdr_processor.return_value
     else:
         sdr_processor.assert_called_once_with(
-            runtime, color_spec_name=BT709.cvcuda_spec_name, limited_range=True
+            runtime, gpu=config.gpu_id, color_spec_name=BT709.cvcuda_spec_name, limited_range=True
         )
         hdr_processor.assert_not_called()
         assert pipeline._frame_processor is sdr_processor.return_value

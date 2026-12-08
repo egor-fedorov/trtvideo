@@ -28,7 +28,7 @@ from numpy.typing import NDArray
 import numpy as np
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
-from trtvideo.video.nvcodec.hdr_kernels import _checked as checked_hdr
+from trtvideo.video.nvcodec.kernel_module import _checked as checked_hdr
 from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor, surface_layout
 from trtvideo.video.nvcodec.surface import nv12_plane_views
 from trtvideo.video.hevc_hdr import StaticHdr
@@ -184,6 +184,7 @@ def test_type_only_imports_do_not_require_gpu_libraries() -> None:
             import trtvideo.runtime.buffers
             import trtvideo.video.nvcodec.surface
             import trtvideo.video.nvcodec.frame_processor
+            import trtvideo.video.nvcodec.sdr_processor
             import trtvideo.video.nvcodec.hdr_processor
             from trtvideo.video.nvcodec.encoder import NvencPacket
             import trtvideo.video.output.hdr_track

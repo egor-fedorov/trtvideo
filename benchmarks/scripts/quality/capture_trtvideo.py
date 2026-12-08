@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Generator, Iterator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -143,9 +143,10 @@ def capture(args: argparse.Namespace) -> Path:
     """Run the production decode/preprocess/inference path for selected frames."""
     import PyNvVideoCodec as nvc
 
+    from trtvideo.runtime.cleanup import release_after
     from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
     from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
-    from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
+    from trtvideo.video.nvcodec.sdr_processor import create_sdr_processor
     from trtvideo.video.probe import probe_video
 
     root = Path(args.root).resolve()
@@ -187,50 +188,54 @@ def capture(args: argparse.Namespace) -> Path:
         quiet=True,
         gpu_id=args.gpu_id,
     )
-    frame_processor = NvcodecFrameProcessor(
-        runtime,
-        color_spec_name="bt709",
-        limited_range=True,
-    )
-    decoder = nvc.ThreadedDecoder(
-        enc_file_path=str(input_path),
-        buffer_size=_DECODE_BATCH_SIZE,
-        gpu_id=args.gpu_id,
-        cuda_context=0,
-        cuda_stream=0,
-        use_device_memory=True,
-        output_color_type=nvc.OutputColorType.NATIVE,
-    )
+    with ExitStack() as cleanup:
+        frame_processor = create_sdr_processor(
+            runtime,
+            gpu=args.gpu_id,
+            color_spec_name="bt709",
+            limited_range=True,
+        )
+        cleanup.enter_context(release_after(frame_processor.close))
+        decoder = nvc.ThreadedDecoder(
+            enc_file_path=str(input_path),
+            buffer_size=_DECODE_BATCH_SIZE,
+            gpu_id=args.gpu_id,
+            cuda_context=0,
+            cuda_stream=0,
+            use_device_memory=True,
+            output_color_type=nvc.OutputColorType.NATIVE,
+        )
 
-    artifacts: list[TensorArtifact] = []
-    decoded_frames = iter_locked_decode_frames(
-        decoder.get_batch_frames,
-        batch_size=_DECODE_BATCH_SIZE,
-        release_batch=runtime.synchronize,
-    )
-    with _selected_frames(decoded_frames, frame_indices) as samples:
-        for frame_index, raw_frame in samples:
-            nv12_tensor = frame_processor.wrap_surface(raw_frame)
-            frame_processor.preprocess(nv12_tensor)
-            runtime.synchronize()
-            artifacts.append(
-                _write_gpu_tensor(
-                    runtime.gpu_input,
-                    stage="input",
-                    frame_index=frame_index,
-                    output_dir=output_dir,
+        cleanup.enter_context(release_after(decoder.end))
+        artifacts: list[TensorArtifact] = []
+        decoded_frames = iter_locked_decode_frames(
+            decoder.get_batch_frames,
+            batch_size=_DECODE_BATCH_SIZE,
+            release_batch=runtime.synchronize,
+        )
+        with _selected_frames(decoded_frames, frame_indices) as samples:
+            for frame_index, raw_frame in samples:
+                nv12_tensor = frame_processor.wrap_surface(raw_frame)
+                frame_processor.preprocess(nv12_tensor)
+                runtime.synchronize()
+                artifacts.append(
+                    _write_gpu_tensor(
+                        runtime.gpu_input,
+                        stage="input",
+                        frame_index=frame_index,
+                        output_dir=output_dir,
+                    )
                 )
-            )
-            model_output = frame_processor.infer()
-            runtime.synchronize()
-            artifacts.append(
-                _write_gpu_tensor(
-                    model_output,
-                    stage="output",
-                    frame_index=frame_index,
-                    output_dir=output_dir,
+                model_output = frame_processor.infer()
+                runtime.synchronize()
+                artifacts.append(
+                    _write_gpu_tensor(
+                        model_output,
+                        stage="output",
+                        frame_index=frame_index,
+                        output_dir=output_dir,
+                    )
                 )
-            )
 
     captured_indices = sorted({artifact.frame_index for artifact in artifacts})
     if captured_indices != list(frame_indices):
