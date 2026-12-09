@@ -195,7 +195,7 @@ loss or claim a bound for values outside the tested input range.
 A separate full-range H.264 round trip checks native luma levels (0, 16, 128,
 235 and 255) after encoding, alongside the output tags and packet timestamps.
 
-The same suite explicitly selects the fused limited-BT.709/FP32 candidate
+The same suite explicitly selects the fused limited-BT.709/FP32 path
 and checks that it was actually loaded. A 130x94 fixture with 256-byte input
 row alignment must match CV-CUDA bit-for-bit at the FP32 model input and the
 visible pre-encode Y/UV planes. A separate 17-frame decode crosses batch

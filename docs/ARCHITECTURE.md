@@ -144,7 +144,7 @@ flowchart LR
   end
   subgraph project_vram["VRAM"]
     direction LR
-    nvdec["NVDEC"] --> pre["CV-CUDA"] --> trt["TensorRT"] --> post["CV-CUDA"] --> nvenc["NVENC"]
+    nvdec["NVDEC"] --> pre["NV12 to RGB"] --> trt["TensorRT"] --> post["RGB to NV12"] --> nvenc["NVENC"]
   end
   subgraph project_output_memory["Host memory"]
     project_output["Compressed bitstream / mux"]
@@ -154,15 +154,16 @@ flowchart LR
 ```
 
 The CLI and model-space capture share the same SDR processor selector.
-CV-CUDA remains the default. The integrated candidate for [#108](https://github.com/egor-fedorov/trtvideo/issues/108)
-uses two NVRTC kernels only for even-sized limited-range BT.709 NV12 and
-dense FP32 NCHW input and output bindings. It waits for the decoder event
+They automatically use two fused CUDA kernels for even-sized limited-range
+BT.709 NV12 with dense FP32 NCHW input and output bindings. NVRTC compiles
+the kernels for the selected GPU. This path waits for the decoder event
 on the runtime stream, writes the bound model input directly, and reads the
 model output into a single encoder surface. Missing NVRTC or an unsupported
-target leaves SDR on CV-CUDA; kernel failures do not trigger a frame retry.
+target leaves SDR on CV-CUDA, as do other matrices, ranges and binding types.
+Kernel execution failures do not trigger a frame retry.
 
-On the default SDR path, frames stay in device memory through NVENC. Only the
-compressed packets are written to the private track:
+Both paths keep frames in device memory through NVENC. Only compressed packets
+are written to the private track. The CV-CUDA conversion path works as follows:
 
 1. `PyNvVideoCodec.ThreadedDecoder` decodes the compressed stream through NVDEC
    and returns an NV12 surface in device memory.
@@ -210,8 +211,8 @@ production and the tensor-quality reference capture.
 
 Surface readiness and surface lifetime are separate. For device-memory output
 with `cuda_stream=0`, the pinned PyNvVideoCodec 2.2.4 decoder synchronizes its
-stream before queuing the frame. The SDR consumer therefore does not need a
-second wait before reading NV12. CV-CUDA operations run on the runtime stream;
+stream before queuing the frame. The CV-CUDA path relies on that guarantee;
+the fused path uses the decoder readiness event when supplied. Both use the runtime stream;
 its native handle is also passed to TensorRT and NVENC. Before fetching the next
 batch, the pipeline synchronizes this stream so the decoder cannot recycle a
 surface still being read. Recheck readiness if changing the decoder stream or SDK.
@@ -319,7 +320,7 @@ the chosen peak are clipped. HLG always uses the nominal 1000-nit display.
 The encoder receives 8-bit limited-range BT.709 NV12 and no HDR SEI.
 
 When source metadata is absent, the pipeline uses safe SDR defaults: BT.709 for
-HD/UHD and BT.601-compatible metadata for SD. CV-CUDA `AdvCvtColor` applies the
+HD/UHD and BT.601-compatible metadata for SD. On the CV-CUDA path, `AdvCvtColor` applies the
 selected YUV matrix to full-range code values, so the pipeline explicitly
 expands limited-range NV12 before RGB conversion and compresses the generated
 NV12 before NVENC. Full-range input bypasses those range transforms. The output

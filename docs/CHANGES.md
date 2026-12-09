@@ -106,6 +106,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Limited-range BT.709 SDR with dense FP32 model inputs and outputs now uses
+  fused GPU color conversion when NVRTC supports the device. Other SDR modes
+  continue to use CV-CUDA. No new dependency or command-line flag is required.
 - Benchmark workflows run through `python3.12 -m benchmarks` from the checkout.
   Replace low-level `make -C benchmarks` recipes with `python3.12 -m benchmarks step --help`;
   the existing workflow launcher and root figure targets remain available.

@@ -867,9 +867,10 @@ explicit `--bitrate-mbps` and exits with an error.
 
 The default path handles 8-bit SDR `yuv420p`/`nv12`, including full-range
 4:2:0 reported by FFmpeg as `yuvj420p`. No range conversion is needed before
-passing such a source to trtvideo. NV12/RGB
-conversion uses an explicit CV-CUDA color specification, and the output receives
-explicit color tags instead of `unknown`.
+passing such a source to trtvideo. NV12/RGB conversion uses the selected SDR
+matrix and range, and the output receives explicit color tags. For limited-range
+BT.709 with dense FP32 model bindings, trtvideo automatically uses fused CUDA
+kernels when supported; other SDR conversions continue to use CV-CUDA.
 
 For HDR, choose `--hdr-mode preserve` or `--hdr-mode tonemap` explicitly.
 Input must be progressive HEVC

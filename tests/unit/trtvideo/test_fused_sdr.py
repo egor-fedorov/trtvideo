@@ -22,6 +22,8 @@ def tensor(*, dtype="<f4", strides=None):
 @pytest.mark.parametrize(
     "matrix,limited,dtype_in,dtype_out,stride,width,enabled,expected",
     [
+        ("BT709", True, "<f4", "<f4", None, 8, None, True),
+        ("BT709", True, "<f2", "<f4", None, 8, None, False),
         ("BT709", True, "<f4", "<f4", None, 8, True, True),
         ("bt709", True, "<f4", "<f4", (0, 192, 32, 4), 8, True, True),
         ("BT709", False, "<f4", "<f4", None, 8, True, False),

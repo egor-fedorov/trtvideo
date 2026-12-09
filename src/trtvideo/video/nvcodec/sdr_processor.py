@@ -19,8 +19,7 @@ if TYPE_CHECKING:
     from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 
 
-# Do not enable automatically until integrated cold-start and throughput gates pass.
-FUSED_SDR_DEFAULT = False
+FUSED_SDR_DEFAULT = True
 
 
 def _dense_fp32(tensor: CudaBufferProvider, w: int, h: int) -> bool:
