@@ -55,6 +55,7 @@ class OutputColorType(Enum):
     RGBP = 2
 
 class Pixel_Format(Enum):
+    NV12 = ...
     P016 = ...
 
 class cudaVideoCodec(Enum):

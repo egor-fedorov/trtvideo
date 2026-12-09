@@ -195,6 +195,14 @@ loss or claim a bound for values outside the tested input range.
 A separate full-range H.264 round trip checks native luma levels (0, 16, 128,
 235 and 255) after encoding, alongside the output tags and packet timestamps.
 
+The same suite explicitly selects the fused limited-BT.709/FP32 path
+and checks that it was actually loaded. A 130x94 fixture with 256-byte input
+row alignment must match CV-CUDA bit-for-bit at the FP32 model input and the
+visible pre-encode Y/UV planes. A separate 17-frame decode crosses batch
+boundaries without introducing a per-frame host wait. The native wheel smoke
+also compiles its packaged SDR CUDA source and checks that black RGB produces
+limited-range black NV12.
+
 To run just the HDR suite the same way as the release gate, from the checkout:
 
 ```bash

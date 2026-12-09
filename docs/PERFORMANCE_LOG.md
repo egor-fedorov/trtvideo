@@ -15,6 +15,30 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-09 - Enable fused limited-range BT.709 on RTX 4060 Ti evidence
+
+On a dedicated RTX 4060 Ti (165 W), four alternating 1,000-frame SPAN Madrid
+720p to 1440p pairs all favored the integrated fused path. Median process-wall
+throughput rose from **31.90 to 32.35 FPS** (median paired gain **1.41%**).
+Median sampled peak process VRAM fell from **1238 to 1152 MiB**. Four separate
+17-frame pairs with fresh CUDA caches added a median **10.8 ms** wall time.
+Output MP4s matched byte-for-byte at both lengths.
+
+This passes the predeclared gates (at least 1% median gain, three positive
+pairs, lower peak memory, at most 100 ms median cold overhead). Enable fusion
+for limited-range BT.709 with dense FP32 bindings; keep CV-CUDA for the other
+SDR cases. This within-host check does not replace the comparative benchmarks.
+[Timings, output hashes and acceptance criteria](measurements/2026-12-09-integrated-sdr-ab.json).
+
+## 2026-12-08 - Integrated SDR candidate on RTX 4060 Ti
+
+Two 65-frame SPAN traces on Madrid 720p show **5 + 5 to 1 + 1** color-kernel
+launches per frame, with 28 inference kernels in both arms. The fused trace
+had no frame-loop device-wide sync calls; nine stream synchronizations
+remained. Both output files were byte-identical. These are launch counts,
+not an end-to-end speedup or a claim that the CPU stopped waiting.
+See the [trace evidence](measurements/2026-12-08-integrated-sdr-trace.json).
+
 ## 2026-12-05 - CUDA waits and fused SDR on RTX 4090
 
 On an RTX 4090 / Ryzen 7 5700X3D at its stock 450 W limit (ECC enabled),

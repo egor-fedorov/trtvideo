@@ -110,6 +110,11 @@ class CvcudaFrameBuffers:
 class NvcodecFrameProcessor:
     """Exact CV-CUDA/TensorRT frame path shared with model-space capture."""
 
+    backend = "cvcuda"
+
+    def close(self) -> None:
+        """CV-CUDA owns these buffers; no driver module needs unloading."""
+
     def __init__(
         self,
         runtime: CvcudaTensorRTRuntime,

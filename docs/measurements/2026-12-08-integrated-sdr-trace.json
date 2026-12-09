@@ -1,0 +1,27 @@
+{
+  "kind": "integrated_sdr_color_launch_diagnostic",
+  "application_revision": "afe9d8c",
+  "gpu": "RTX 4060 Ti 16 GB, graphics session active",
+  "driver": "620.85.02",
+  "tensorrt": "11.5.0.63",
+  "nvrtc": "13.5.79",
+  "nsight_systems": "2026.5.2",
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "engine_sha256": "efd31e2ab9defaf72ea5966abff090a41cb2aa959d363b42369ecc407245f481",
+  "method": "Fresh native CLI processes, Madrid SPAN 720p to 1440p H.264 at 12 Mbps; limited BT.709, FP32 bindings, direct enqueue, default wait policy. Nsight cuda,nvtx with CPU sampling and context-switch collection disabled. Correlate kernel launches with host CUDA calls inside same-thread NVTX stage ranges. Count synchronous API calls inside the frame-loop range; these are not CPU utilization or GPU kernel time.",
+  "traced_frames_per_arm": 65,
+  "per_frame_order": ["nv12_to_rgb", "tensorrt", "rgb_to_nv12"],
+  "cvcuda": {
+    "library_version": "0.19.0",
+    "kernels_per_frame": [5, 28, 5],
+    "frame_loop_cudaDeviceSynchronize": 136,
+    "frame_loop_cudaStreamSynchronize": 9
+  },
+  "fused-bt709-fp32": {
+    "kernels_per_frame": [1, 28, 1],
+    "frame_loop_cudaDeviceSynchronize": 0,
+    "frame_loop_cudaStreamSynchronize": 9
+  },
+  "both_65_frame_mp4_sha256": "952e4bc5a6a8ebf0fb04e2852094c6856ef549120602e0c3feab38c6cbfe99b5",
+  "both_unprofiled_17_frame_mp4_sha256": "dcd3735ebd1d461f8729c972f2840de33d04a962fe0ac941564b6af0278fb1a6"
+}

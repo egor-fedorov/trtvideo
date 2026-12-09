@@ -2,6 +2,7 @@ from enum import IntEnum
 
 class CUresult(IntEnum):
     CUDA_SUCCESS = 0
+    CUDA_ERROR_NO_BINARY_FOR_GPU = 209
 
 class CUstream:
     def __init__(self, value: int, /) -> None: ...

@@ -15,7 +15,7 @@ cd "$work"
 unset PYTHONPATH TRTVIDEO_IMAGE_VARIANT
 
 check_artifact() (
-    local name=$1 site command
+    local name=$1 site command kernel
     shift
     mkdir "$name"
     cd "$name"
@@ -24,7 +24,9 @@ check_artifact() (
     uv pip check --python venv/bin/python
     site=$(venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
     cmp "$root/LICENSE" "$site"/trtvideo-*.dist-info/licenses/LICENSE
-    cmp "$root/src/trtvideo/video/nvcodec/p010.cu" "$site/trtvideo/video/nvcodec/p010.cu"
+    for kernel in p010.cu sdr_bt709.cu; do
+        cmp "$root/src/trtvideo/video/nvcodec/$kernel" "$site/trtvideo/video/nvcodec/$kernel"
+    done
     venv/bin/trtvideo --help >/dev/null
     local version
     version=$(venv/bin/python -c 'from importlib.metadata import version; print(version("trtvideo"))')

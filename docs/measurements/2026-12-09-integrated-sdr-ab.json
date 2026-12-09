@@ -1,0 +1,50 @@
+{
+  "kind": "integrated_sdr_rollout_ab",
+  "application_revision": "43a7ab5a1d26ebcbd24da0d23e737b182fa2f1ab",
+  "gpu": "NVIDIA GeForce RTX 4060 Ti",
+  "power_limit_w": 165,
+  "cpu": "Intel Core i5-12400F",
+  "driver": "620.85.02",
+  "tensorrt": "11.5.0.63",
+  "nvrtc": "13.5.79",
+  "cvcuda": "0.19.0",
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "engine_sha256": "efd31e2ab9defaf72ea5966abff090a41cb2aa959d363b42369ecc407245f481",
+  "workload": "Madrid SPAN 1280x720 to 2560x1440, H.264 at 12 Mbps and 24 fps; limited BT.709, dense FP32 input and output, direct TensorRT enqueue and default CUDA wait policy.",
+  "method": "Each arm launched a fresh native CLI process with the internal selector forced before CLI initialization; verified actual backend in the log. Timed from before spawn through exit (pidfd); hashing and ffprobe packet counts outside timing. Four AB/BA/AB/BA pairs per length. Each short process used a separate empty CUDA_CACHE_PATH (OS page caches not flushed). Before the long series, one untimed 17-frame invocation per arm populated the shared cache. No profiler in timed processes.",
+  "telemetry": "Sampled NVML process memory nominally every 20 ms. Trials rejected foreign graphics/compute processes and hardware/thermal slowdown; no such samples in the series.",
+  "thresholds": {"max_median_cold_delta_ms": 100, "min_median_paired_fps_gain_pct": 1, "min_positive_pairs": 3, "require_lower_median_peak_process_vram": true, "require_identical_mp4": true},
+  "row_columns": ["frames", "pair", "backend", "process_wall_s", "sampled_peak_process_mib", "process_memory_samples"],
+  "rows_in_execution_order": [
+    [17, 1, "cvcuda", 2.094059192, 1238.12890625, 68],
+    [17, 1, "fused-bt709-fp32", 1.353510096, 1158.12890625, 52],
+    [17, 2, "fused-bt709-fp32", 1.265266474, 1158.12890625, 48],
+    [17, 2, "cvcuda", 1.252297439, 1238.12890625, 47],
+    [17, 3, "cvcuda", 1.268763885, 1238.12890625, 47],
+    [17, 3, "fused-bt709-fp32", 1.277330924, 1158.12890625, 49],
+    [17, 4, "fused-bt709-fp32", 1.288731965, 1158.12890625, 49],
+    [17, 4, "cvcuda", 1.254534298, 1238.12890625, 47],
+    [1000, 1, "cvcuda", 31.322717221, 1238.12890625, 1538],
+    [1000, 1, "fused-bt709-fp32", 30.88474709, 1158.12890625, 1515],
+    [1000, 2, "fused-bt709-fp32", 30.905953986, 1158.12890625, 1518],
+    [1000, 2, "cvcuda", 31.338255353, 1238.12890625, 1538],
+    [1000, 3, "cvcuda", 31.357566565, 1238.12890625, 1540],
+    [1000, 3, "fused-bt709-fp32", 30.911515065, 1146.44921875, 1517],
+    [1000, 4, "fused-bt709-fp32", 30.94971783, 1146.44921875, 1518],
+    [1000, 4, "cvcuda", 31.367282824, 1238.12890625, 1540]
+  ],
+  "output_mp4_sha256_by_frame_count": {
+    "17": "dcd3735ebd1d461f8729c972f2840de33d04a962fe0ac941564b6af0278fb1a6",
+    "1000": "aea3e05a75ba7c69c94967cfda91488990e039f3db2235cb26ed37d597e0d907"
+  },
+  "long_output_probe": {"codec": "h264", "size": [2560, 1440], "pixel_format": "yuv420p", "range": "tv", "matrix_transfer_primaries": ["bt709", "bt709", "bt709"], "bit_rate_bps": 11819854, "duration_s": 41.666667, "frame_count": 1000, "time_base": "1/24576", "first_pts": 0, "last_pts": 1022976, "constant_pts_step": 1024},
+  "results": {
+    "median_cold_delta_ms": 10.768,
+    "paired_long_fps_gain_pct": [1.4181, 1.3988, 1.4430, 1.3492],
+    "median_paired_long_fps_gain_pct": 1.4084,
+    "positive_long_pairs": 4,
+    "median_long_fps_cvcuda_fused": [31.9001, 32.3533],
+    "median_peak_process_mib_cvcuda_fused": [1238.129, 1152.289],
+    "decision": "pass; enable fused conversion only for eligible SDR jobs"
+  }
+}

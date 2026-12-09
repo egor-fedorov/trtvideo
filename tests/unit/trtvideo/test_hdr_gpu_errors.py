@@ -9,7 +9,7 @@ from unittest.mock import Mock, call, patch
 import pytest
 
 from trtvideo.video.color import ColorContractError
-from trtvideo.video.nvcodec import hdr_kernels, hdr_processor
+from trtvideo.video.nvcodec import hdr_kernels, hdr_processor, kernel_module
 
 
 def test_compile_failure_preserves_diagnostics_and_destroy_error(monkeypatch):
@@ -30,14 +30,14 @@ def test_compile_failure_preserves_diagnostics_and_destroy_error(monkeypatch):
     with pytest.raises(
         ColorContractError, match=r"NVRTC 14.2.*compute_89.*status 6.*bad . token"
     ) as exc:
-        hdr_kernels._ptx(8, 9)
+        kernel_module.compile_module("p010.cu", "compute_89", cubin=False)
     assert "\ufffd" in str(exc.value)
     assert "nvrtcDestroyProgram" in exc.value.__notes__[0]
     nv.nvrtcDestroyProgram.assert_called_once_with("prog")
     nv.nvrtcGetPTX.assert_not_called()
 
     nv.nvrtcGetProgramLogSize.return_value = (2, 0)
-    error = hdr_kernels._compile_error("prog", 6, "compute_89")
+    error = kernel_module._compile_error("prog", 6, "compute_89", "p010.cu")
     assert "status 6" in str(error) and "compiler log unavailable" in str(error)
 
 

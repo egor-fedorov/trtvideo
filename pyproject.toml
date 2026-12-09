@@ -111,7 +111,7 @@ where = ["src"]
 include = ["trtvideo*"]
 
 [tool.setuptools.package-data]
-"trtvideo.video.nvcodec" = ["p010.cu"]
+"trtvideo.video.nvcodec" = ["p010.cu", "sdr_bt709.cu"]
 
 
 [tool.pytest.ini_options]
@@ -175,6 +175,8 @@ module = [
     "trtvideo.pipelines.nvcodec",
     "trtvideo.video.nvcodec.frame_processor",
     "trtvideo.video.nvcodec.hdr_kernels",
+    "trtvideo.video.nvcodec.kernel_module",
+    "trtvideo.video.nvcodec.sdr_processor",
     "trtvideo.video.nvcodec.hdr_processor",
     "trtvideo.video.nvcodec.surface",
     "trtvideo.video.output.hdr_track",
