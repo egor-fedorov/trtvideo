@@ -18,6 +18,23 @@ from trtvideo.video.metadata import VideoMetadata
 INFO = VideoMetadata(320, 192, 24, "24/1", 10, pix_fmt="yuv420p", time_base=Fraction(1, 24))
 
 
+def test_progress_not_replaced_on_missing_engine_or_late_input_alias(tmp_path):
+    log = tmp_path / "progress.jsonl"
+    log.write_bytes(b"previous")
+    config = ProcessConfig(
+        tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4", progress_jsonl_path=log
+    )
+    with pytest.raises(PipelineError, match="Engine not found"):
+        nvcodec.NvcodecPipeline(config).run()
+    assert log.read_bytes() == b"previous"
+
+    config.engine_path.touch()
+    config.input_path.hardlink_to(log)
+    with pytest.raises(PipelineError, match="overlapping"):
+        nvcodec.NvcodecPipeline(config).run()
+    assert config.input_path.read_bytes() == b"previous"
+
+
 def test_pipeline_import_without_site_packages():
     # A fresh interpreter cannot borrow native modules from another test or the dev image.
     subprocess.run(

@@ -620,7 +620,10 @@ docker run --rm --gpus all \
 ```
 
 When `--output` is omitted, the command writes next to the input using the
-`_processed` suffix, for example `input_processed.mp4`.
+`_processed` suffix, for example `input_processed.mp4`. Choose a single-file
+output: `.mp4`, `.m4v` (MP4), `.mov` or `.mkv`. For other input extensions,
+pass `--output` explicitly. Segmented formats such as DASH and HLS cannot
+be published atomically and are rejected before muxing.
 
 The pipeline replaces the source video with the enhanced stream and copies every
 source audio, subtitle, data, and attachment stream without transcoding. A cover
@@ -673,7 +676,8 @@ than the asynchronous per-frame submission time:
 
 Use `--quiet` to suppress this human output. For automation, request one
 versioned completion document with `--result-json PATH`; `-` writes JSON to
-`stdout` without mixing in project log text:
+`stdout`. The CLI routes diagnostics, including native SDK warnings, to
+`stderr` even with `--quiet`:
 
 ```bash
 mkdir -p artefacts
@@ -719,9 +723,11 @@ docker run --rm --gpus all \
 Completion documents and progress events carry independent `document_type` and
 `schema_version` fields. Report destinations must be distinct; in particular,
 `--result-json -` and `--progress-jsonl -` cannot both own `stdout`.
-When writing to disk, `--result-json` and `--profile-json` replace a regular
-file only after the new document is complete; symlinks are not accepted.
-Progress JSONL and output redirected from stdout remain streaming writes.
+File destinations must not be symlinks or alias each other, the input, engine
+or its manifest, including via hard links. Result and profile files are
+replaced only after the new document is complete. Progress starts a fresh
+file after input and container checks, then streams events as they occur.
+Shell redirection (`>`) opens its destination before the CLI can check it.
 
 With `--max-frames`, copied streams are cut at the end of the last selected
 video frame (audio packet granularity), not at a duration estimated from FPS.
@@ -857,8 +863,10 @@ video bitrate:
 source_bitrate * (pixel_ratio * fps_ratio) ** 0.6
 ```
 
-This reduces the risk of unexpectedly large output after upscaling. Use an
-explicit `--bitrate-mbps` for fully controlled output size.
+This reduces the risk of unexpectedly large output after upscaling. An
+explicit `--bitrate-mbps` sets the target video bitrate, not the exact file
+size. Actual bitrate can vary, particularly for short clips. Other streams
+and container overhead also contribute to the file size.
 
 If `ffprobe` cannot determine the source bitrate, the command requires an
 explicit `--bitrate-mbps` and exits with an error.

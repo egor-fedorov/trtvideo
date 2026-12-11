@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from trtvideo.benchmarking.lifecycle import FrameLifecycleMarkers, write_frame_markers
 from trtvideo.pipelines.reporting import (
     PROCESS_RESULT_DOCUMENT_TYPE,
     PROCESS_RESULT_SCHEMA_VERSION,
@@ -121,6 +122,10 @@ def test_json_document_creates_parent_directory(tmp_path: Path) -> None:
 
 def test_json_lines_writer_emits_one_compact_event_per_line(tmp_path: Path) -> None:
     destination = tmp_path / "progress" / "events.jsonl"
+    previous = tmp_path / "previous"
+    previous.write_bytes(b"keep")
+    destination.parent.mkdir()
+    destination.hardlink_to(previous)
     event = build_progress_event(
         processed_frames=1,
         total_frames=2,
@@ -133,11 +138,23 @@ def test_json_lines_writer_emits_one_compact_event_per_line(tmp_path: Path) -> N
     with JsonLinesWriter(destination) as writer:
         assert writer.enabled
         writer.write(event)
+        assert json.loads(destination.read_text())["event"] == "progress"
+        assert previous.read_bytes() == b"keep"
         writer.write(event)
 
     lines = destination.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
     assert all(json.loads(line)["event"] == "progress" for line in lines)
+
+
+def test_lifecycle_replaces_the_name_not_the_linked_file(tmp_path: Path) -> None:
+    previous = tmp_path / "previous"
+    previous.write_bytes(b"keep")
+    destination = tmp_path / "lifecycle.json"
+    destination.hardlink_to(previous)
+    write_frame_markers(destination, FrameLifecycleMarkers(1, 2, 1, "test"))
+    assert previous.read_bytes() == b"keep"
+    assert json.loads(destination.read_text())["processed_frames"] == 1
 
 
 def test_disabled_json_lines_writer_is_a_noop() -> None:

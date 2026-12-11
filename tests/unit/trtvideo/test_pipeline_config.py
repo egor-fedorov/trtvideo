@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,13 @@ def test_default_output_path_uses_processed_suffix() -> None:
         ({"warmup_frames": -1}, "--warmup-frames"),
         ({"log_interval": 0}, "--log-interval"),
         ({"bitrate_mbps": 0.0}, "--bitrate-mbps"),
+        ({"bitrate_mbps": float("nan")}, "--bitrate-mbps"),
+        ({"bitrate_mbps": float("inf")}, "--bitrate-mbps"),
+        ({"bitrate_mbps": 1e308}, "--bitrate-mbps"),
+        ({"bitrate_mbps": 1e-7}, "--bitrate-mbps"),
+        ({"bitrate_mbps": 2147.483648}, "--bitrate-mbps"),
+        ({"profile_json_path": Path("-")}, "stdout"),
+        ({"benchmark_lifecycle_path": Path("-")}, "stdout"),
     ],
 )
 def test_process_config_rejects_invalid_values(
@@ -75,4 +83,40 @@ def test_process_config_protects_runtime_artifacts_from_machine_reports(
             input_path=Path("input.mp4"),
             output_path=Path("output.mp4"),
             **{field: destination},
+        )
+
+
+@pytest.mark.parametrize(
+    "protected", ["input.mp4", "engine", "engine.json", "custom.json", "out.mp4", "result.json"]
+)
+@pytest.mark.parametrize("report", ["progress_jsonl_path", "benchmark_lifecycle_path"])
+def test_reports_reject_aliases_to_runtime_files(tmp_path, protected, report):
+    source = tmp_path / protected
+    source.write_bytes(b"keep")
+    alias = tmp_path / "alias"
+    alias.hardlink_to(source)
+    with pytest.raises(PipelineError, match="overlapping"):
+        ProcessConfig(
+            tmp_path / "engine",
+            tmp_path / "input.mp4",
+            tmp_path / "out.mp4",
+            engine_manifest_path=tmp_path / "custom.json",
+            result_json_path=tmp_path / "result.json",
+            **{report: alias},
+        )
+    assert source.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "directory"])
+def test_reports_reject_non_regular_files(tmp_path, kind):
+    dest = tmp_path / "progress"
+    if kind == "symlink":
+        dest.symlink_to(tmp_path / "missing")
+    elif kind == "fifo":
+        os.mkfifo(dest)
+    else:
+        dest.mkdir()
+    with pytest.raises(PipelineError, match="destination"):
+        ProcessConfig(
+            tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4", progress_jsonl_path=dest
         )

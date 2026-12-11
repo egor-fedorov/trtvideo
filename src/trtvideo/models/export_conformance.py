@@ -5,14 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
 from trtvideo.artifacts import sha256_file, write_atomic_text
 from trtvideo.models.manifest import static_upscale_scale
-from trtvideo.models.onnx_bundle import inspect_onnx_bundle
+from trtvideo.models.onnx_bundle import OnnxBundle
 
 EXPORT_CONFORMANCE_DOCUMENT_TYPE = "model-export-conformance"
 EXPORT_CONFORMANCE_SCHEMA_VERSION = 2
@@ -124,8 +124,7 @@ def build_conformance_report(
     probe: Any,
     output_shape: list[int],
     metrics: dict[str, float],
-    exported_paths: list[Path],
-    output_dir: Path,
+    graphs: Mapping[Path, OnnxBundle],
 ) -> dict[str, Any]:
     """Build immutable evidence for one source-model export invocation."""
     scale = infer_upscale_scale(list(probe.shape), output_shape)
@@ -135,11 +134,11 @@ def build_conformance_report(
     if probe_sha256 != EXPORT_PROBE_SHA256:
         raise ExportConformanceError("Generated export-conformance probe hash does not match")
     exports = []
-    for path in sorted(exported_paths):
-        identity = inspect_onnx_bundle(path).identity()
+    for path in sorted(graphs, key=lambda p: p.name):
+        identity = graphs[path].identity()
         exports.append(
             {
-                "path": path.relative_to(output_dir).as_posix(),
+                "path": path.name,
                 "sha256": identity["graph_sha256"],
                 "size_bytes": identity["graph_size_bytes"],
                 "onnx_bundle": identity,

@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from trtvideo.artifacts import write_atomic_text
+
 _SCHEMA_VERSION = 2
 MARKER_CLOCK = "time.perf_counter_ns"
 _RESERVED_CHECKPOINTS = {
@@ -108,13 +110,9 @@ class LifecycleRecorder:
 def write_frame_markers(path: Path, markers: FrameLifecycleMarkers) -> None:
     """Write child-process frame boundaries for the parent benchmark runner."""
     markers.validate()
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schema_version": _SCHEMA_VERSION,
         "clock": MARKER_CLOCK,
         **asdict(markers),
     }
-    path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    write_atomic_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")

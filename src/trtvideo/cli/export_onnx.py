@@ -10,14 +10,13 @@ Usage:
 
 import argparse
 import os
-import sys
 import tempfile
 from collections.abc import Sequence
 from importlib.util import find_spec
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, cast
 
-from trtvideo.artifacts import sha256_file
+from trtvideo.artifacts import locked_directory, sha256_file, validate_destinations
 from trtvideo.cli.prepare_onnx import TARGETS, TargetSpec, parse_size
 from trtvideo.models.export_conformance import (
     EXPORT_CONTRACT_METADATA_KEY,
@@ -32,6 +31,7 @@ from trtvideo.models.export_conformance import (
     infer_upscale_scale,
     write_conformance_report,
 )
+from trtvideo.models.onnx_bundle import inspect_onnx_bundle, stage_onnx_publication
 
 PIXEL_UNSHUFFLE_EXPORT_METADATA_KEY = "trtvideo.pixel_unshuffle_order"
 PIXEL_UNSHUFFLE_EXPORT_METADATA_VALUE = "channel-major-v1"
@@ -221,7 +221,7 @@ def export_onnx(
         f"  Export: input {input_w}x{input_h} -> "
         f"output {input_w * scale}x{input_h * scale} ({scale}x)"
     )
-    print(f"  File: {output_path}")
+    print(f"  File: {Path(output_path).name}")
 
     onnx_program = torch.onnx.export(
         model,
@@ -356,22 +356,33 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "export-onnx") -> Non
             "with CPU PyTorch or use ghcr.io/egor-fedorov/trtvideo-model-tools.\n",
         )
 
-    if not os.path.exists(args.model_path):
-        print(f"ERROR: File {args.model_path} not found.", file=sys.stderr)
-        sys.exit(1)
+    try:
+        _export(args)
+    except (OSError, ValueError, RuntimeError, TypeError) as exc:
+        parser.exit(1, f"ERROR: {exc}\n")
+
+
+def _export(args: argparse.Namespace) -> None:
+    source = Path(args.model_path)
+    if not source.is_file():
+        raise ValueError(f"File {source} not found.")
+    name = args.name
+    if not name.strip() or name == ".." or PureWindowsPath(name).name != name:
+        raise ValueError("--name must be a non-empty basename, not a path")
+
+    output_dir = Path(args.output_dir)
+    report_path = args.conformance_report or conformance_report_path(output_dir, name)
+    targets = [parse_size(size) for size in args.size] or TARGETS
+    outputs = [output_dir / export_filename_for_target(name, target) for target in targets]
+    validate_destinations([*outputs, report_path], [source])
 
     def log(*a, **kw):
         if not args.quiet:
             print(*a, **kw)
 
-    os.makedirs(args.output_dir, exist_ok=True)
-    output_dir = Path(args.output_dir)
-    report_path = args.conformance_report or conformance_report_path(output_dir, args.name)
-    report_path.unlink(missing_ok=True)
-
-    # Load model
+    output_dir.mkdir(parents=True, exist_ok=True)
     log("Loading model...")
-    source_sha256 = sha256_file(Path(args.model_path))
+    source_sha256 = sha256_file(source)
     model = load_model(args.model_path)
     log(f"  Model loaded: {type(model).__name__}")
 
@@ -383,35 +394,31 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "export-onnx") -> Non
     scale = int(conformance["scale"])
     log(f"  Detected model scale: {scale}x")
 
-    targets = [parse_size(size) for size in args.size] or TARGETS
-    exported_paths: list[Path] = []
+    with tempfile.TemporaryDirectory(prefix=".trtvideo-export-", dir=output_dir) as directory:
+        graphs = {}
+        for target, output in zip(targets, outputs, strict=True):
+            # Separate roots prevent one size from overwriting another's external weights.
+            graph = Path(directory) / target["name"] / output.name
+            graph.parent.mkdir()
+            log(f"\n--- Export {output.name} ---")
+            export_onnx(model, target["h"], target["w"], str(graph), scale=scale)
+            graphs[graph] = inspect_onnx_bundle(graph)
 
-    for target in targets:
-        input_h, input_w = target["h"], target["w"]
-        filename = export_filename_for_target(args.name, target)
-        output_path = output_dir / filename
-        log(f"\n--- Export {filename} ---")
-        export_onnx(
-            model,
-            input_h,
-            input_w,
-            str(output_path),
-            scale=scale,
-        )
-        exported_paths.append(output_path)
-
-    report = build_conformance_report(
-        model_name=args.name,
-        weights_path=Path(args.model_path),
-        probe=conformance["probe"],
-        output_shape=conformance["output_shape"],
-        metrics=conformance["metrics"],
-        exported_paths=exported_paths,
-        output_dir=output_dir,
-    )
-    if report["model"]["source_sha256"] != source_sha256:
-        sys.exit("ERROR: Checkpoint changed during export; rerun export-onnx")
-    write_conformance_report(report_path, report)
+        with locked_directory(output_dir):
+            report = build_conformance_report(
+                model_name=name,
+                weights_path=source,
+                probe=conformance["probe"],
+                output_shape=conformance["output_shape"],
+                metrics=conformance["metrics"],
+                graphs=graphs,
+            )
+            if report["model"]["source_sha256"] != source_sha256:
+                raise ValueError("Checkpoint changed during export; rerun export-onnx")
+            with stage_onnx_publication(
+                graphs, output_dir=output_dir, report=report_path, inputs=[source]
+            ) as staged_report:
+                write_conformance_report(staged_report, report)
     log(f"Export conformance: valid ({report_path})")
 
     log("\n=== All ONNX models exported ===")

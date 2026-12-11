@@ -1,3 +1,7 @@
+import json
+import subprocess
+import sys
+
 import pytest
 
 from trtvideo.cli.process import build_parser, process_config_from_args
@@ -90,3 +94,55 @@ def test_machine_output_help_distinguishes_result_json_from_progress_jsonl() -> 
     assert "versioned completion document" in help_text
     assert "--progress-jsonl" in help_text
     assert "interval progress events as JSON Lines" in help_text
+
+
+@pytest.mark.parametrize("flag", ["--result-json", "--progress-jsonl", "--quiet"])
+def test_native_warnings_do_not_pollute_machine_stdout(tmp_path, flag):
+    script = """
+import ctypes
+import os
+from unittest.mock import Mock, patch
+from trtvideo.cli.process import main
+from trtvideo.pipelines import nvcodec
+from trtvideo.video.metadata import VideoMetadata
+
+def execute(self, times):
+    os.write(1, b"native warning\\n")
+    ctypes.CDLL(None).puts(b"buffered warning")
+    print("python warning")
+    self._runtime_engine = Mock(output_w=640, output_h=384, gpu_name="GPU")
+    self._working_output().write_bytes(b"output")
+    times.append(0.1)
+    self._progress_writer.write(nvcodec.build_progress_event(
+        processed_frames=1, total_frames=1, frame_loop_elapsed_sec=0.1,
+        last_frame_processing_sec=0.1, window_frames=1, window_elapsed_sec=0.1,
+    ))
+    return 0.1, 0.2
+
+info = VideoMetadata(320, 192, 24, "24/1", 1, pix_fmt="yuv420p")
+with (
+    patch.object(nvcodec, "probe_video", return_value=info),
+    patch.object(nvcodec, "validate_video_clock"),
+    patch("trtvideo.video.output.transaction.preflight_output_container"),
+    patch.object(nvcodec.NvcodecPipeline, "_execute_pipeline", execute),
+):
+    main()
+"""
+    engine, source = tmp_path / "engine", tmp_path / "in.mkv"
+    engine.touch()
+    source.touch()
+    args = [flag, "-"] if flag != "--quiet" else ["--quiet"]
+    result = subprocess.run(
+        [sys.executable, "-c", script, "--engine", engine, "--input", source, *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for warning in ("native warning", "buffered warning", "python warning"):
+        assert warning in result.stderr
+    if flag == "--quiet":
+        assert not result.stdout
+    elif flag == "--result-json":
+        assert json.loads(result.stdout)["status"] == "completed"
+    else:
+        assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["progress"]

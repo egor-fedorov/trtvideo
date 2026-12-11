@@ -10,7 +10,7 @@ from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TextIO
 
 from trtvideo.benchmarking.lifecycle import LifecycleRecorder
 from trtvideo.diagnostics.nvtx import NvtxAnnotator
@@ -64,8 +64,9 @@ class NvcodecPipeline:
 
     _DECODE_BATCH_SIZE = 8
 
-    def __init__(self, config: ProcessConfig) -> None:
+    def __init__(self, config: ProcessConfig, *, stdout: TextIO | None = None) -> None:
         self.config = config
+        self._stdout = stdout
         hdr = config.hdr_mode == "preserve"
         tone = config.hdr_mode == "tonemap"
         self._input_stage = "p010_tonemap" if tone else ("p010_to_rgb" if hdr else "nv12_to_rgb")
@@ -102,12 +103,7 @@ class NvcodecPipeline:
     def run(self) -> None:
         """Process the configured video and atomically publish its output."""
         try:
-            with JsonLinesWriter(self.config.progress_jsonl_path) as progress_writer:
-                self._progress_writer = progress_writer
-                try:
-                    self._run()
-                finally:
-                    self._progress_writer = None
+            self._run()
         except (
             ColorContractError,
             MediaPreservationError,
@@ -117,6 +113,7 @@ class NvcodecPipeline:
         ) as exc:
             raise PipelineError(str(exc)) from exc
         finally:
+            self._progress_writer = None
             # Reports need the runtime; callers retaining the pipeline afterwards do not.
             self._decoder = None
             self._encoder = None
@@ -171,7 +168,9 @@ class NvcodecPipeline:
             with (
                 transaction as working_output_path,
                 TemporaryDirectory(dir=working_output_path.parent, prefix=".trtvideo-") as tmp,
+                JsonLinesWriter(self.config.progress_jsonl_path, stdout=self._stdout) as writer,
             ):
+                self._progress_writer = writer
                 self._working_output_path = working_output_path
                 self._track_path = Path(tmp) / "video.mp4"
                 self._lifecycle.mark_phase("preservation_preflight_completed")
@@ -202,6 +201,7 @@ class NvcodecPipeline:
                 gpu_name=runtime.gpu_name,
                 output_width=runtime.output_w,
                 output_height=runtime.output_h,
+                stdout=self._stdout,
             )
 
     def _execute_pipeline(self, frame_times: list[float]) -> tuple[float, float]:
@@ -263,10 +263,11 @@ class NvcodecPipeline:
         return frame_loop_sec, time.perf_counter() - wall_start
 
     def _validate_paths(self) -> None:
-        if not self.config.engine_path.exists():
+        if not self.config.engine_path.is_file():
             raise PipelineError(f"Engine not found: {self.config.engine_path}")
-        if not self.config.input_path.exists():
+        if not self.config.input_path.is_file():
             raise PipelineError(f"Video not found: {self.config.input_path}")
+        self.config.validate_outputs()
 
     def _validate_video_input(self, info: VideoMetadata) -> None:
         if not self._hdr and info.pix_fmt not in {"nv12", "yuv420p", "yuvj420p"}:

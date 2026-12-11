@@ -106,6 +106,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Video output is restricted to single-file MP4, M4V, MOV and MKV containers.
+  FFmpeg preflight uses a private directory and the same explicit muxer as
+  the final output, so segmented formats cannot overwrite neighboring files.
 - Limited-range BT.709 SDR with dense FP32 model inputs and outputs now uses
   fused GPU color conversion when NVRTC supports the device. Other SDR modes
   continue to use CV-CUDA. No new dependency or command-line flag is required.
@@ -224,11 +227,17 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Ignore embedded cover art when selecting the source video for inference,
   compatibility input preparation, packet counts and full-decode checks.
   Compatibility reports accept full-range SDR H.264 with matching range tags.
-- `prepare-onnx` now publishes verified graphs and preparation receipts without
-  sharing temporary files; a failed conversion preserves previous outputs.
+- `export-onnx` protects the checkpoint and publishes all requested sizes with
+  their evidence only after every export succeeds. Both `export-onnx` and
+  `prepare-onnx` stage graphs, external weights and reports privately and
+  roll back replacements on publication errors.
   Concurrent demos must use separate cache roots.
 - Publish model sidecars, compatibility documents, and process result/profile
   files without shared temporary names or partially overwriting prior reports.
+- Reject overlapping processing destinations, including hard links. Progress
+  and lifecycle reports no longer truncate linked files. Native SDK warnings
+  go to stderr instead of corrupting JSON or JSONL on stdout. Invalid target
+  bitrates are rejected before GPU initialization.
 - Container detection no longer bypasses the supported-platform check in `trtvideo doctor`.
 - Engine builds honor the same visible GPU index as processing and verify the
   GPU and runtime before reusing a builder timing cache.

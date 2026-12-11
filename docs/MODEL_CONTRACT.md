@@ -248,6 +248,12 @@ docker run --rm \
   --size 1280x720
 ```
 
+Use a basename for `--name` and repeat `--size` only for distinct resolutions.
+The exporter prepares all sizes privately before publishing external weights,
+graphs and finally the conformance report. A failed export or rename preserves
+the previous files. Existing external weights are reused only if their content
+matches. Keep `--conformance-report` separate from the checkpoint and graphs.
+
 Create the tested mixed-FP16 graph while retaining FP32 bindings:
 
 ```bash

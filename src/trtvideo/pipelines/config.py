@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from trtvideo.artifacts import validate_destinations
 from trtvideo.video.hdr import HdrMode
 
 
@@ -45,44 +46,38 @@ class ProcessConfig:
             raise PipelineError("--warmup-frames must be non-negative")
         if self.log_interval <= 0:
             raise PipelineError("--log-interval must be greater than zero")
-        if self.bitrate_mbps is not None and self.bitrate_mbps <= 0:
-            raise PipelineError("--bitrate-mbps must be greater than zero")
-        report_destinations = {
-            "--profile-json": self.profile_json_path,
-            "--result-json": self.result_json_path,
-            "--progress-jsonl": self.progress_jsonl_path,
-            "--benchmark-lifecycle-json": self.benchmark_lifecycle_path,
-        }
-        selected = [(name, path) for name, path in report_destinations.items() if path is not None]
-        for index, (left_name, left_path) in enumerate(selected):
-            for right_name, right_path in selected[index + 1 :]:
-                if _destination_key(left_path) == _destination_key(right_path):
-                    raise PipelineError(
-                        f"{left_name} and {right_name} must use different destinations"
-                    )
-        protected_paths = {
-            _destination_key(self.engine_path),
-            _destination_key(self.input_path),
-            _destination_key(self.output_path),
-        }
-        manifest = self.engine_manifest_path or Path(f"{self.engine_path}.json")
-        protected_paths.add(_destination_key(manifest))
-        if _destination_key(self.output_path) in {
-            _destination_key(manifest),
-            _destination_key(self.engine_path),
-        }:
-            raise PipelineError("Video output must not overwrite the engine or its manifest")
-        for name, destination in report_destinations.items():
-            if destination is not None and _destination_key(destination) in protected_paths:
-                raise PipelineError(f"{name} must not overwrite an engine, input, or video output")
+        # NVENC stores the two-second VBV size in an unsigned 32-bit field.
+        if self.bitrate_mbps is not None and not 1 <= self.bitrate_mbps * 1_000_000 < 2**31:
+            raise PipelineError("--bitrate-mbps must specify a finite target of 1..2147483647 bps")
+        self.validate_outputs()
+
+    def validate_outputs(self) -> None:
+        """Check all destinations together, including existing aliases on disk."""
+        stdout = Path("-")
+        if self.result_json_path == self.progress_jsonl_path == stdout:
+            raise PipelineError(
+                "--result-json and --progress-jsonl must use different destinations"
+            )
+        if stdout in (self.profile_json_path, self.benchmark_lifecycle_path):
+            raise PipelineError("Only --result-json and --progress-jsonl support '-' for stdout")
+        reports = (
+            self.result_json_path,
+            self.progress_jsonl_path,
+            self.profile_json_path,
+            self.benchmark_lifecycle_path,
+        )
+        outputs = [self.output_path] + [p for p in reports if p is not None and p != stdout]
+        inputs = [self.input_path, self.engine_path, Path(f"{self.engine_path}.json")]
+        if self.engine_manifest_path is not None:
+            inputs.append(self.engine_manifest_path)
+        try:
+            validate_destinations(outputs, inputs)
+        except (OSError, ValueError) as exc:
+            raise PipelineError(
+                f"Outputs must use different destinations and must not overwrite inputs: {exc}"
+            ) from exc
 
 
 def default_output_path(input_path: Path) -> Path:
     """Return the implicit output path used when --output is omitted."""
     return input_path.with_name(f"{input_path.stem}_processed{input_path.suffix}")
-
-
-def _destination_key(path: Path) -> str:
-    if path == Path("-"):
-        return "-"
-    return str(path.expanduser().resolve())

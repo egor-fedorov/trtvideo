@@ -170,6 +170,22 @@ def test_export_filename_uses_explicit_model_name() -> None:
     )
 
 
+def test_preparation_can_share_unchanged_source_weights(tmp_path, make_weighted_onnx):
+    from trtvideo.models.onnx_preparation import record_preparation
+
+    source = make_weighted_onnx(tmp_path / "source.onnx", external=True)
+    destination = tmp_path / "new.onnx"
+    weights = tmp_path / "weights.bin"
+    inode = weights.stat().st_ino
+    before = inspect_onnx_bundle(source)
+    with record_preparation(
+        source, before.identity(), destination, width=64, height=64, scale=1, precision="fp32"
+    ) as staged:
+        make_weighted_onnx(staged, external=True)
+    assert weights.stat().st_ino == inode
+    assert inspect_onnx_bundle(source) == inspect_onnx_bundle(destination) == before
+
+
 def test_publication_does_not_overwrite_unrelated_external_weights(tmp_path, make_weighted_onnx):
     from trtvideo.models.onnx_preparation import record_preparation
 
