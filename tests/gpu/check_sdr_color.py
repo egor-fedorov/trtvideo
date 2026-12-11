@@ -11,6 +11,7 @@ import cvcuda
 import numpy as np
 import PyNvVideoCodec as nvc
 from check_binding_strides import _build_identity, _copy_planes, cudart, trt
+from sdr_fixtures import make_raw_clip
 from sdr_reference import MATRICES, boundary_errors, sample_boundaries
 
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
@@ -100,40 +101,7 @@ class SdrColorTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source, out, engine = root / "source.mp4", root / "out.mp4", root / "identity.engine"
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-f",
-                    "rawvideo",
-                    "-pixel_format",
-                    "yuvj420p",
-                    "-video_size",
-                    f"{width}x{height}",
-                    "-framerate",
-                    "24",
-                    "-i",
-                    "pipe:0",
-                    "-c:v",
-                    "libx264",
-                    "-qp",
-                    "0",
-                    "-bf",
-                    "0",
-                    "-color_range",
-                    "pc",
-                    "-colorspace",
-                    "bt709",
-                    "-color_trc",
-                    "bt709",
-                    "-color_primaries",
-                    "bt709",
-                    source,
-                ],
-                input=frame.tobytes() * 6,
-                check=True,
-            )
+            make_raw_clip(source, width, height, frame.tobytes() * 6, full=True)
             source_times = verify(source, 6)
             _build_identity(engine, (1, 3, height, width), trt.float32)
             subprocess.run(
@@ -189,30 +157,7 @@ class SdrColorTest(unittest.TestCase):
             frame[:height] = level
         with TemporaryDirectory() as directory:
             source = Path(directory, "gray.mp4")
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-s",
-                    f"{width}x{height}",
-                    "-i",
-                    "pipe:0",
-                    "-c:v",
-                    "libx264",
-                    "-qp",
-                    "0",
-                    "-bf",
-                    "0",
-                    str(source),
-                ],
-                input=yuv.tobytes(),
-                check=True,
-            )
+            make_raw_clip(source, width, height, yuv.tobytes(), full=False)
             shape = (1, 3, height, width)
             engine = Path(directory, "identity.engine")
             _build_identity(engine, shape, trt.float32)
@@ -324,6 +269,8 @@ class SdrColorTest(unittest.TestCase):
                         "lavfi",
                         "-i",
                         "testsrc2=size=320x192:rate=24",
+                        "-vf",
+                        f"setparams=range=limited:colorspace={matrix}",
                         "-frames:v",
                         "8",
                         "-c:v",
@@ -336,6 +283,7 @@ class SdrColorTest(unittest.TestCase):
                     ],
                     check=True,
                 )
+                self.assertEqual(probe_video(source).color_space, matrix)
                 for codec in ("h264", "hevc"):
                     output = root / "out.mp4"
                     output.write_bytes(b"previous output")

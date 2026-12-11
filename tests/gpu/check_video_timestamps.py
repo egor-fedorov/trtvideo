@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from check_binding_strides import _build_identity, trt
 from matroska_fixture import make_matroska_pair
+from sdr_fixtures import make_timing_clip
 
 from trtvideo.pipelines.config import ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
@@ -238,52 +239,7 @@ class VideoTimestampsTest(unittest.TestCase):
                 ("cfr", "30000/1001", "0", "2"),
             ]:
                 source = root / f"{name}.mp4"
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-v",
-                        "error",
-                        "-itsoffset",
-                        offset,
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        f"testsrc2=size=320x192:rate={rate}:duration=4",
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        "sine=sample_rate=44100:duration=4",
-                        *(
-                            ["-vf", "select=lt(n\\,48)+not(mod(n\\,2)),setsar=4/3"]
-                            if name != "cfr"
-                            else []
-                        ),
-                        "-fps_mode",
-                        "vfr",
-                        "-c:v",
-                        "libx264",
-                        "-bf",
-                        bframes,
-                        "-colorspace",
-                        "bt709",
-                        "-color_primaries",
-                        "bt709",
-                        "-color_trc",
-                        "bt709",
-                        "-color_range",
-                        "tv",
-                        "-c:a",
-                        "aac",
-                        "-movie_timescale",
-                        "120000",
-                        "-metadata:s:v:0",
-                        "language=ita",
-                        "-metadata:s:v:0",
-                        "handler_name=Camera A",
-                        str(source),
-                    ],
-                    check=True,
-                )
+                make_timing_clip(source, rate, offset, bframes, vfr=name != "cfr")
                 if name == "vfr":
                     rotated = root / "portrait.mp4"
                     subprocess.run(

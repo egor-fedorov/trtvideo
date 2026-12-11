@@ -182,6 +182,11 @@ separate from the GPU-free `make check` gate. The production release gate also
 runs `check_engine_io_count.py`: a one-input/one-output ONNX must build, while
 extra inputs or outputs must produce a diagnostic on stderr and no engine.
 
+The CPU integration suite also generates SDR, HDR and timing inputs with
+the same helpers as the GPU suites. The fixtures signal color on the frames
+and in the encoder options, then check the source with ffprobe before
+processing. A source tag mismatch is a fixture failure, not a GPU result.
+
 `tests/gpu/check_sdr_color.py` uses the same production-image command as
 `check_binding_strides.py`. In addition to color patches and H.264/HEVC
 container and bitstream tags, it checks both SDR conversion boundaries. The
