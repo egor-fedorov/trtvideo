@@ -664,8 +664,11 @@ frame timestamps.
 
 Finite files need not declare a frame count or container duration. For example,
 a timestamped Matroska file can be decoded to EOF using the last video packet's
-duration, even when the audio continues longer. If the source bitrate is also
-unknown, pass `--bitrate-mbps`.
+duration, even when the audio continues longer. The CLI rejects a skipped
+start or a premature end when decoded timestamps or counts conflict with
+source packets. A frame limit with a known next timestamp checks the requested
+prefix, not the unread tail. If the source bitrate is also unknown, pass
+`--bitrate-mbps`.
 
 Models see the coded width and height, even for portrait videos stored as a
 rotated landscape raster. MP4, MOV and MKV outputs preserve 90/180/270-degree

@@ -136,10 +136,14 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
         )
     stream = videos[0]
     info = _video_metadata(stream, container_bit_rate)
+    formats = str(format_payload.get("format_name", "")).split(",")
+    if "matroska" in formats or "webm" in formats:
+        # FFprobe may infer this field from a longer audio track. Use video packets at EOF.
+        return replace(info, duration_ts=None)
     format_tags = format_payload.get("tags", {})
     if (
         Path(input_path).suffix.lower() == ".mp4"
-        and "mp4" in str(format_payload.get("format_name", "")).split(",")
+        and "mp4" in formats
         and len(streams) == 1
         and payload.get("chapters") == []
         and isinstance(format_tags, dict)
@@ -150,54 +154,106 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     return info
 
 
-def _packet_times(path: Path, interval: str) -> list[dict[str, Any]]:
-    result = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "V:0",
-            "-read_intervals",
-            interval,
-            "-show_packets",
-            "-show_entries",
-            "packet=pts,duration",
-            "-of",
-            "json",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
+def _probe_timing(path: Path, section: str, *options: str) -> list[dict[str, Any]]:
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "V:0",
+                *options,
+                "-of",
+                "json",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        # A partial MP4 can produce both valid JSON and demuxer errors with exit code zero.
+        if result.returncode or result.stderr.strip():
+            raise VideoProbeError(f"Cannot verify video packets: {result.stderr.strip()}")
+        payload = json.loads(result.stdout)
+    except (OSError, ValueError) as exc:
+        raise VideoProbeError(f"Cannot verify video packets: {exc}") from exc
+    rows = payload.get(section) if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise VideoProbeError("Invalid FFprobe timing data")
+    return rows
+
+
+def _packet_times(path: Path, interval: str) -> dict[int, int | None]:
+    packets = _probe_timing(
+        path, "packets", "-read_intervals", interval, "-show_entries", "packet=pts,duration,flags"
     )
-    if result.returncode:
-        raise VideoProbeError(f"Cannot probe video packet timestamps: {result.stderr.strip()}")
-    return json.loads(result.stdout).get("packets", [])
+    times = {}
+    for packet in packets:
+        flags = packet.get("flags", "")
+        if "C" in flags:
+            raise VideoProbeError("Corrupt video packet")
+        pts = packet.get("pts")
+        if "D" not in flags and isinstance(pts, int):
+            times[pts] = _parse_optional_int(packet.get("duration"))
+    return times
+
+
+def _first_packet_pts(path: Path) -> int:
+    packets = _packet_times(path, "%+#16")
+    if not packets:
+        raise VideoProbeError(
+            "Input video has no presentation timestamps; use a timestamped container"
+        )
+    return min(packets)
 
 
 def validate_video_clock(path: Path, info: VideoMetadata) -> None:
     if info.time_base is None or info.time_base <= 0:
         raise VideoProbeError("Input video has no valid presentation time base")
-    if info.start_pts is None and not any(
-        isinstance(packet.get("pts"), int) for packet in _packet_times(path, "%+#16")
-    ):
-        raise VideoProbeError(
-            "Input video has no presentation timestamps; use a timestamped container"
-        )
+    if info.start_pts is None:
+        _first_packet_pts(path)
 
 
-def last_frame_end(path: Path, info: VideoMetadata, pts: int) -> int:
+def validate_decoded_start(path: Path, info: VideoMetadata, pts: int) -> None:
+    """Some MKV seeks silently start the decoder at the second keyframe."""
+    if info.start_pts != pts:
+        first = _first_packet_pts(path)
+        if first != pts:
+            raise VideoProbeError(f"Decoder started at PTS {pts}, expected first video PTS {first}")
+
+
+def last_frame_end(
+    path: Path, info: VideoMetadata, pts: int, *, decoded_frames: int | None = None
+) -> int:
     """Get the end of the video stream, not the (possibly longer) audio track."""
+    end = None
     if info.start_pts is not None and info.duration_ts is not None:
         end = info.start_pts + info.duration_ts
-        if end > pts:
+        if end > pts and info.nb_frames and info.nb_frames == decoded_frames:
             return end
-    # Matroska commonly has no stream duration. Seek to the last displayed
-    # frame's GOP and match its packet by PTS, not by decode order.
+
+    # Read the last GOP by presentation timestamp, not packet decode order.
     assert info.time_base is not None
-    for packet in _packet_times(path, f"{float(pts * info.time_base):.6f}%"):
-        if str(packet.get("pts")) == str(pts):
-            duration = _parse_optional_int(packet.get("duration"))
-            if duration is not None:
-                return pts + duration
-    raise VideoProbeError(f"Cannot determine the duration of the last video frame at PTS {pts}")
+    packets = _packet_times(path, f"{float(pts * info.time_base):.6f}%")
+    if not packets or max(packets) != pts:
+        raise VideoProbeError(f"Decoded EOF at PTS {pts} does not match the final video packet")
+    duration = packets[pts]
+    if duration is None:
+        raise VideoProbeError(f"Cannot determine the duration of the last video frame at PTS {pts}")
+    packet_end = pts + duration
+    if decoded_frames is not None and info.nb_frames and info.nb_frames != decoded_frames:
+        if end is not None and packet_end != end:
+            raise VideoProbeError(
+                f"Incomplete video: decoded {decoded_frames} frames ending at {packet_end}, "
+                f"header declares {info.nb_frames} frames ending at {end}"
+            )
+        # Only a suspect frame count needs a whole-file packet count (no decoding).
+        video = _probe_timing(
+            path, "streams", "-count_packets", "-show_entries", "stream=nb_read_packets"
+        )
+        if (
+            len(video) != 1
+            or _parse_optional_int(video[0].get("nb_read_packets")) != decoded_frames
+        ):
+            raise VideoProbeError("Decoded frame count does not match the source video packets")
+    return packet_end

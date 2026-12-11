@@ -1,14 +1,22 @@
 """Input checks that must run before any native GPU initialization."""
 
 import subprocess
+from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
+from tests.gpu.sdr_fixtures import make_truncated_clips
 from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
 from trtvideo.video.nvcodec.encoder import format_nvenc_fps, gop_size_for_one_second
-from trtvideo.video.probe import probe_video
+from trtvideo.video.probe import (
+    VideoProbeError,
+    last_frame_end,
+    probe_video,
+    validate_decoded_start,
+)
 
 pytestmark = pytest.mark.docker
 
@@ -85,3 +93,80 @@ def test_vfr_rate_control_uses_average_not_timestamp_grid(tmp_path):
     assert info.nb_frames == 25
     assert format_nvenc_fps(info.fps_str) == "25"
     assert gop_size_for_one_second(info.fps_str) == 25
+
+
+def test_truncated_mp4_does_not_stretch_last_decoded_frame(tmp_path):
+    for path in make_truncated_clips(tmp_path):
+        info = probe_video(path)
+        assert info.nb_frames == 12
+        step = Fraction(1, 24) / info.time_base
+        assert step.denominator == 1
+        with pytest.raises(VideoProbeError, match="Incomplete|Corrupt|packets|EOF"):
+            last_frame_end(path, info, int(step * 7), decoded_frames=8)
+
+
+def test_bad_header_count_alone_does_not_fail_intact_stream(tmp_path):
+    path = tmp_path / "intact.mp4"
+    _clip(path)
+    info = replace(probe_video(path), nb_frames=26)
+    last = int(Fraction(24, 25) / info.time_base)
+    assert last_frame_end(path, info, last, decoded_frames=25) == info.duration_ts
+    with pytest.raises(VideoProbeError, match="frame count"):
+        last_frame_end(path, info, last, decoded_frames=24)
+
+
+def test_detects_missing_leading_gop_with_b_frames(tmp_path):
+    path = tmp_path / "two-gops.mkv"
+    _clip(path, "-bf", "3", "-g", "12", "-sc_threshold", "0")
+    info = probe_video(path)
+    assert info.start_pts == 0
+    validate_decoded_start(path, info, 0)
+    with pytest.raises(VideoProbeError, match="expected first video PTS 0"):
+        validate_decoded_start(path, info, 480)
+
+
+def test_matroska_long_audio_cannot_supply_video_duration(tmp_path):
+    path = tmp_path / "short.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=128x72:r=25:d=0.2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=3",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            "-c:a",
+            "aac",
+            path,
+        ],
+        check=True,
+    )
+    info = probe_video(path)
+    # AAC priming can shift the first video packet even with a zero stream start.
+    raw = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "V:0",
+            "-show_entries",
+            "packet=pts",
+            "-of",
+            "csv=p=0",
+            path,
+        ]
+    )
+    pts = [int(value) for value in raw.splitlines()]
+    assert len(pts) == 5 and info.time_base == Fraction(1, 1000)
+    validate_decoded_start(path, info, pts[0])
+    assert last_frame_end(path, info, pts[-1], decoded_frames=5) == pts[0] + 200

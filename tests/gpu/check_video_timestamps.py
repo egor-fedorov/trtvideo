@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from check_binding_strides import _build_identity, trt
 from matroska_fixture import make_matroska_pair
-from sdr_fixtures import make_timing_clip
+from sdr_fixtures import make_timing_clip, make_truncated_clips
 
 from trtvideo.pipelines.config import ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
@@ -47,6 +47,44 @@ def probe(path, stream, *, count_frames=False):
 
 
 class VideoTimestampsTest(unittest.TestCase):
+    def test_incomplete_mp4_never_replaces_previous_output(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine, output = root / "identity.engine", root / "out.mp4"
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            for source in make_truncated_clips(root):
+                with self.subTest(source=source.name):
+                    output.write_bytes(b"previous")
+                    result = root / "result.json"
+                    cmd = [
+                        "trtvideo",
+                        "--engine",
+                        engine,
+                        "--input",
+                        source,
+                        "--output",
+                        output,
+                        "--bitrate-mbps",
+                        "2",
+                        "--quiet",
+                    ]
+                    failure = subprocess.run(
+                        [*cmd, "--max-frames", "30", "--result-json", result],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertNotEqual(failure.returncode, 0)
+                    self.assertIn("ERROR:", failure.stderr)
+                    self.assertNotIn("Traceback", failure.stderr)
+                    self.assertEqual(output.read_bytes(), b"previous")
+                    self.assertFalse(result.exists())
+                    self.assertFalse(list(root.glob(".*.partial.*")))
+                    # The next decoded PTS is sufficient for a cut before the damage.
+                    subprocess.run([*cmd, "--max-frames", "3"], check=True, timeout=60)
+                    _, packets, end = probe(output, "v:0", count_frames=True)
+                    self.assertEqual((len(packets), end), (3, Fraction(3, 24)))
+
     def test_completed_pipeline_does_not_keep_gpu_sessions_alive(self):
         class ObservedPipeline(NvcodecPipeline):
             def _setup_encoder(self):

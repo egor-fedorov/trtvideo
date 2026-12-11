@@ -1,6 +1,7 @@
 import json
 from dataclasses import dataclass
 from fractions import Fraction
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -250,3 +251,58 @@ def test_probe_video_requires_a_video_stream(monkeypatch: pytest.MonkeyPatch, ex
 
     with pytest.raises(VideoProbeError, match="No video stream found"):
         video_probe.probe_video("audio-only.mkv")
+
+
+def test_trusted_clock_keeps_long_final_vfr_hold_without_scanning(monkeypatch):
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("matching header and decoder should not need a packet scan")
+
+    monkeypatch.setattr(video_probe.subprocess, "run", unexpected_probe)
+    info = VideoMetadata(
+        320, 192, 1, "1/1", 3, start_pts=50, duration_ts=3000, time_base=Fraction(1, 1000)
+    )
+    path = Path("long-hold.mp4")
+    video_probe.validate_decoded_start(path, info, 50)
+    assert video_probe.last_frame_end(path, info, 130, decoded_frames=3) == 3050
+
+
+def test_matroska_uses_last_display_packet_even_with_inferred_duration(monkeypatch):
+    payload = json.loads(_ffprobe_payload(stream_bit_rate=None, format_bit_rate=None))
+    payload["format"]["format_name"] = "matroska,webm"
+    payload["streams"][0].update(start_pts=0, duration_ts=3023, nb_frames="3", time_base="1/1000")
+    packets = [
+        {"pts": 0, "duration": 40},
+        {"pts": 80, "duration": 40},
+        {"pts": 40, "duration": 40},
+        {"pts": 120, "flags": "__D"},
+    ]
+
+    def probe(command, **kwargs):
+        result = {"packets": packets} if "-read_intervals" in command else payload
+        return FakeCompletedProcess(0, json.dumps(result))
+
+    monkeypatch.setattr(video_probe.subprocess, "run", probe)
+    path = Path("mislabeled.mp4")
+    info = video_probe.probe_video(path)
+    assert video_probe.last_frame_end(path, info, 80, decoded_frames=3) == 120
+
+
+@pytest.mark.parametrize(
+    "packets, stderr, message",
+    [
+        ([{"pts": 80, "duration": 40}], "partial file", "partial file"),
+        ([{"pts": 80, "duration": 40, "flags": "_C_"}], "", "Corrupt"),
+        ([{"pts": 80, "duration": 40}, {"pts": 120, "duration": 40}], "", "EOF"),
+        ([{"pts": 80}], "", "duration"),
+        ([], "", "EOF"),
+    ],
+)
+def test_rejects_unconfirmed_packet_tail(monkeypatch, packets, stderr, message):
+    monkeypatch.setattr(
+        video_probe.subprocess,
+        "run",
+        lambda *a, **kw: FakeCompletedProcess(0, json.dumps({"packets": packets}), stderr),
+    )
+    info = VideoMetadata(320, 192, 25, "25/1", 0, start_pts=0, time_base=Fraction(1, 1000))
+    with pytest.raises(VideoProbeError, match=message):
+        video_probe.last_frame_end(Path("source.mkv"), info, 80, decoded_frames=3)

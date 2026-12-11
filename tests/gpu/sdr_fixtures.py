@@ -1,5 +1,6 @@
 """Generate tagged H.264 inputs without importing a GPU runtime."""
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -106,3 +107,41 @@ def make_timing_clip(path: Path, rate: str, offset: str, bframes: str, *, vfr: b
         check=True,
     )
     _check_source(path, full=False)
+
+
+def make_truncated_clips(root: Path) -> tuple[Path, Path]:
+    """Keep the faststart index intact, cutting before and inside the ninth packet."""
+    source = root / "intact.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x192:r=24:d=0.5",
+            "-vf",
+            _BT709 + ":range=limited",
+            "-c:v",
+            "libx264",
+            "-bf",
+            "0",
+            "-movflags",
+            "+faststart",
+            source,
+        ],
+        check=True,
+    )
+    packets = json.loads(
+        subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "packet=pos,size", "-of", "json", source]
+        )
+    )["packets"]
+    assert len(packets) == 12
+    data = source.read_bytes()
+    start = int(packets[8]["pos"])
+    boundary, middle = root / "boundary.mp4", root / "middle.mp4"
+    boundary.write_bytes(data[:start])
+    middle.write_bytes(data[: start + int(packets[8]["size"]) // 2])
+    return boundary, middle

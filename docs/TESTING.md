@@ -235,6 +235,8 @@ outputs do not retain HDR signalling. To check for host staging, capture
 The opt-in end-to-end timestamp regression builds a small TensorRT engine and
 generates its own inputs. It checks every video PTS and copied audio packet,
 H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode.
+MP4 fixtures truncated at and inside a packet verify that premature EOF leaves
+an existing output intact, while an earlier cut with a known next PTS succeeds.
 Two finite Matroska fixtures omit the video frame count and stream duration;
 one also omits the container duration. The GPU test checks both EOF (including
 the longer audio track) and a frame limit immediately before a VFR gap:

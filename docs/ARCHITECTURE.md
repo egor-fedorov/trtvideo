@@ -186,8 +186,14 @@ are written to the private track. The CV-CUDA conversion path works as follows:
    flush. The low-level PyNvVideoCodec muxer writes these packets to a private
    video-only MP4 with their original spacing. Durations come from the next PTS
    or, at EOF, from the end of the video stream or the final packet duration.
-   The header frame count is only a progress hint. Neither the container duration
-   nor the length of a copied audio track determines the final video frame's end.
+   The header frame count is a hint, never a stop condition. A suspicious first
+   decoded PTS is checked against the first display packets, not against zero.
+   At EOF, a consistent count and video duration avoid another probe. Otherwise
+   the last displayed packet is identified by PTS, not decode order. Matroska
+   always uses the packet path because FFprobe may infer a video duration from
+   longer audio. A count mismatch requires corroborating packet count and timing;
+   conflicting evidence fails before publication. This is not a full integrity
+   scan of the input.
 9. Once the track is closed, FFmpeg aligns the enhanced video and the source
    non-video streams on the same timeline and stream-copies them into the
    staged container, with faststart for MP4/MOV.

@@ -230,6 +230,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Processing rejects multiple non-cover video tracks and explicitly interlaced
   SDR before GPU initialization. VFR encoding uses the average frame rate
   for rate control and keyframe spacing instead of the timestamp grid.
+- Verify unexpected decoder starts and early EOF against source packets
+  before replacing an output. A longer audio track no longer stretches
+  the last video frame when FFprobe infers a Matroska stream duration.
 - `export-onnx` protects the checkpoint and publishes all requested sizes with
   their evidence only after every export succeeds. Both `export-onnx` and
   `prepare-onnx` stage graphs, external weights and reports privately and
