@@ -9,7 +9,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TextIO
 
-from trtvideo.artifacts import write_atomic_text
+from trtvideo.artifacts import open_fresh_text, write_atomic_text
 from trtvideo.pipelines.config import ProcessConfig
 from trtvideo.video.metadata import VideoMetadata
 
@@ -211,6 +211,7 @@ def write_process_result(
     gpu_name: str,
     output_width: int,
     output_height: int,
+    stdout: TextIO | None = None,
 ) -> None:
     destination = config.result_json_path
     if destination is None:
@@ -249,7 +250,7 @@ def write_process_result(
         "processed_frames": summary.processed_frames,
         "timing": summary.as_json(),
     }
-    write_json_document(destination, report)
+    write_json_document(destination, report, stdout=stdout)
 
 
 def _format_duration(seconds: float | None) -> str:
@@ -315,8 +316,7 @@ class JsonLinesWriter:
             self._stream = self._stdout if self._stdout is not None else sys.stdout
             return self
         try:
-            self._destination.parent.mkdir(parents=True, exist_ok=True)
-            self._stream = self._destination.open("w", encoding="utf-8")
+            self._stream = open_fresh_text(self._destination)
             self._owns_stream = True
         except OSError as exc:
             raise ProcessReportingError(f"Cannot open progress JSONL: {self._destination}") from exc

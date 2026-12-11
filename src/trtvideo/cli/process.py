@@ -1,9 +1,13 @@
 """GPU-resident TensorRT video processing CLI."""
 
 import argparse
-from collections.abc import Sequence
+import ctypes
+import os
+import sys
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TextIO, cast
 
 from trtvideo import package_version
 from trtvideo.pipelines.config import PipelineError, ProcessConfig, default_output_path
@@ -138,13 +142,31 @@ def process_config_from_args(args: argparse.Namespace) -> ProcessConfig:
     )
 
 
+@contextmanager
+def _report_stdout() -> Generator[TextIO, None, None]:
+    """Reserve stdout for reports before loading SDKs that log directly to fd 1."""
+    sys.stdout.flush()
+    with os.fdopen(os.dup(1), "w", encoding="utf-8") as reports:
+        os.dup2(2, 1)
+        try:
+            yield reports
+        finally:
+            try:
+                sys.stdout.flush()
+                ctypes.CDLL(None).fflush(None)  # Drain native stdio before restoring fd 1.
+            finally:
+                os.dup2(reports.fileno(), 1)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    from trtvideo.pipelines.nvcodec import NvcodecPipeline
-
     try:
-        NvcodecPipeline(process_config_from_args(args)).run()
+        config = process_config_from_args(args)
+        with _report_stdout() as stdout:
+            from trtvideo.pipelines.nvcodec import NvcodecPipeline
+
+            NvcodecPipeline(config, stdout=stdout).run()
     except PipelineError as exc:
         parser.exit(1, f"ERROR: {exc}\n")
 

@@ -8,6 +8,7 @@ from collections.abc import Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TextIO
 
 
 def sha256_file(path: Path) -> str:
@@ -35,21 +36,39 @@ def locked_directory(path: Path, *, wait: bool = True) -> Generator[None, None, 
         os.close(fd)
 
 
+def _replace_regular_file(staged: Path, path: Path) -> None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        pass  # The staged file already has the caller's normal umask.
+    else:
+        if not stat.S_ISREG(mode):
+            raise OSError(f"Expected a regular file for report: {path}")
+        staged.chmod(mode & 0o777)
+    os.replace(staged, path)
+
+
+def open_fresh_text(path: Path) -> TextIO:
+    """Publish a new inode and keep streaming to it, never truncating an existing link."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".trtvideo-stage-", dir=path.parent) as directory:
+        staged = Path(directory) / "stream"
+        stream = staged.open("x", encoding="utf-8")
+        try:
+            _replace_regular_file(staged, path)
+        except BaseException:
+            stream.close()
+            raise
+        return stream
+
+
 def write_atomic_text(path: Path, text: str) -> None:
     """Replace one regular file with complete UTF-8 text; concurrent writers stage separately."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".trtvideo-stage-", dir=path.parent) as directory:
         staged = Path(directory) / "document"
         staged.write_text(text, encoding="utf-8")
-        try:
-            mode = path.lstat().st_mode
-        except FileNotFoundError:
-            pass  # The staged file already has the caller's normal umask.
-        else:
-            if not stat.S_ISREG(mode):
-                raise OSError(f"Expected a regular file for report: {path}")
-            staged.chmod(mode & 0o777)
-        os.replace(staged, path)
+        _replace_regular_file(staged, path)
 
 
 def validate_destinations(outputs: Sequence[Path], inputs: Sequence[Path]) -> None:
