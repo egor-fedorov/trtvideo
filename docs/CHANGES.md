@@ -106,6 +106,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Video output is restricted to single-file MP4, M4V, MOV and MKV containers.
+  FFmpeg preflight uses a private directory and the same explicit muxer as
+  the final output, so segmented formats cannot overwrite neighboring files.
 - Limited-range BT.709 SDR with dense FP32 model inputs and outputs now uses
   fused GPU color conversion when NVRTC supports the device. Other SDR modes
   continue to use CV-CUDA. No new dependency or command-line flag is required.

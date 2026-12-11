@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import tempfile
 from dataclasses import replace
@@ -19,6 +18,17 @@ class MediaPreservationError(RuntimeError):
 
 
 _MOV_FAMILY = {".mp4", ".m4v", ".mov"}
+_OUTPUT_MUXERS = {".mp4": "mp4", ".m4v": "mp4", ".mov": "mov", ".mkv": "matroska"}
+
+
+def output_muxer(output: Path) -> str:
+    """Only muxers that produce a single file can participate in atomic replacement."""
+    suffix = output.suffix.lower()
+    if suffix not in _OUTPUT_MUXERS:
+        raise MediaPreservationError(
+            f"Unsupported output container {suffix!r}; use .mp4, .m4v, .mov or .mkv"
+        )
+    return _OUTPUT_MUXERS[suffix]
 
 
 def muxed_track_properties(source: VideoTrackProperties, output: Path) -> VideoTrackProperties:
@@ -157,8 +167,17 @@ def build_container_preflight_command(
         "1",
         "-t",
         "0.04",
+        "-f",
+        output_muxer(Path(output_path)),
         output_path,
     ]
+
+
+def _run_preflight(command: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(command, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise MediaPreservationError("ffmpeg executable was not found") from exc
 
 
 def preflight_output_container(
@@ -176,17 +195,11 @@ def preflight_output_container(
     if Path(input_path).resolve() == output.resolve():
         raise MediaPreservationError("input and output paths must be different")
 
-    # Atomic publication replaces the named entry, not an existing symlink target.
+    muxer = output_muxer(output)
     suffix = output.suffix.lower()
-    if not suffix:
-        raise MediaPreservationError(
-            "output path must have a container extension such as .mkv or .mp4"
-        )
-
     expected = muxed_track_properties(track_properties, output)
-    fd, preflight_path = tempfile.mkstemp(prefix="trtvideo-preflight-", suffix=suffix)
-    os.close(fd)
-    try:
+    with tempfile.TemporaryDirectory(prefix="trtvideo-preflight-") as directory:
+        preflight_path = str(Path(directory) / f"probe{suffix}")
         if (
             mp4_copy_candidate
             and suffix == ".mp4"
@@ -197,7 +210,7 @@ def preflight_output_container(
         ):
             # Nothing else to preserve. Exercise the real muxer without a dummy encode;
             # a source packet unsuitable for stream copy need not prevent re-encoding.
-            copy = subprocess.run(
+            copy = _run_preflight(
                 [
                     "ffmpeg",
                     "-v",
@@ -216,10 +229,10 @@ def preflight_output_container(
                     "copy",
                     "-frames:v",
                     "1",
+                    "-f",
+                    muxer,
                     preflight_path,
-                ],
-                capture_output=True,
-                text=True,
+                ]
             )
             if copy.returncode == 0:
                 return
@@ -231,7 +244,7 @@ def preflight_output_container(
             codec=codec,
             main10=main10,
         )
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = _run_preflight(command)
         if result.returncode == 0:
             verify_video_track(expected, probe_video(preflight_path).track_properties, output)
             return
@@ -245,7 +258,3 @@ def preflight_output_container(
         raise MediaPreservationError(
             f"output container cannot preserve every source stream:\n{details}\n{recommendation}"
         )
-    except FileNotFoundError as exc:
-        raise MediaPreservationError("ffmpeg executable was not found") from exc
-    finally:
-        Path(preflight_path).unlink(missing_ok=True)

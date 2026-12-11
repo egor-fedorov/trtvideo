@@ -14,6 +14,7 @@ from trtvideo.video.output.preservation import (
     MediaPreservationError,
     build_ffmpeg_stream_copy_args,
     muxed_track_properties,
+    output_muxer,
     rotation_args,
     verify_video_track,
     video_track_args,
@@ -122,7 +123,9 @@ def remux_track(
         if scale > 2**31 - 1:
             scale = start.denominator
         command.extend(["-movflags", "+faststart", "-movie_timescale", str(scale)])
-    result = subprocess.run([*command, str(output)], capture_output=True, text=True)
+    result = subprocess.run(
+        [*command, "-f", output_muxer(output), str(output)], capture_output=True, text=True
+    )
     if result.returncode:
         raise MediaPreservationError(f"Cannot remux timestamped video: {result.stderr.strip()}")
     observed = probe_video(output)

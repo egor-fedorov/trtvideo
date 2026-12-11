@@ -106,7 +106,7 @@ def test_preflight_uses_selected_container_and_preservation_contract() -> None:
         preserve_chapters=True,
     )
 
-    assert command[-1] == "probe.mp4"
+    assert command[-3:] == ["-f", "mp4", "probe.mp4"]
     assert command[command.index("1:a?") - 1 : command.index("1:a?") + 1] == ["-map", "1:a?"]
     assert command[command.index("1:t?") - 1 : command.index("1:t?") + 1] == ["-map", "1:t?"]
     assert command[command.index("-map_chapters") + 1] == "1"
@@ -183,6 +183,8 @@ def test_packet_copy_failure_defers_to_the_full_preflight(monkeypatch):
     monkeypatch.setattr(output_preservation, "probe_video", probe)
     preflight_output_container("in.mp4", "out.mp4", preserve_chapters=True, mp4_copy_candidate=True)
     first, second = [call.args[0] for call in run.call_args_list]
+    assert first[-3:-1] == second[-3:-1] == ["-f", "mp4"]
+    assert not Path(first[-1]).parent.exists()
     assert "lavfi" not in first and "copy" in first
     assert "lavfi" in second
     probe.assert_called_once()

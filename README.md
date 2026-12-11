@@ -620,7 +620,10 @@ docker run --rm --gpus all \
 ```
 
 When `--output` is omitted, the command writes next to the input using the
-`_processed` suffix, for example `input_processed.mp4`.
+`_processed` suffix, for example `input_processed.mp4`. Choose a single-file
+output: `.mp4`, `.m4v` (MP4), `.mov` or `.mkv`. For other input extensions,
+pass `--output` explicitly. Segmented formats such as DASH and HLS cannot
+be published atomically and are rejected before muxing.
 
 The pipeline replaces the source video with the enhanced stream and copies every
 source audio, subtitle, data, and attachment stream without transcoding. A cover

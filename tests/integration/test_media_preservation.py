@@ -1,5 +1,6 @@
 import json
 import subprocess
+import tempfile
 from fractions import Fraction
 from pathlib import Path
 
@@ -556,6 +557,44 @@ def test_mp4_preflight_and_final_track_verification(tmp_path, monkeypatch, langu
         assert commands[-1][0] == "ffprobe" and commands[-1][-1] == str(stage)
     assert observed.track_properties == info.track_properties
     assert observed == probe_video(output)
+
+
+@pytest.mark.parametrize("suffix", [".mpd", ".m3u8"])
+def test_segmented_output_cannot_write_preflight_or_remux_siblings(tmp_path, monkeypatch, suffix):
+    source = tmp_path / "source.mp4"
+    _run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=0.1", str(source)])
+    scratch, dest = tmp_path / "tmp", tmp_path / "dest"
+    for folder in (scratch, dest):
+        folder.mkdir()
+        (folder / "init-stream0.m4s").write_bytes(b"KEEP")
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    output = dest / f"result{suffix}"
+    with (
+        pytest.raises(MediaPreservationError, match="Unsupported output container"),
+        AtomicOutputTransaction(str(source), str(output), preserve_chapters=True),
+    ):
+        pytest.fail("No transaction should have started")
+    with pytest.raises(MediaPreservationError, match="Unsupported output container"):
+        remux_track(source, source, output, start=Fraction(0), end=None, color_args=[])
+    for folder in (scratch, dest):
+        assert {file.name: file.read_bytes() for file in folder.iterdir()} == {
+            "init-stream0.m4s": b"KEEP"
+        }
+
+
+@pytest.mark.parametrize(
+    "suffix,format_name", [(".mp4", "mp4"), (".MOV", "mov"), (".m4v", "mp4"), (".mkv", "matroska")]
+)
+def test_single_file_muxer_produces_a_probeable_container(tmp_path, suffix, format_name):
+    source = tmp_path / "source.mp4"
+    _run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=0.1", str(source)])
+    output = tmp_path / f"output{suffix}"
+    with AtomicOutputTransaction(str(source), str(output), preserve_chapters=True) as staged:
+        remux_track(source, source, staged, start=Fraction(0), end=None, color_args=[])
+    probe, packets, error = probe_output(output)
+    assert not error
+    assert format_name in probe["format"]["format_name"].split(",")
+    assert len(packets) == probe["decoded_video_frames"] == 3
 
 
 def test_preflight_validates_the_requested_suffix_before_replacing_a_symlink(tmp_path):
