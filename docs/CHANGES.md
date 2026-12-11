@@ -227,6 +227,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Ignore embedded cover art when selecting the source video for inference,
   compatibility input preparation, packet counts and full-decode checks.
   Compatibility reports accept full-range SDR H.264 with matching range tags.
+- Processing rejects multiple non-cover video tracks and explicitly interlaced
+  SDR before GPU initialization. VFR encoding uses the average frame rate
+  for rate control and keyframe spacing instead of the timestamp grid.
 - `export-onnx` protects the checkpoint and publishes all requested sizes with
   their evidence only after every export succeeds. Both `export-onnx` and
   `prepare-onnx` stage graphs, external weights and reports privately and

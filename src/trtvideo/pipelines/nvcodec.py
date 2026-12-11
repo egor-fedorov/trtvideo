@@ -270,6 +270,11 @@ class NvcodecPipeline:
         self.config.validate_outputs()
 
     def _validate_video_input(self, info: VideoMetadata) -> None:
+        if not self._hdr and info.field_order in {"tt", "tb", "bb", "bt"}:
+            raise PipelineError(
+                f"Interlaced SDR input (field_order={info.field_order}) is not supported. "
+                "Deinterlace to progressive video before processing."
+            )
         if not self._hdr and info.pix_fmt not in {"nv12", "yuv420p", "yuvj420p"}:
             raise PipelineError(
                 "trtvideo currently supports only 8-bit SDR NV12/yuv420p/yuvj420p input, "

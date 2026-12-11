@@ -9,7 +9,6 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from trtvideo.video.fps import parse_fps
 from trtvideo.video.geometry import DisplayGeometry
 from trtvideo.video.inspection import is_content_video
 from trtvideo.video.metadata import VideoMetadata, VideoTrackProperties
@@ -47,14 +46,26 @@ def _parse_optional_int(value: Any) -> int | None:
     return parsed if parsed > 0 else None
 
 
+def _nominal_rate(stream: dict[str, Any]) -> Fraction:
+    # r_frame_rate can describe the timestamp grid rather than the VFR cadence.
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            rate = Fraction(str(stream.get(key)))
+        except (ValueError, ZeroDivisionError):
+            continue
+        if 0 < rate.numerator < 2**31 and rate.denominator < 2**31:
+            return rate
+    raise VideoProbeError("No valid video frame rate for encoder rate control")
+
+
 def _video_metadata(stream: dict[str, Any], container_bit_rate: int | None) -> VideoMetadata:
+    rate = _nominal_rate(stream)
     try:
-        fps_str = str(stream.get("r_frame_rate", "30/1"))
         return VideoMetadata(
             width=int(stream["width"]),
             height=int(stream["height"]),
-            fps=parse_fps(fps_str),
-            fps_str=fps_str,
+            fps=float(rate),
+            fps_str=f"{rate.numerator}/{rate.denominator}",
             nb_frames=_parse_optional_int(stream.get("nb_frames")) or 0,
             time_base=Fraction(stream["time_base"]) if stream.get("time_base") else None,
             start_pts=int(stream["start_pts"])
@@ -82,7 +93,7 @@ def _video_metadata(stream: dict[str, Any], container_bit_rate: int | None) -> V
 
 
 def probe_video(input_path: str | Path) -> VideoMetadata:
-    """Read and normalize the primary video stream metadata through FFprobe."""
+    """Read the single content video stream; the decoder cannot select a track by index."""
     command = [
         "ffprobe",
         "-v",
@@ -116,22 +127,27 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     streams = payload.get("streams")
     if not isinstance(streams, list):
         raise VideoProbeError("FFprobe output does not contain a stream list")
-    for stream in streams:
-        if isinstance(stream, dict) and is_content_video(stream):
-            info = _video_metadata(stream, container_bit_rate)
-            format_tags = format_payload.get("tags", {})
-            if (
-                Path(input_path).suffix.lower() == ".mp4"
-                and "mp4" in str(format_payload.get("format_name", "")).split(",")
-                and len(streams) == 1
-                and payload.get("chapters") == []
-                and isinstance(format_tags, dict)
-                and format_tags.keys() <= _MP4_FORMAT_TAGS
-                and _plain_h264_track(info, stream)
-            ):
-                return replace(info, mp4_copy_candidate=True)
-            return info
-    raise VideoProbeError("No video stream found (attached pictures are not processed)")
+    videos = [s for s in streams if isinstance(s, dict) and is_content_video(s)]
+    if not videos:
+        raise VideoProbeError("No video stream found (attached pictures are not processed)")
+    if len(videos) != 1:
+        raise VideoProbeError(
+            f"Found {len(videos)} video streams; remux the input with exactly one video track"
+        )
+    stream = videos[0]
+    info = _video_metadata(stream, container_bit_rate)
+    format_tags = format_payload.get("tags", {})
+    if (
+        Path(input_path).suffix.lower() == ".mp4"
+        and "mp4" in str(format_payload.get("format_name", "")).split(",")
+        and len(streams) == 1
+        and payload.get("chapters") == []
+        and isinstance(format_tags, dict)
+        and format_tags.keys() <= _MP4_FORMAT_TAGS
+        and _plain_h264_track(info, stream)
+    ):
+        return replace(info, mp4_copy_candidate=True)
+    return info
 
 
 def _packet_times(path: Path, interval: str) -> list[dict[str, Any]]:

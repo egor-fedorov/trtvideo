@@ -57,7 +57,15 @@ def test_parse_optional_int(value: object, expected: int | None) -> None:
 @pytest.mark.parametrize("timing", [{}, {"nb_frames": "N/A", "duration_ts": "N/A"}])
 def test_unknown_count_and_duration_preserve_video_clock(timing: dict[str, str]) -> None:
     info = video_probe._video_metadata(
-        {"width": 320, "height": 192, "start_pts": 40, "time_base": "1/1000", **timing}, None
+        {
+            "width": 320,
+            "height": 192,
+            "start_pts": 40,
+            "time_base": "1/1000",
+            "r_frame_rate": "25/1",
+            **timing,
+        },
+        None,
     )
     assert info.nb_frames == 0
     assert info.duration_ts is None
@@ -107,7 +115,7 @@ def test_probe_video_keeps_container_bitrate_fallback(
     [
         (None, [], {}, {}, "in.MP4", True),
         ({"codec_type": "audio"}, [], {}, {}, "in.mp4", False),
-        ({"codec_type": "video"}, [], {}, {}, "in.mp4", False),
+        ({"codec_type": "video", "disposition": {"attached_pic": 1}}, [], {}, {}, "in.mp4", False),
         (None, [{"id": 0}], {}, {}, "in.mp4", False),
         (None, None, {}, {}, "in.mp4", False),
         (None, [], {"sample_aspect_ratio": "4:3"}, {}, "in.mp4", False),
@@ -146,6 +154,48 @@ def test_probe_video_raises_when_ffprobe_fails(monkeypatch: pytest.MonkeyPatch) 
 
     with pytest.raises(VideoProbeError, match="FFprobe failed: bad input"):
         video_probe.probe_video("missing.mp4")
+
+
+@pytest.mark.parametrize("default", [0, 1])
+def test_rejects_multiple_video_tracks_regardless_of_default(monkeypatch, default):
+    streams = [
+        {"codec_type": "video", "disposition": {"default": flag}} for flag in (default, 1 - default)
+    ]
+    monkeypatch.setattr(
+        video_probe.subprocess,
+        "run",
+        lambda *a, **kw: FakeCompletedProcess(0, json.dumps({"streams": streams})),
+    )
+    with pytest.raises(VideoProbeError, match="exactly one video track"):
+        video_probe.probe_video("multi.mp4")
+
+
+@pytest.mark.parametrize(
+    "average, grid, expected",
+    [
+        ("25/1", "2000/1", "25/1"),
+        ("30000/1001", "30/1", "30000/1001"),
+        ("1/2", "25/1", "1/2"),
+        ("0/0", "24/1", "24/1"),
+        ("N/A", "25/1", "25/1"),
+        ("NaN", "24/1", "24/1"),
+        ("-1/1", "25/1", "25/1"),
+    ],
+)
+def test_encoder_rate_prefers_valid_average(average, grid, expected):
+    info = video_probe._video_metadata(
+        {"width": 320, "height": 192, "avg_frame_rate": average, "r_frame_rate": grid}, None
+    )
+    assert info.fps_str == expected
+    assert info.fps == float(Fraction(expected))
+
+
+@pytest.mark.parametrize("value", [None, "0/0", "0/1", "inf", "1/0", "2147483648/1"])
+def test_rejects_unusable_encoder_rates(value):
+    with pytest.raises(VideoProbeError, match="frame rate"):
+        video_probe._video_metadata(
+            {"width": 320, "height": 192, "avg_frame_rate": "0/0", "r_frame_rate": value}, None
+        )
 
 
 def test_probe_video_rejects_invalid_json(monkeypatch: pytest.MonkeyPatch) -> None:

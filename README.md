@@ -625,6 +625,10 @@ output: `.mp4`, `.m4v` (MP4), `.mov` or `.mkv`. For other input extensions,
 pass `--output` explicitly. Segmented formats such as DASH and HLS cannot
 be published atomically and are rejected before muxing.
 
+Provide exactly one video track, excluding attached cover art. For multi-angle
+input, remux the desired track first. Explicitly interlaced SDR must be
+deinterlaced before processing; an unknown field order alone is not rejected.
+
 The pipeline replaces the source video with the enhanced stream and copies every
 source audio, subtitle, data, and attachment stream without transcoding. A cover
 reported as a video stream with `attached_pic` is neither processed nor copied;
@@ -654,6 +658,9 @@ Constant- and variable-frame-rate (VFR) video use the source presentation
 timestamps. Uneven frame intervals and the original audio/video offset are
 preserved; there is no FPS conversion. Missing or non-increasing timestamps
 are an error, not a reason to guess a constant rate.
+NVENC rate control and keyframe spacing use the average video rate when
+available, falling back to the reported base rate. Neither replaces the
+frame timestamps.
 
 Finite files need not declare a frame count or container duration. For example,
 a timestamped Matroska file can be decoded to EOF using the last video packet's
