@@ -11,12 +11,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NotRequired, TypedDict
 
-from trtvideo.artifacts import locked_directory, sha256_file, staged_outputs, validate_destinations
+from trtvideo.artifacts import locked_directory
 from trtvideo.models.onnx_bundle import (
     OnnxBundleError,
     OnnxIdentity,
     inspect_onnx_bundle,
     parse_onnx_identity,
+    stage_onnx_publication,
 )
 
 KEEP_IO_TYPES_FOR_FP16 = True
@@ -147,28 +148,15 @@ def record_preparation(
         )
         if converter is not None:
             record["converter"] = converter
-        receipt = preparation_path(output)
         with locked_directory(output.parent):
             original = inspect_onnx_bundle(source)
             if original.identity() != before:
                 raise OnnxBundleError("Source ONNX graph or external weights changed during preparation")
             inputs = [source, *(source.parent / f.location for f in original.external_files)]
-            weights = {}
-            for item in generated.external_files:
-                dest = output.parent / item.location
-                if not dest.resolve().is_relative_to(output.parent.resolve()):
-                    raise OnnxBundleError("External output weights escape the destination directory")
-                if dest.exists():
-                    # A different graph can already reference this external weight file.
-                    if dest.is_symlink() or not dest.is_file() or sha256_file(dest) != item.sha256:
-                        raise OnnxBundleError(f"Conflicting external output weights: {item.location}")
-                    inputs.append(dest)
-                else:
-                    weights[dest] = graph.parent / item.location
-            destinations = [*weights, output, receipt]
-            validate_destinations(destinations, inputs)
-            with staged_outputs(destinations) as staged:
-                for dest, path in weights.items():
-                    path.replace(staged[dest])
-                graph.replace(staged[output])
-                staged[receipt].write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            with stage_onnx_publication(
+                {graph: generated},
+                output_dir=output.parent,
+                report=preparation_path(output),
+                inputs=inputs,
+            ) as receipt:
+                receipt.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")

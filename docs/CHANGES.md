@@ -227,8 +227,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Ignore embedded cover art when selecting the source video for inference,
   compatibility input preparation, packet counts and full-decode checks.
   Compatibility reports accept full-range SDR H.264 with matching range tags.
-- `prepare-onnx` now publishes verified graphs and preparation receipts without
-  sharing temporary files; a failed conversion preserves previous outputs.
+- `export-onnx` protects the checkpoint and publishes all requested sizes with
+  their evidence only after every export succeeds. Both `export-onnx` and
+  `prepare-onnx` stage graphs, external weights and reports privately and
+  roll back replacements on publication errors.
   Concurrent demos must use separate cache roots.
 - Publish model sidecars, compatibility documents, and process result/profile
   files without shared temporary names or partially overwriting prior reports.

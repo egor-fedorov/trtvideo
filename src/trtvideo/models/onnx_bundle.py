@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypedDict
 
-
-from trtvideo.artifacts import sha256_file
+from trtvideo.artifacts import sha256_file, staged_outputs, validate_destinations
 
 
 class OnnxBundleError(ValueError):
@@ -156,3 +156,46 @@ def inspect_onnx_bundle(path: Path) -> OnnxBundle:
         return OnnxBundle(digest, size, tuple(files))
     except (OSError, RuntimeError) as exc:
         raise OnnxBundleError("Cannot read ONNX graph or its referenced external data") from exc
+
+
+@contextmanager
+def stage_onnx_publication(
+    graphs: Mapping[Path, OnnxBundle],
+    *,
+    output_dir: Path,
+    report: Path,
+    inputs: Sequence[Path],
+) -> Generator[Path, None, None]:
+    """Under the caller's directory lock, stage weights and graphs, then the report."""
+    root = output_dir.resolve()
+    weights: dict[Path, tuple[Path, str]] = {}
+    for graph, bundle in graphs.items():
+        for item in bundle.external_files:
+            dest = output_dir / item.location
+            source = graph.parent / item.location
+            if not dest.resolve().is_relative_to(root) or source.is_symlink():
+                raise OnnxBundleError("External output weights escape the destination directory")
+            _, digest = weights.setdefault(dest, (source, item.sha256))
+            if digest != item.sha256:
+                raise OnnxBundleError(f"Conflicting external output weights: {item.location}")
+
+    destinations = [output_dir / graph.name for graph in graphs]
+    protected = list(inputs)
+    new_weights = {}
+    for dest, (source, digest) in weights.items():
+        if not dest.exists():
+            new_weights[dest] = source
+        elif dest.is_symlink() or not dest.is_file() or sha256_file(dest) != digest:
+            raise OnnxBundleError(f"Conflicting external output weights: {dest}")
+        else:
+            # Unchanged weights can be shared with the source or another model.
+            protected.append(dest)
+
+    outputs = [*new_weights, *destinations, report]
+    validate_destinations(outputs, protected)
+    with staged_outputs(outputs) as staged:
+        for dest, source in new_weights.items():
+            source.replace(staged[dest])
+        for graph in graphs:
+            graph.replace(staged[output_dir / graph.name])
+        yield staged[report]
