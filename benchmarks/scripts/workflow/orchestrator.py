@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +17,9 @@ from typing import Any
 from benchmarks.scripts.workflow import operations
 from benchmarks.scripts.workflow.matrix import DEFAULT_MATRIX, WorkflowMatrix
 from benchmarks.scripts.workflow.operations import Job
+from benchmarks.scripts.workflow.receipts import step_receipt
 from benchmarks.scripts.workflow.retry import archive_attempt
+from trtvideo.artifacts import write_atomic_text
 
 GOALS = ("project", "comparative", "tuned", "diagnostics")
 COMPARATIVE_PROFILE = "upstream-default"
@@ -186,7 +190,7 @@ class WorkflowState:
 
     path: Path
     context: dict[str, Any]
-    completed_steps: list[dict[str, str]]
+    completed_steps: list[dict[str, Any]]
 
     @classmethod
     def open(
@@ -206,7 +210,7 @@ class WorkflowState:
             value = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise WorkflowError(f"Cannot read workflow state {path}: {exc}") from exc
-        if not isinstance(value, dict) or value.get("schema_version") != 2:
+        if not isinstance(value, dict) or value.get("schema_version") != 3:
             raise WorkflowError(f"Invalid or legacy workflow state; cannot resume: {path}")
         if value.get("context") != context:
             raise WorkflowError("Workflow state does not match current selection")
@@ -215,6 +219,9 @@ class WorkflowState:
             isinstance(item, dict)
             and isinstance(item.get("key"), str)
             and isinstance(item.get("completed_at"), str)
+            and isinstance(item.get("receipt"), dict)
+            and bool(item["receipt"])
+            and all(isinstance(v, str) and v for v in item["receipt"].values())
             for item in completed
         ):
             raise WorkflowError("Workflow state has invalid completed steps")
@@ -224,28 +231,56 @@ class WorkflowState:
     def completed_keys(self) -> set[str]:
         return {item["key"] for item in self.completed_steps}
 
-    def complete(self, key: str) -> None:
-        if key in self.completed_keys:
-            return
-        self.completed_steps.append(
+    @contextmanager
+    def locked(self, plan: Sequence[Step], root: Path) -> Generator[None, None, None]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Lock a stable sibling: publishing the journal replaces its inode.
+        with self.path.with_name(self.path.name + ".lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise WorkflowError(f"Workflow already running: {self.path}") from exc
+            current = self.open(self.path, context=self.context, resume=bool(self.completed_steps))
+            if current.completed_steps != self.completed_steps:
+                raise WorkflowError(f"Workflow state changed before locking: {self.path}")
+            if [s.key for s in plan[: len(self.completed_steps)]] != [
+                r["key"] for r in self.completed_steps
+            ]:
+                raise WorkflowError("Completed steps do not match workflow plan")
+            for step, record in zip(plan, self.completed_steps, strict=False):
+                actual = _receipt(step, root)
+                expected = record["receipt"]
+                for key in actual.keys() | expected.keys():
+                    if actual.get(key) != expected.get(key):
+                        raise WorkflowError(f"{step.key}: completed output changed: {key}")
+            yield
+
+    def complete(self, key: str, receipt: dict[str, str]) -> None:
+        completed = [
+            *self.completed_steps,
             {
                 "key": key,
+                "receipt": receipt,
                 # datetime.UTC is unavailable on the supported Python 3.10 host.
                 "completed_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
-            }
-        )
+            },
+        ]
         document = {
-            "schema_version": 2,
+            "schema_version": 3,
             "context": self.context,
-            "completed_steps": self.completed_steps,
+            "completed_steps": completed,
         }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(f"{self.path.suffix}.tmp")
-        temporary.write_text(
-            json.dumps(document, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+        write_atomic_text(
+            self.path, json.dumps(document, indent=2, sort_keys=True, allow_nan=False) + "\n"
         )
-        temporary.replace(self.path)
+        self.completed_steps = completed
+
+
+def _receipt(step: Step, root: Path) -> dict[str, str]:
+    try:
+        return step_receipt(root, step.operation, step.job)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise WorkflowError(f"{step.key}: cannot verify completed output: {exc}") from exc
 
 
 CommandExecutor = Callable[[Step, Path], None]
@@ -267,6 +302,20 @@ def run_plan(
     executor: CommandExecutor = execute_command,
 ) -> None:
     """Execute or print a workflow plan, persisting only successful steps."""
+    if state is None and not dry_run:
+        raise WorkflowError("Workflow execution requires a journal")
+    with state.locked(plan, root) if state is not None and not dry_run else nullcontext():
+        _run_steps(plan, root, state, dry_run, matrix_path, executor)
+
+
+def _run_steps(
+    plan: Sequence[Step],
+    root: Path,
+    state: WorkflowState | None,
+    dry_run: bool,
+    matrix_path: str,
+    executor: CommandExecutor,
+) -> None:
     completed = state.completed_keys if state is not None else set()
     for index, step in enumerate(plan, start=1):
         prefix = f"[{index}/{len(plan)}]"
@@ -325,4 +374,4 @@ def run_plan(
             archive_attempt(directory)
         executor(step, root)
         assert state is not None
-        state.complete(step.key)
+        state.complete(step.key, _receipt(step, root))

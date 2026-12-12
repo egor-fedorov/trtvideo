@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.workflow import orchestrator
 from benchmarks.scripts.workflow.cli import _require_supported_python, _step
 from benchmarks.scripts.workflow.matrix import WorkflowMatrixError, load_workflow_matrix
 from benchmarks.scripts.workflow.operations import Job
@@ -20,6 +21,7 @@ from benchmarks.scripts.workflow.orchestrator import (
     build_plan,
     run_plan,
 )
+from benchmarks.scripts.workflow.receipts import _outputs
 
 ROOT = Path(__file__).resolve().parents[4]
 MATRIX_PATH = ROOT / "benchmarks/workflows/canonical.json"
@@ -153,6 +155,13 @@ def test_diagnostics_goal_runs_all_ceilings_and_one_nsight_trace() -> None:
     assert "build-tas" not in targets
 
 
+def _produce(step, root):
+    for name in _outputs(root, step.operation, step.job):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"status": "valid"}')
+
+
 def test_resume_skips_only_successfully_recorded_steps(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
     context = {"goal": "project", "repository_revision": "revision"}
@@ -161,20 +170,21 @@ def test_resume_skips_only_successfully_recorded_steps(tmp_path: Path) -> None:
         Step(
             key="first",
             label="First",
-            operation="first",
+            operation="run-trtvideo",
             job=Job("manifest", "720p", "engine", "tas"),
         ),
         Step(
             key="second",
             label="Second",
-            operation="second",
+            operation="run-trtexec",
             job=Job("manifest", "720p", "engine", "tas"),
         ),
     )
     executed: list[str] = []
 
     def execute(command: Step, _cwd: Path) -> None:
-        executed.append(command.operation)
+        _produce(command, _cwd)
+        executed.append(command.key)
 
     run_plan(
         plan[:1],
@@ -217,6 +227,7 @@ def test_unjournaled_smoke_is_archived_then_rerun(tmp_path, old):
     def execute(command, root):
         assert not dest.exists()
         calls.append(command)
+        _produce(command, root)
 
     for dry_run in [True, False, False]:
         run_plan([step], root=tmp_path, state=state, dry_run=dry_run, executor=execute)
@@ -255,6 +266,7 @@ def test_resume_preserves_every_unjournaled_output(tmp_path, goal, op, outputs):
             assert not path.exists()
             path.mkdir()
             (path / "evidence").write_text("new")
+        _produce(step, root)
 
     run_plan([step], root=tmp_path, state=None, dry_run=True, executor=run)
     for _ in range(2):
@@ -280,7 +292,7 @@ def test_comparative_workflow_resumes_only_existing_campaign(tmp_path):
         root=tmp_path,
         state=WorkflowState(tmp_path / "state.json", {}, []),
         dry_run=False,
-        executor=lambda s, _: calls.append(s.job.resume),
+        executor=lambda s, root: (calls.append(s.job.resume), _produce(s, root)),
     )
     assert calls == [True, False, False, False]
 
@@ -315,7 +327,7 @@ def test_resume_rejects_different_context(tmp_path: Path) -> None:
         context={"goal": "project"},
         resume=False,
     )
-    state.complete("build")
+    state.complete("build", {"image": "sha256:abc"})
 
     with pytest.raises(WorkflowError, match="does not match"):
         WorkflowState.open(
@@ -387,16 +399,22 @@ def test_legacy_workflow_matrix_is_rejected(tmp_path: Path) -> None:
         load_workflow_matrix(path)
 
 
-def test_legacy_workflow_resume_is_rejected_even_with_matching_context(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [1, 2])
+def test_legacy_workflow_resume_is_rejected_even_with_matching_context(
+    tmp_path: Path, version: int
+) -> None:
     path = tmp_path / "state.json"
     context = {"goal": "tuned", "participants": ["trtvideo", "vstrt", "tas"]}
-    path.write_text(json.dumps({"schema_version": 1, "context": context, "completed_steps": []}))
+    path.write_text(
+        json.dumps({"schema_version": version, "context": context, "completed_steps": []})
+    )
 
     with pytest.raises(WorkflowError, match="legacy workflow state"):
         WorkflowState.open(path, context=context, resume=True)
 
 
-def test_tas_preflight_failure_stops_sweep_and_can_resume(tmp_path: Path) -> None:
+def test_tas_preflight_failure_stops_sweep_and_can_resume(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(orchestrator, "step_receipt", lambda root, op, job: {"mock": op})
     matrix = load_workflow_matrix(MATRIX_PATH)
     plan = build_plan(
         root=ROOT,
@@ -458,3 +476,91 @@ def test_step_rejects_nonfinite_idle_even_in_dry_run(value, capsys):
     with pytest.raises(SystemExit) as exc:
         _step(["run-tas", "--dry-run", f"--idle-seconds={value}"])
     assert exc.value.code == 2 and "--idle-seconds must be finite" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("change", ["delete", "edit", "child"])
+def test_resume_checks_final_suite_before_any_execution(tmp_path, change):
+    step = Step("project:span-720p", "project", "run-trtvideo", Job("span.json", "720p", "", ""))
+    suite = tmp_path / step.job.directory("trtvideo") / "suite.json"
+    manifest = suite.parent / "run-01" / "manifest.json"
+
+    def produce(step, root):
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}")
+        suite.write_text(
+            json.dumps({"status": "valid", "runs": [{"manifest": str(manifest.relative_to(root))}]})
+        )
+
+    path = tmp_path / "workflow.json"
+    run_plan(
+        [step],
+        root=tmp_path,
+        state=WorkflowState.open(path, context={}, resume=False),
+        dry_run=False,
+        executor=produce,
+    )
+    original = path.read_bytes()
+    if change == "delete":
+        suite.unlink()
+    elif change == "edit":
+        suite.write_text(suite.read_text() + " ")
+    else:
+        manifest.write_text('{"status":"invalid"}')
+    with pytest.raises(WorkflowError, match=r"project:span-720p.*(suite|manifest).json"):
+        run_plan(
+            [step],
+            root=tmp_path,
+            state=WorkflowState.open(path, context={}, resume=True),
+            dry_run=False,
+            executor=produce,
+        )
+    assert path.read_bytes() == original
+
+
+def test_workflow_serializes_writers_and_detects_retagged_images(tmp_path, monkeypatch):
+    state = WorkflowState(tmp_path / "state.json", {}, [])
+    plan = [Step("build:benchmark", "build", "build", Job("span.json", "720p", "", ""))]
+    image_id = "sha256:first"
+    monkeypatch.setattr("benchmarks.scripts.runtime.docker.output", lambda *args, **kw: image_id)
+
+    def execute(step, root):
+        with pytest.raises(WorkflowError, match="already running"):
+            run_plan(plan, root=root, state=state, dry_run=False, executor=execute)
+
+    run_plan(plan, root=tmp_path, state=state, dry_run=False, executor=execute)
+    image_id = "sha256:other"
+    with pytest.raises(WorkflowError, match="trtvideo:benchmark"):
+        run_plan(plan, root=tmp_path, state=state, dry_run=False, executor=execute)
+
+
+def test_changed_asset_blocks_resume_before_retry_archiving(tmp_path):
+    asset = tmp_path / "model.onnx"
+    asset.write_bytes(b"original")
+    (tmp_path / "workload.json").write_text(json.dumps({"lock_path": "assets.json"}))
+    (tmp_path / "assets.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {"path": asset.name, "sha256": hashlib.sha256(asset.read_bytes()).hexdigest()}
+                ]
+            }
+        )
+    )
+    job = Job("workload.json", "720p", "engine", "tas")
+    step = Step("assets:span:verify", "verify", "verify", job)
+    state = WorkflowState(tmp_path / "state.json", {}, [])
+    run_plan([step], root=tmp_path, state=state, dry_run=False, executor=lambda *_: None)
+    asset.write_bytes(b"replacement")
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    (partial / "log").write_text("interrupted")
+    retry = Step("project:span", "project", "run-trtvideo", job, (partial,))
+    with pytest.raises(WorkflowError, match=r"assets:span:verify.*model.onnx"):
+        run_plan(
+            [step, retry],
+            root=tmp_path,
+            state=state,
+            dry_run=False,
+            executor=lambda *_: pytest.fail("unexpected retry"),
+        )
+    assert (partial / "log").read_text() == "interrupted"
