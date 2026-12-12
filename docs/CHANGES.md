@@ -230,7 +230,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   before publication. Candidate resource medians are recomputed from the same
   raw runs as FPS, with explicit baseline-relative VRAM accounting and hashed
   suite/run provenance. Published tuned JSON identifies the search contract
-  for each workload; the reported measurements are unchanged.
+  for each workload; the reported measurements are unchanged. Both figure
+  targets now verify the tuned and diagnostic snapshots against their
+  publication indexes before rendering.
 
 ### Fixed
 

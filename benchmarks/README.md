@@ -59,6 +59,15 @@ make figures
 make figures-check
 ```
 
+Both figure targets validate every hardware directory under `benchmarks/results/`
+before rendering. Each `index.json` must list `tuned.json` and `diagnostics.json`
+once each, with the corresponding result ID, SHA-256, measurement revision,
+UTC date, status and publication flag. The dates can differ between result
+classes. After reviewing an export, update the index explicitly using the
+exact file bytes (`sha256sum tuned.json diagnostics.json` in that directory).
+Keep the original measurement revision, not the commit that publishes the
+files. Neither target regenerates the index.
+
 A completed copied session is converted into compact tuned and diagnostic
 publication snapshots by benchmark-specific exporters. Source paths are
 relative to the repository root:

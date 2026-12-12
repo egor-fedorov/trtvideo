@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import tempfile
 from collections.abc import Iterable
@@ -20,6 +19,13 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import PercentFormatter
+
+from benchmarks.scripts.report.result_index import (
+    ResultIndexError,
+    read_indexed_results,
+    require_publishable,
+)
+from benchmarks.scripts.runtime.io import read_json_object
 
 DEFAULT_RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "rtx-3090"
 IMPLEMENTATION_LABELS = {
@@ -172,21 +178,6 @@ class PublishedFigureData:
     @property
     def hardware_label(self) -> str:
         return f"{self.gpu} | {self.cpu} | {self.power_limit_w:g} W board limit"
-
-
-def _load_json(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise FigureDataError(f"Cannot load published result {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise FigureDataError(f"Published result must be a JSON object: {path}")
-    return value
-
-
-def _require_publishable(document: dict[str, Any], path: Path) -> None:
-    if document.get("status") != "valid" or document.get("publishable") is not True:
-        raise FigureDataError(f"Published result is not valid and publishable: {path}")
 
 
 def _workload_name(workload_id: str) -> str:
@@ -368,11 +359,14 @@ def _candidate_resources_from_json(selection: dict[str, Any]) -> tuple[Candidate
     return tuple(points)
 
 
-def load_published_data(results_dir: Path) -> PublishedFigureData:
-    """Load and cross-check the self-contained published result classes."""
-    tuned_path = results_dir / "tuned.json"
-    tuned = _load_json(tuned_path)
-    _require_publishable(tuned, tuned_path)
+def load_published_data(results_dir: Path, *, allow_preview: bool = False) -> PublishedFigureData:
+    """Only explicit single-directory previews may use an unindexed tuned export."""
+    if allow_preview and not (results_dir / "index.json").exists():
+        path = results_dir / "tuned.json"
+        tuned = read_json_object(path, error=FigureDataError)
+        require_publishable(tuned, str(path))
+    else:
+        tuned = read_indexed_results(results_dir)["tuned"]
 
     tuned_revision = str(tuned.get("scope", {}).get("measurement_revision", ""))
     if not tuned_revision:
@@ -992,9 +986,8 @@ def render_tuning_resources(
     _save_figure(figure, output_path, theme)
 
 
-def generate_figures(results_dir: Path, output_dir: Path) -> tuple[Path, ...]:
-    """Generate every committed benchmark figure from published JSON."""
-    data = load_published_data(results_dir)
+def generate_figures(data: PublishedFigureData, output_dir: Path) -> tuple[Path, ...]:
+    """Generate every committed benchmark figure from verified data."""
     generated: list[Path] = []
     renderers = {
         "tuned-sweep": render_tuned_sweep,
@@ -1014,11 +1007,11 @@ def generate_figures(results_dir: Path, output_dir: Path) -> tuple[Path, ...]:
     return tuple(generated)
 
 
-def check_figures(results_dir: Path, output_dir: Path) -> list[str]:
+def check_figures(data: PublishedFigureData, output_dir: Path) -> list[str]:
     """Return missing or stale committed figures without modifying them."""
     with tempfile.TemporaryDirectory(prefix="trtvideo-figures-") as temporary:
         generated_dir = Path(temporary)
-        generated = generate_figures(results_dir, generated_dir)
+        generated = generate_figures(data, generated_dir)
         errors: list[str] = []
         expected_names = {path.name for path in generated}
         committed_names = {path.name for path in output_dir.glob("*.svg")}
@@ -1039,8 +1032,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--results-dir",
         type=Path,
-        default=DEFAULT_RESULTS_DIR,
-        help="Directory containing the published tuned.json",
+        help="Result directory (a standalone tuned.json is allowed for preview only)",
     )
     parser.add_argument(
         "--output-dir",
@@ -1051,7 +1043,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Fail when committed SVG files differ; do not modify them",
+        help="Verify the publication index and committed SVGs without modifying them",
     )
     parser.add_argument("--all", action="store_true", help="Render every published GPU result")
     return parser
@@ -1062,18 +1054,25 @@ def main() -> None:
     if args.all:
         if args.output_dir is not None:
             raise SystemExit("--all cannot be combined with --output-dir")
-        dirs = sorted(p.parent for p in DEFAULT_RESULTS_DIR.parent.glob("*/tuned.json"))
+        dirs = sorted(p for p in DEFAULT_RESULTS_DIR.parent.iterdir() if p.is_dir())
         if not dirs:
-            raise SystemExit("No published tuned results found")
+            raise SystemExit("No published hardware directories found")
     else:
-        dirs = [args.results_dir.resolve()]
-    for path in dirs:
-        _render_directory(path, args.output_dir or path / "figures", check=args.check)
+        dirs = [(args.results_dir or DEFAULT_RESULTS_DIR).resolve()]
+
+    preview = args.results_dir is not None and not args.all and not args.check
+    try:
+        # A broken publication must not leave the other GPUs' figures partially updated.
+        publications = {path: load_published_data(path, allow_preview=preview) for path in dirs}
+    except (ResultIndexError, FigureDataError) as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
+    for path, data in publications.items():
+        _render_directory(data, args.output_dir or path / "figures", check=args.check)
 
 
-def _render_directory(results_dir: Path, output_dir: Path, *, check: bool) -> None:
+def _render_directory(data: PublishedFigureData, output_dir: Path, *, check: bool) -> None:
     if check:
-        errors = check_figures(results_dir, output_dir)
+        errors = check_figures(data, output_dir)
         if errors:
             for error in errors:
                 print(f"ERROR: benchmark figure {error}")
@@ -1081,7 +1080,7 @@ def _render_directory(results_dir: Path, output_dir: Path, *, check: bool) -> No
         print(f"Benchmark figures are current: {output_dir}")
         return
 
-    generated = generate_figures(results_dir, output_dir)
+    generated = generate_figures(data, output_dir)
     for path in generated:
         print(f"Generated: {path}")
 
