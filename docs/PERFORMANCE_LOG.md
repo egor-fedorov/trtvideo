@@ -15,6 +15,33 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-12 - Decoder lifetime and device copies
+
+**Keep the stream wait before fetching the next batch.** On an RTX 4060 Ti
+with PyNvVideoCodec 2.2.4, a 65-frame Madrid SPAN 720p to 1440p trace showed
+719 ms in nine host waits. GPU work overlapped those waits. The eight gaps
+between batches on the processing stream summed to just **1.14 ms** in a
+1,947 ms frame loop (0.058%). This is not a whole-GPU idle measurement.
+
+An experiment retained the previous eight Python frames and waited on
+their CUDA event only after submitting the next batch. It shortened the
+gaps but **corrupted frames**. At zero-based index 6 the decoder surface
+already contained frame 23. Increasing the decoder buffer from 8 to 16 or
+24 changed the substituted frame to 31 or 39. The shipped path did not show
+this fault. A 17-frame check that synchronized on every frame passed, but
+snapshots queued on the same stream and checked after the 65-frame run
+showed 16 substitutions before inference. This differs from the
+[earlier experiment](#2026-12-01---earlier-decoder-batch-release-did-not-consistently-improve-sdr-throughput),
+which waited before fetching another batch.
+
+All 300 device-to-device copies in the original trace were attributable to
+the codec SDK: 170 on the decoder worker including read-ahead, and 130
+inside the encoder's `CopyToDeviceFrame_aligned`. Their summed device time
+was **1.89 ms**, not necessarily on the critical path. A decoder-only trace
+reproduced the input copies. With 2,556 visible output bytes and a 2,560-byte
+pitch, the encoder copied only visible bytes. No application copy was removed.
+See the [traces, frame comparisons and copy counts](measurements/2026-12-12-decoder-lifetime-and-copies.json).
+
 ## 2026-12-12 - Bound frame timing storage
 
 The frame loop and stage profiler now accumulate durations rather than storing

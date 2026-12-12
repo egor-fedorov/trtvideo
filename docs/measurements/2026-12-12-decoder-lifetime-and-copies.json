@@ -1,0 +1,147 @@
+{
+  "kind": "within_host_sdr_lifetime_diagnostic",
+  "revision": "770856de685b116e6bfa4b45f64311befb58a1b6",
+  "gpu": "NVIDIA GeForce RTX 4060 Ti",
+  "power_limit_w": 165,
+  "driver": "620.85.02",
+  "native_python": "3.12.13",
+  "versions": {
+    "PyNvVideoCodec": "2.2.4",
+    "cuda-bindings": "13.5.1",
+    "cvcuda-cu13": "0.19.0",
+    "nvidia-cuda-nvrtc": "13.5.79",
+    "nvidia-ml-py": "13.615.71",
+    "tensorrt-cu13": "11.5.0.63"
+  },
+  "ffmpeg": "n9.1",
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "span_engine_sha256": "efd31e2ab9defaf72ea5966abff090a41cb2aa959d363b42369ecc407245f481",
+  "sdr_backend": "fused-bt709-fp32",
+  "workload": "Madrid 1280x720p24, SPAN 2x, H.264 12 Mbps. Decoder groups of 8, inference batch 1, 65 processed frames per trace. Native CLI; no comparative or throughput claim.",
+  "nsys": "2026.5.2.323; CUDA and NVTX only, no CPU sampling or context switch collection. trace = unmodified checkout. stock-trace = same path with pitch tap. trace-hold = rejected lifetime experiment. decoder = SDK reader only. odd-trace = resized geometry control, not a SPAN performance run.",
+  "barrier": {
+    "control": "Synchronize the runtime stream before fetching the next decoder group.",
+    "rejected": "Keep the previous group of Python frames. Record an event on the runtime stream after each full group. Fetch and submit the next group before waiting for the previous event. Drain on exit. No throughput test of this variant after parity failed.",
+    "measurement": "From the second Convert_PL2BL end of frames 8, 16, ..., 64 (1-based) to the next sdr_input start on the processing stream. Not a whole-GPU idle metric. Host wait totals include the last partial group.",
+    "traces": [
+      {
+        "case": "trace",
+        "mp4_sha256": "8cb425727fc45d6b9b1334f7b074ce570d532adcd516c1dbb4b5c8a24c521950",
+        "frame_loop_ms": 1946.540732,
+        "host_waits": [
+          {
+            "api": "cudaStreamSynchronize_v3020",
+            "n": 9,
+            "ms": 719.027244
+          }
+        ],
+        "boundary_gaps_us": [142.863, 115.916, 139.951, 218.232, 143.375, 127.534, 139.343, 109.228],
+        "other_median_us": 2.88
+      },
+      {
+        "case": "stock-trace",
+        "mp4_sha256": "8cb425727fc45d6b9b1334f7b074ce570d532adcd516c1dbb4b5c8a24c521950",
+        "frame_loop_ms": 1938.177521,
+        "host_waits": [
+          {
+            "api": "cudaStreamSynchronize_v3020",
+            "n": 9,
+            "ms": 716.575086
+          }
+        ],
+        "boundary_gaps_us": [240.981, 233.461, 196.914, 202.354, 210.515, 248.533, 228.148, 211.763],
+        "other_median_us": 2.848
+      },
+      {
+        "case": "trace-hold",
+        "mp4_sha256": "b0533d9e35d5c55e246529e26a7cd010f28b6ee8e3f77b5254bedb769ed1a2a4",
+        "frame_loop_ms": 1934.798226,
+        "host_waits": [
+          {
+            "api": "cudaEventSynchronize_v3020",
+            "n": 7,
+            "ms": 0.048397
+          },
+          {
+            "api": "cudaStreamSynchronize_v3020",
+            "n": 1,
+            "ms": 85.110916
+          }
+        ],
+        "boundary_gaps_us": [2.592, 2.913, 2.848, 2.592, 2.945, 2.944, 2.528, 2.272],
+        "other_median_us": 2.5605
+      },
+      {
+        "case": "odd-trace",
+        "mp4_sha256": "0e2681ed54b79be6abfa7837a01995abd174350b1e1cf66f984fba96c7db64fe",
+        "frame_loop_ms": 205.214072,
+        "host_waits": [
+          {
+            "api": "cudaStreamSynchronize_v3020",
+            "n": 9,
+            "ms": 28.809904
+          }
+        ],
+        "boundary_gaps_us": [101.929, 97.448, 79.943, 104.713, 92.616, 87.944, 81.831, 203.09],
+        "other_median_us": 2.208
+      }
+    ],
+    "parity": "Synchronous 17-frame taps matched. At 65 frames, without those taps, the first packet and decoded-frame mismatch occurred at zero-based index 6 with and without Nsight. 59 decoded outputs differed including inter-predicted dependents. MP4 hashes reproduced without profiling. The control MP4 matched with and without deferred taps.",
+    "localization": "Saved device-side snapshots on the runtime stream before conversion, before inference and before encode; compared SHA-256 after drain. Mismatching indices agree across NV12 input, FP32 RGB and pre-encode NV12. At indices 6 and 7 all three hashes matched the indicated later control frames. Each pool size is a separate diagnostic, not a proposed fix.",
+    "invalid_variants": [
+      {
+        "decoder_buffer_size": 8,
+        "distinct_input_addresses": 17,
+        "wrong_frames_zero_based": [6, 7, 14, 15, 22, 23, 30, 31, 38, 39, 46, 47, 54, 55, 62, 63],
+        "observed_source_frames_at_6_and_7": [23, 24],
+        "mp4_sha256": "b0533d9e35d5c55e246529e26a7cd010f28b6ee8e3f77b5254bedb769ed1a2a4"
+      },
+      {
+        "decoder_buffer_size": 16,
+        "distinct_input_addresses": 25,
+        "wrong_frames_zero_based": [6, 7, 14, 15, 22, 23, 30, 31, 38, 39, 46, 47, 54, 55, 62, 63],
+        "observed_source_frames_at_6_and_7": [31, 32],
+        "mp4_sha256": "1d9e737f1db35b6dbb25503b4e8411e8c8c238f9af77381983c0abfc3b8b40bc"
+      },
+      {
+        "decoder_buffer_size": 24,
+        "distinct_input_addresses": 33,
+        "wrong_frames_zero_based": [6, 7, 14, 15, 22, 23, 30, 31, 38, 39, 46, 47, 54, 55, 62, 63],
+        "observed_source_frames_at_6_and_7": [39, 40],
+        "mp4_sha256": "f76b089a0f9555d35181f829c5b9552ca72b990b0de1ac92d2c40e9cf7b9e845"
+      }
+    ],
+    "example_hashes": {
+      "control_input_at_6": "818e9f1d0a02a5a786faf294fd0ec94cf36864f29f865cebf3ac2c87da38cd24",
+      "control_input_at_23": "0efe307a38ca669b6958f85db88e96abcf20133ed3d8fae4c1757e7681a805e5",
+      "hold_input_at_6": "0efe307a38ca669b6958f85db88e96abcf20133ed3d8fae4c1757e7681a805e5"
+    },
+    "decision": "Reject. Retaining Python frames does not reserve the underlying decoder storage. Keep the stream barrier."
+  },
+  "copies": {
+    "attribution": "All copyKind 8 activities join by correlationId to cuMemcpy2DAsync_v2. Decode: worker with repeated demux events, no enclosing main-thread NVTX range; independently reproduced with ThreadedDecoder only. Encode: within trtvideo.frame_loop / trtvideo.nvcodec.nvenc_encode / CopyToDeviceFrame_aligned. Plane counts include decoder read-ahead.",
+    "pitch_control": "FP32 2x resize-only TensorRT engine, 1278x720 crop with 1278-byte input pitch, 2556x1440 output with 2560-byte pitch. Reference 1280/2560 bytes. Copies track visible row bytes rather than the padded pitch.",
+    "columns": ["case", "stream", "codec_side", "bytes_per_copy", "count", "sum_ms"],
+    "rows": [
+      ["trace", 7, "decode", 921600, 85, 0.508535],
+      ["trace", 7, "decode", 460800, 85, 0.365834],
+      ["trace", 16, "encode", 3686400, 65, 0.611202],
+      ["trace", 16, "encode", 1843200, 65, 0.405938],
+      ["stock-trace", 7, "decode", 921600, 85, 0.507464],
+      ["stock-trace", 7, "decode", 460800, 85, 0.350748],
+      ["stock-trace", 16, "encode", 3686400, 65, 0.617177],
+      ["stock-trace", 16, "encode", 1843200, 65, 0.406243],
+      ["trace-hold", 7, "decode", 921600, 85, 0.498203],
+      ["trace-hold", 7, "decode", 460800, 85, 0.371439],
+      ["trace-hold", 16, "encode", 3686400, 65, 0.615179],
+      ["trace-hold", 16, "encode", 1843200, 65, 0.406802],
+      ["decoder", 7, "decode", 921600, 70, 0.201014],
+      ["decoder", 7, "decode", 460800, 70, 0.13393],
+      ["odd-trace", 7, "decode", 920160, 83, 0.411108],
+      ["odd-trace", 7, "decode", 460080, 83, 0.242487],
+      ["odd-trace", 16, "encode", 3680640, 65, 0.776869],
+      ["odd-trace", 16, "encode", 1840320, 65, 0.424194]
+    ],
+    "decision": "No redundant application D2D found. Durations can overlap other work and are not an estimate of removable latency."
+  }
+}

@@ -223,10 +223,17 @@ stream before queuing the frame. The CV-CUDA path relies on that guarantee;
 the fused path uses the decoder readiness event when supplied. Both use the runtime stream;
 its native handle is also passed to TensorRT and NVENC. Before fetching the next
 batch, the pipeline synchronizes this stream so the decoder cannot recycle a
-surface still being read. Recheck readiness if changing the decoder stream or SDK.
+surface still being read. **Holding Python frame objects is not a substitute
+for this wait.** In a [delayed-release experiment](PERFORMANCE_LOG.md#2026-12-12---decoder-lifetime-and-device-copies)
+the decoder reused the storage while the application still held the objects.
+Recheck both readiness and lifetime if changing the decoder stream or SDK.
+
 PyTorch remains available for model export but is not
 imported by ordinary video inference. The CPU remains the orchestration layer
 and writes compressed packets; full frames do not move between CPU and GPU.
+This does not mean zero copies within VRAM: in the SDR trace the codec SDK
+copied the Y and UV planes on the decoder and encoder sides. The application
+views the decoded storage directly.
 The intermediate MP4 is placed next to the output and removed after remux or failure.
 
 `GPU-resident` describes frame residency, not a CPU-free execution model.
