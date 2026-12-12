@@ -3,7 +3,7 @@
 ## Purpose
 
 The benchmark tests whether the GPU-resident
-`NVDEC -> CV-CUDA -> TensorRT -> CV-CUDA -> NVENC` pipeline retains an advantage
+`NVDEC -> SDR conversion -> TensorRT -> SDR conversion -> NVENC` pipeline retains an advantage
 across the complete path from compressed input to a valid MP4 output.
 
 The active matrix is trtvideo, vs-mlrt (`vstrt`), and TheAnimeScripter (`tas`).
@@ -39,7 +39,12 @@ run in the Linux benchmark containers. It would not remove the H2D/D2H
 transfers around `libvstrt` because VapourSynth graph frames enter and leave
 inference in host memory.
 
-The project always uses its production GPU-resident video path.
+The project always uses its production GPU-resident video path. The host
+coordinator exposes only the selected host GPU to each GPU container. All
+clients in the container use device 0, including the vs-mlrt producer and the
+FFmpeg NVENC writer. NVML requires one visible device and records the original
+host index in the environment. This remapping does not apply to a runner
+started directly outside the coordinator.
 
 The controlled benchmark profile uses TensorRT `11.2.1.2` independently of
 the production release cycle. The benchmark CLI pins the `26.08-py3`
@@ -368,8 +373,25 @@ the frame count with timestamp passthrough; the container's declared count
 cannot substitute for it. Packet count and timestamps are checked separately.
 These checks are outside the timed process. The trtvideo suite probes the input
 once in the parent and checks each warmup and measured output independently.
-The timed product process still opens and probes its own input. A valid MP4 may be deleted after
-SHA256 is calculated; invalid output is retained for diagnosis.
+The timed product process still opens and probes its own input.
+
+The same full decode records one Murmur3 fingerprint per frame of native
+luma (`measured.validation.observed.luma_murmur3`). It is a repeatability
+check, not a cryptographic identity, a chroma check, or a perceptual metric.
+File identity still uses SHA-256. A repeated suite must match its first run.
+Aggregation checks all rounds of each implementation against its first round
+and, for equal frame windows, against **that implementation's own** retained
+quality run. Different products, configurations and clip lengths are not
+expected to produce the same pixels. Export rechecks candidate repeats and
+campaign rounds. The campaign stores the SHA-256 of each product's ordered
+sequence of lowercase hexadecimal fingerprints, without separators.
+
+A mismatch blocks acceptance even when throughput is stable. Live validation
+keeps the affected MP4s, verifies their hashes and runs the full-clip and
+per-frame PSNR/SSIM comparison on the first mismatching pair outside the
+timer. These metrics help diagnose the difference; they cannot waive it.
+An ordinary successful suite may discard outputs after the repeat check.
+Rotated campaigns retain their outputs for the separate aggregation step.
 
 ## Quality Contract
 
@@ -410,7 +432,7 @@ Tensor capture is a separate GPU acceptance job and never runs inside a timed
 benchmark process. The canonical frames are zero-based indices `0`, `499`, and
 `999`. Raw tensors use little-endian FP32 planar RGB with CHW layout.
 
-The project reference runs its production `NVDEC -> CV-CUDA -> TensorRT` path
+The project reference runs its production `NVDEC -> SDR conversion -> TensorRT` path
 and stores two boundaries:
 
 ```text
@@ -418,9 +440,13 @@ input:  normalized RGB immediately before TensorRT
 output: RGB immediately after TensorRT, before clipping, YUV conversion, or encode
 ```
 
-The capture imports the same `NvcodecFrameProcessor` as production and adds only
-synchronized device-to-host copies at those boundaries. The resulting input is
-the canonical inference tensor.
+The capture uses the production SDR selector and adds synchronized device-to-host
+copies at those boundaries. The resulting input is the canonical inference
+tensor. The capture profile and measured lifecycle record `sdr_conversion`:
+the actual `backend` (`fused-bt709-fp32` or `cvcuda`), `nvrtc_version` when
+available during compilation, and `fallback_reason` when fusion was not used.
+The project capture, retained output and all measured rounds must agree.
+Do not infer a backend for historical results without this evidence.
 
 For shared-input inference, the vs-mlrt VSScript reads the canonical FP32 CHW
 file directly and copies its R, G, and B planes into a writable one-frame
@@ -443,13 +469,13 @@ native TensorRT class and its separately built engine. Its captured input
 must likewise be byte-identical before comparing the output numerically.
 
 The preprocessing diagnostic separately captures the actual RGB tensor before
-TensorRT in each production graph: NVDEC/CV-CUDA for trtvideo,
+TensorRT in each production graph: NVDEC and the selected SDR path for trtvideo,
 BestSource/zimg for vs-mlrt, and the selected decode/color path for TAS.
 It reports RMSE, p99,
 PSNR, range extrema, and the fraction outside `[0, 1]`, but has no numeric
 acceptance threshold. Every measured path nevertheless presents the model with
-normalized RGB in `[0, 1]`: the project saturates while converting through its
-CV-CUDA `U8` buffer, while the VapourSynth graphs apply `std.Limiter` after
+normalized RGB in `[0, 1]`: the project clips and rounds at the same U8
+boundaries in the fused kernel and CV-CUDA path. VapourSynth applies `std.Limiter` after
 zimg because float RGB otherwise preserves legal YUV/chroma excursions outside
 the model domain. Decoder, chroma reconstruction, and nominal-range conversion
 remain product-path choices; forcing approximate equality here would conflate

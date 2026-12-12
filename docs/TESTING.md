@@ -471,8 +471,11 @@ Before a new campaign, or after updating the lock or benchmark base, run
 `make check-benchmark-abi` on a GPU host. It rebuilds the project benchmark
 image using `benchmarks/docker/base-image.txt` under a separate local tag,
 checks the embedded lock against the checkout and the installed CUDA bindings
-against that lock, then runs doctor and a synthetic H.264 round trip through
-NVDEC, CV-CUDA, TensorRT and NVENC. No model downloads, existing engines or
+against that lock, then runs doctor and two synthetic H.264 round trips through
+NVDEC, TensorRT and NVENC. The lifecycle must report CV-CUDA for full range
+and fused conversion with an NVRTC version for limited BT.709 FP32. Both
+check luma levels, color tags, frame counts, bitrate, duration and timestamps.
+No model downloads, existing engines or
 idle RTX 4090 are required. This is a functional check, not a timing run or
 an ABI test for TAS or the vs-mlrt plugin.
 

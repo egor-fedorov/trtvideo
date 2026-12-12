@@ -38,6 +38,14 @@ thermal state. Keep the same physical GPU and power policy for every product in
 one comparison. The workflow checks measured NVML validity but does not change
 the host power limit.
 
+On a multi-GPU host, select the host index with `--gpu-id N` on every step,
+including engine builds. The coordinator exposes only that card, so device
+`0` in the container commands is intentional. Before starting measurements,
+watch a short vs-mlrt smoke with `nvidia-smi pmon -s u -d 1` on the host.
+Check the GPU column for the `vspipe` and FFmpeg PIDs and encoder activity,
+and match it to `environment.gpu.index` in the run manifest. Stop if the
+placement differs or cannot be verified. Do not publish host PIDs or device IDs.
+
 ## Goal Interface
 
 Choose the result you need. With no filters, one command processes both
@@ -101,10 +109,11 @@ and short GPU runs before committing to long measurements.
 
 After changing `uv.lock`, check the benchmark image itself, not just production:
 run `python3.12 -m benchmarks step build`, then
-`docker run --rm --gpus all trtvideo:benchmark trtvideo doctor`.
+`docker run --rm --gpus device=0 trtvideo:benchmark trtvideo doctor` (replace
+`0` with the selected host index).
 Build a SPAN 720p engine in that image on the target GPU and run a short Madrid
 clip through it. A decodable 1440p MP4 with the requested frame count exercises
-NVDEC, CV-CUDA, TensorRT and NVENC together; successful imports alone do not.
+NVDEC, SDR conversion, TensorRT and NVENC together; successful imports alone do not.
 This tests the project path, not competitor parity or publishable throughput.
 
 For a new TAS integration, begin with a SPAN 720p smoke and its full quality
@@ -206,6 +215,23 @@ benchmarks/bin/run-benchmark.sh project \
   --matrix benchmarks/workflows/canonical.json \
   --dry-run
 ```
+
+## Output Repeatability
+
+A rotated campaign keeps its MP4s through aggregation. Allow about 2.8 GB
+for nine 1000-frame runs at 60 Mbps and 24 fps, plus warmups, quality
+outputs and any extra rounds. Inspect the project's actual conversion in
+`measured.metrics.lifecycle.sdr_conversion` and the tensor reference's
+`execution_profile.sdr_conversion`; a mismatch requires a fresh consistent run.
+
+If a suite or campaign reports different decoded luma, preserve the entire
+attempt. Inspect `luma-mismatch-*/comparison.json` in that directory for the
+two output records, zero-based frame indices and metric paths. The per-frame
+FFmpeg logs number frames from **one**. If an MP4 is missing or its SHA-256
+has changed, the diagnostic cannot run; the mismatch still blocks publication.
+Investigate before repeating the series, rather than dropping a slow or
+visually different run. Do not combine old raw manifests without fingerprints
+or SDR evidence with a new campaign.
 
 ## Resume And Recovery
 
