@@ -30,6 +30,14 @@ PyNvVideoCodec, Docker, or another dependency should also be reported to the
 appropriate upstream project. Report them here as well when the project's
 default configuration or integration materially changes their impact.
 
+## Model Artifacts
+
+Treat loading a TensorRT engine as running code from its producer. Use trusted
+checkpoints, ONNX graphs and external weights. Prefer building an engine in
+your own controlled environment. For a supplied engine, verify its origin
+independently before use. A matching SHA-256 from the same download, a color
+declaration or a community compatibility report does not establish trust.
+
 ## Dependency Review
 
 Keep Dependabot alerts enabled and triage advisories as they arrive, without

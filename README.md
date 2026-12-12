@@ -458,6 +458,10 @@ For a failed step, see the [manual workflow](docs/MODEL_CONTRACT.md#manual-low-l
 
 ### Local Layout
 
+Use checkpoints and ONNX files from trusted sources. Build engines yourself
+or obtain them from a trusted provider. A matching sidecar hash checks file
+integrity, not who produced the engine. See the [trust policy](SECURITY.md#model-artifacts).
+
 Model weights, ONNX files, and TensorRT engines are not included in the
 repository. The recommended local structure is:
 

@@ -127,8 +127,10 @@ A TensorRT engine depends on the TensorRT version and GPU architecture. Rebuild
 the engine after changing to an incompatible TensorRT container or GPU class.
 Engine selection is explicit. Before TensorRT initialization,
 `models/color_domain.py:require_model_domain` reads the selected engine's
-sidecar, checks any declared domains against the requested processing path,
-and verifies the engine hash when domains are declared. See the
+sidecar and checks any declared domains against the requested processing path.
+For a declaration, the runtime compares its expected SHA-256 to the buffer
+passed to TensorRT, without reopening the file after verification. Legacy SDR
+engines without a declaration do not require a digest. See the
 [fallback and override rules](MODEL_CONTRACT.md#engine-color-declaration).
 
 ## GPU-Resident Video Pipeline

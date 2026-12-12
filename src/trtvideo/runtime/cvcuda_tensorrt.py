@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+from hashlib import sha256
+from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
 import tensorrt as trt
@@ -60,6 +62,8 @@ class CvcudaTensorRTRuntime:
         quiet: bool = False,
         gpu_id: int = 0,
         log_stream: TextIO | None = None,
+        *,
+        expected_sha256: str | None = None,
     ) -> None:
         set_device(gpu_id)
         import cvcuda
@@ -74,12 +78,17 @@ class CvcudaTensorRTRuntime:
             "If incompatible, rebuild with build-engine <model>.onnx."
         )
         try:
-            with open(engine_path, "rb") as engine_file:
-                engine = self._trt_runtime.deserialize_cuda_engine(engine_file.read())
+            serialized = Path(engine_path).read_bytes()
         except OSError as exc:
             raise EngineLoadError(f"Cannot read engine {engine_path}: {exc}") from exc
+        if expected_sha256 is not None and sha256(serialized).hexdigest() != expected_sha256:
+            raise EngineContractError("Engine SHA-256 does not match color declaration")
+        try:
+            engine = self._trt_runtime.deserialize_cuda_engine(serialized)
         except RuntimeError as exc:
             raise EngineLoadError(f"{load_hint} {exc}") from exc
+        finally:
+            del serialized
         if engine is None:
             raise EngineLoadError(load_hint)
         self.engine = engine

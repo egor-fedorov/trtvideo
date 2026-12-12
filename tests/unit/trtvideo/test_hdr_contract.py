@@ -69,7 +69,7 @@ def test_unsupported(overrides):
 def test_domain_requires_matching_engine(tmp_path):
     engine = tmp_path / "test.engine"
     engine.write_bytes(b"engine")
-    require_model_domain(engine, "sdr")
+    assert require_model_domain(engine, "sdr") is None
     with pytest.raises(ValueError, match="not bt2020-pq"):
         require_model_domain(engine, "bt2020-pq")
     Path(f"{engine}.json").write_text(
@@ -80,10 +80,10 @@ def test_domain_requires_matching_engine(tmp_path):
             }
         )
     )
-    require_model_domain(engine, "bt2020-pq")
+    assert require_model_domain(engine, "bt2020-pq") == hashlib.sha256(b"engine").hexdigest()
     with pytest.raises(ValueError, match="not sdr"):
         require_model_domain(engine, "sdr")
-    engine.write_bytes(b"stale")
+    Path(f"{engine}.json").write_text(json.dumps({"model_color_domains": ["bt2020-pq"]}))
     with pytest.raises(ValueError, match="SHA-256"):
         require_model_domain(engine, "bt2020-pq")
 

@@ -71,6 +71,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
   metadata without a second video-track rewrite; `--hdr-mode tonemap`
   converts to 100-nit SDR BT.709 before inference with an SDR model. Compatibility
   reports accept declared SDR-capable engines but do not validate HDR domains.
+  The runtime checks the declared hash against the exact engine bytes it loads.
   The final container probe verifies HDR color. `trtvideo doctor --hdr [preserve|tonemap]`
   checks the driver bindings, NVRTC, Main10 decode and the selected mode's
   encoder on the requested GPU without making them SDR requirements.

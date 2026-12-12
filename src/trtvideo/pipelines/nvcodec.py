@@ -141,7 +141,7 @@ class NvcodecPipeline:
         self._color = self._hdr.output if self._hdr else SdrColorContract.from_video_info(info)
         self._validate_video_input(info)
         try:
-            require_model_domain(
+            engine_digest = require_model_domain(
                 self.config.engine_path,
                 self._hdr.domain if self._hdr else "sdr",
                 self.config.engine_manifest_path,
@@ -185,7 +185,9 @@ class NvcodecPipeline:
                 self._track_path = Path(tmp) / "video.mp4"
                 self._lifecycle.mark_phase("preservation_preflight_completed")
                 with release_after(self._cleanup):
-                    frame_loop_sec, active_pipeline_sec = self._execute_pipeline(frame_times)
+                    frame_loop_sec, active_pipeline_sec = self._execute_pipeline(
+                        frame_times, engine_digest
+                    )
             self._lifecycle.mark_phase("output_committed")
         finally:
             self._working_output_path = None
@@ -214,7 +216,9 @@ class NvcodecPipeline:
                 stdout=self._stdout,
             )
 
-    def _execute_pipeline(self, frame_times: list[float]) -> tuple[float, float]:
+    def _execute_pipeline(
+        self, frame_times: list[float], engine_digest: str | None
+    ) -> tuple[float, float]:
         from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 
         info = self._video_info()
@@ -222,6 +226,7 @@ class NvcodecPipeline:
             self._log("\nInitializing TensorRT...")
             self._runtime_engine = CvcudaTensorRTRuntime(
                 str(self.config.engine_path),
+                expected_sha256=engine_digest,
                 quiet=self.config.quiet,
                 gpu_id=self.config.gpu_id,
                 log_stream=sys.stderr,
