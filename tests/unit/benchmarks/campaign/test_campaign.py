@@ -568,6 +568,10 @@ def test_aggregate_campaign_builds_acceptance_table(
     summary = aggregate_campaign(campaign_dir, root=tmp_path, idle_seconds=10)
 
     assert summary["status"] == "valid"
+    for row in summary["rounds"]:
+        assert row["manifest_sha256"] == {
+            k: sha256_file(tmp_path / path) for k, path in row["manifests"].items()
+        }
     assert summary["benchmark_contract_version"] == 1
     assert summary["publishable"] is False
     assert summary["publication"]["errors"] == [

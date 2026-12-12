@@ -39,6 +39,12 @@ def read_json_object(path: Path, *, error: type[Exception]) -> dict[str, Any]:
     return _json_object(_read_bytes(path, error), path, error)
 
 
+def read_json_snapshot(path: Path, *, error: type[Exception]) -> tuple[dict[str, Any], str]:
+    """Return the document and a digest of the bytes actually parsed."""
+    data = _read_bytes(path, error)
+    return _json_object(data, path, error), hashlib.sha256(data).hexdigest()
+
+
 def read_verified_json(
     path: Path, *, sha256: object, label: str, error: type[Exception]
 ) -> dict[str, Any]:
