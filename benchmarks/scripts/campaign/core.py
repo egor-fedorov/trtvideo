@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.contracts.numbers import is_finite_number
+from benchmarks.scripts.runtime.io import read_json_snapshot
 
 _UTC = timezone.utc  # noqa: UP017 - campaign orchestration supports host Python 3.10.
 
@@ -247,12 +249,17 @@ def parse_timestamp(value: str) -> datetime:
 
 def load_events(path: Path) -> list[CampaignEvent]:
     """Load an append-only JSONL event log."""
-    if not path.exists():
-        return []
+    return load_events_snapshot(path)[0]
+
+
+def load_events_snapshot(path: Path) -> tuple[list[CampaignEvent], str]:
     events = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
+        data = path.read_bytes()
+        lines = data.decode("utf-8").splitlines()
+    except FileNotFoundError:
+        return [], hashlib.sha256(b"").hexdigest()
+    except (OSError, UnicodeDecodeError) as exc:
         raise CampaignEventError(f"Cannot read campaign event log {path}: {exc}") from exc
     for line_number, line in enumerate(lines, start=1):
         if not line.strip():
@@ -269,7 +276,7 @@ def load_events(path: Path) -> list[CampaignEvent]:
     for expected_attempt, event in enumerate(events, start=1):
         if event.attempt_index != expected_attempt:
             raise CampaignEventError("Campaign attempt indexes are not contiguous")
-    return events
+    return events, hashlib.sha256(data).hexdigest()
 
 
 def append_event(path: Path, event: CampaignEvent) -> None:
@@ -283,13 +290,12 @@ def append_event(path: Path, event: CampaignEvent) -> None:
 
 def load_campaign_config(path: Path) -> CampaignConfig:
     """Load and validate one immutable campaign config."""
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise CampaignEventError(f"Cannot read campaign config {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise CampaignEventError(f"Campaign config must be an object: {path}")
-    return CampaignConfig.from_dict(value)
+    return load_campaign_config_snapshot(path)[0]
+
+
+def load_campaign_config_snapshot(path: Path) -> tuple[CampaignConfig, str]:
+    value, digest = read_json_snapshot(path, error=CampaignEventError)
+    return CampaignConfig.from_dict(value), digest
 
 
 def write_campaign_config(path: Path, config: CampaignConfig) -> None:

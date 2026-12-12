@@ -18,7 +18,7 @@ from benchmarks.scripts.contracts.manifest import (
     validate_video_measurement,
 )
 from benchmarks.scripts.quality.preflight_tas import PreflightError, load_preflight_report
-from benchmarks.scripts.runtime.io import read_verified_json
+from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json
 from benchmarks.scripts.runtime.suite import compute_suite_statistics, should_extend_suite
 from benchmarks.scripts.tuning.adaptive import (
     CandidatePoint,
@@ -77,6 +77,8 @@ class CandidateAssessment:
     relative_spread: float | None = None
     identity: RunIdentity | None = None
     suite_path: str | None = None
+    suite_sha256: str | None = None
+    run_sha256: list[str] = field(default_factory=list)
     median_peak_vram_mib: float | None = None
     median_cpu_cores: float | None = None
 
@@ -111,6 +113,8 @@ class CandidateAssessment:
             "identity": self.identity.as_dict() if self.identity is not None else None,
             "evidence": {
                 "suite": self.suite_path,
+                "suite_sha256": self.suite_sha256,
+                "run_sha256": self.run_sha256,
             },
             "errors": [*self.errors, *([self.spread_exclusion] if self.spread_exclusion else [])],
         }
@@ -294,7 +298,7 @@ def _validate_suite(
         assessment.reject("Performance suite evidence is missing", evidence_complete=False)
         return
     try:
-        suite = load_json(suite_path)
+        suite, assessment.suite_sha256 = read_json_snapshot(suite_path, error=TuningEvidenceError)
         unstable = allow_unstable and suite.get("status") == "unstable"
         if suite.get("status") != "valid" and not unstable:
             assessment.reject(f"Performance suite status is {suite.get('status')!r}")
@@ -345,7 +349,8 @@ def _validate_suite(
                 raise TuningEvidenceError("Performance suite run entry status is not valid")
             if not manifest_path.is_file():
                 raise TuningEvidenceError(f"Performance run manifest is missing: {manifest_path}")
-            manifest = load_json(manifest_path)
+            manifest, digest = read_json_snapshot(manifest_path, error=TuningEvidenceError)
+            assessment.run_sha256.append(digest)
             if unstable:
                 nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml", {})
                 if manifest.get("errors") or nvml.get("valid") is not True or nvml.get("errors"):
@@ -1001,11 +1006,11 @@ def _load_adaptive_assessments(
     variant: str,
     sweep_dir: Path,
     root: Path,
-) -> tuple[list[CandidateAssessment], list[CandidateAssessment], dict[str, Any]]:
+) -> tuple[list[CandidateAssessment], list[CandidateAssessment], dict[str, Any], str]:
     state_path = sweep_dir / "search-state.json"
     if not state_path.is_file():
         raise TuningEvidenceError(f"Adaptive search state is missing: {state_path}")
-    state = load_json(state_path)
+    state, state_sha = read_json_snapshot(state_path, error=TuningEvidenceError)
     contract_version = int(workload["benchmark"]["contract_version"])
     expected = {
         "schema_version": 3,
@@ -1110,7 +1115,7 @@ def _load_adaptive_assessments(
                 raise TuningEvidenceError(
                     "TAS preflight changed image, engine, or session evidence"
                 )
-    return reconnaissance_all, confirmation_all, state
+    return reconnaissance_all, confirmation_all, state, state_sha
 
 
 def _winner(
@@ -1157,7 +1162,7 @@ def rank_tuned_candidates(
     root = root.resolve()
     sweep_dir = sweep_dir.resolve()
     contract_version = int(workload["benchmark"]["contract_version"])
-    reconnaissance, assessments, search_state = _load_adaptive_assessments(
+    reconnaissance, assessments, search_state, state_sha = _load_adaptive_assessments(
         contract=contract,
         workload=workload,
         variant=variant,
@@ -1231,6 +1236,7 @@ def rank_tuned_candidates(
         "tas_preflight": search_state["tas_preflight"],
         "search": {
             "path": (sweep_dir / "search-state.json").relative_to(root).as_posix(),
+            "sha256": state_sha,
             "completion": {
                 implementation: search_state["implementations"][implementation]["completion_reason"]
                 for implementation in PRODUCTS

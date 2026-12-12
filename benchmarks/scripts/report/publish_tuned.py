@@ -5,19 +5,31 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from benchmarks.scripts.contracts.manifest import ManifestContractError, clean_build_flag
+from benchmarks.scripts.campaign.core import CONFIG_NAME, EVENT_LOG_NAME
+from benchmarks.scripts.campaign.results import summarize_rounds
+from benchmarks.scripts.contracts.manifest import (
+    ManifestContractError,
+    clean_build_flag,
+    validate_video_measurement,
+)
 from benchmarks.scripts.contracts.winner_quality import (
     WINNER_QUALITY_TYPES,
+    validate_selection,
     validate_winner_quality,
 )
-from benchmarks.scripts.runtime.io import read_verified_json, sha256_file
+from benchmarks.scripts.runtime.io import (
+    read_json_object,
+    read_json_snapshot,
+    read_verified_json,
+    sha256_file,
+)
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.adaptive import resource_medians
 from benchmarks.scripts.workflow.matrix import load_workflow_matrix
+from trtvideo.artifacts import write_atomic_text
 
 CANONICAL_ROOT = PurePosixPath("artefacts/benchmarks/comparative/tuning")
 DEFAULT_OUTPUT = Path("benchmarks/results/rtx-3090/tuned.json")
@@ -36,16 +48,6 @@ class PublicationError(RuntimeError):
     """Raw evidence is incomplete, inconsistent, or not publishable."""
 
 
-def _load(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise PublicationError(f"Cannot load {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise PublicationError(f"Expected a JSON object: {path}")
-    return value
-
-
 class EvidenceSource:
     """Resolve copied raw evidence while retaining canonical artifact paths."""
 
@@ -53,7 +55,10 @@ class EvidenceSource:
         self.root = root.resolve()
 
     def canonical(self, path: Path) -> str:
-        relative = path.resolve().relative_to(self.root)
+        try:
+            relative = path.resolve().relative_to(self.root)
+        except ValueError as exc:
+            raise PublicationError(f"Artifact path escapes tuned evidence: {path}") from exc
         return str(CANONICAL_ROOT / PurePosixPath(relative.as_posix()))
 
     def resolve(self, path: str) -> Path:
@@ -129,9 +134,18 @@ def _candidate_measurement(
     expected = directory / "candidates" / value["implementation"] / value["candidate_id"]
     if suite_path != expected / stage / "performance/suite.json":
         raise PublicationError(f"Candidate suite does not belong to {stage}: {suite_path}")
-    suite = _load(suite_path)
+    evidence = value["evidence"]
+    suite = read_verified_json(
+        suite_path,
+        sha256=evidence.get("suite_sha256"),
+        label="Candidate suite",
+        error=PublicationError,
+    )
     if suite.get("status") != "valid" or suite.get("errors") or not suite.get("runs"):
         raise PublicationError(f"Candidate suite is not valid: {suite_path}")
+    digests = evidence.get("run_sha256")
+    if not isinstance(digests, list) or len(digests) != len(suite["runs"]):
+        raise PublicationError(f"Candidate run hashes are missing or incomplete: {suite_path}")
     parameters = suite["parameters"]
     profile = value["execution_profile"]
     manifests, records, fps = [], [], []
@@ -143,7 +157,9 @@ def _candidate_measurement(
             or entry.get("status") != "valid"
         ):
             raise PublicationError(f"Candidate suite run changed: {path}")
-        run = _load(path)
+        run = read_verified_json(
+            path, sha256=digests[index - 1], label="Candidate run", error=PublicationError
+        )
         if run.get("status") != "valid" or run.get("errors"):
             raise PublicationError(f"Candidate run is not valid: {path}")
         for key in ("workload_id", "variant", "benchmark_contract_version"):
@@ -176,18 +192,15 @@ def _candidate_measurement(
             or cpu.get("scope") != "measured-child-process-tree"
         ):
             raise PublicationError(f"Candidate resource accounting is invalid: {path}")
-        rate = metrics.get("end_to_end_fps")
-        if (
-            not isinstance(rate, (int, float))
-            or isinstance(rate, bool)
-            or not math.isfinite(rate)
-            or rate <= 0
-            or entry.get("end_to_end_fps") != rate
-        ):
+        try:
+            rate = validate_video_measurement(run, bitrate_validation=policy["bitrate_validation"])
+        except ManifestContractError as exc:
+            raise PublicationError(f"Candidate run {path}: {exc}") from exc
+        if entry.get("end_to_end_fps") != rate:
             raise PublicationError(f"Candidate run FPS changed: {path}")
         fps.append(rate)
         manifests.append(run)
-        records.append({"path": source.canonical(path), "sha256": sha256_file(path)})
+        records.append({"path": source.canonical(path), "sha256": digests[index - 1]})
     statistics = compute_suite_statistics(fps)
     if any(suite["statistics"].get(key) != val for key, val in statistics.items()) or any(
         value.get(key) != statistics[key] for key in ("median_fps", "relative_spread")
@@ -210,7 +223,7 @@ def _candidate_measurement(
             "cpu_accounting": "getrusage(RUSAGE_CHILDREN)",
             "cpu_scope": "measured-child-process-tree",
             "vram_metric": "peak_delta_mib",
-            "suite": {"path": source.canonical(suite_path), "sha256": sha256_file(suite_path)},
+            "suite": {"path": source.canonical(suite_path), "sha256": evidence["suite_sha256"]},
             "runs": records,
         },
     }
@@ -355,9 +368,8 @@ def _optional_max(values: list[Any]) -> float | None:
 
 
 def _compact_inference(
-    source: EvidenceSource,
     report: dict[str, Any],
-    path: Path,
+    record: dict[str, str],
 ) -> dict[str, Any]:
     comparisons = []
     for comparison in report["comparisons"]:
@@ -372,8 +384,7 @@ def _compact_inference(
             }
         )
     return {
-        "path": source.canonical(path),
-        "sha256": sha256_file(path),
+        **record,
         "status": report["status"],
         "contract_version": report["contract_version"],
         "frame_indices": report["frame_indices"],
@@ -383,9 +394,8 @@ def _compact_inference(
 
 
 def _compact_preprocessing(
-    source: EvidenceSource,
     report: dict[str, Any],
-    path: Path,
+    record: dict[str, str],
 ) -> dict[str, Any]:
     comparisons = []
     for comparison in report["comparisons"]:
@@ -406,8 +416,7 @@ def _compact_preprocessing(
             }
         )
     return {
-        "path": source.canonical(path),
-        "sha256": sha256_file(path),
+        **record,
         "status": report["status"],
         "acceptance_gate": False,
         "contract_version": report["contract_version"],
@@ -417,13 +426,11 @@ def _compact_preprocessing(
 
 
 def _compact_product_output(
-    source: EvidenceSource,
     report: dict[str, Any],
-    path: Path,
+    record: dict[str, str],
 ) -> dict[str, Any]:
     return {
-        "path": source.canonical(path),
-        "sha256": sha256_file(path),
+        **record,
         "status": report["status"],
         "comparisons": [
             {
@@ -438,15 +445,59 @@ def _compact_product_output(
     }
 
 
-def _run_observations(
+def _campaign_rounds(
     source: EvidenceSource,
+    path: Path,
     campaign: dict[str, Any],
-    implementation: str,
-) -> dict[str, Any]:
-    manifests = [
-        _load(source.resolve(round_value["manifests"][implementation]))
-        for round_value in campaign["rounds"]
-    ]
+    workload: dict[str, Any],
+    workload_sha: str,
+) -> list[dict[str, dict[str, Any]]]:
+    execution = campaign.get("execution", {})
+    for key, filename in (("config", CONFIG_NAME), ("event_log", EVENT_LOG_NAME)):
+        record_path = path.parent / filename
+        if (
+            execution.get(key) != source.canonical(record_path)
+            or not record_path.is_file()
+            or execution.get(f"{key}_sha256") != sha256_file(record_path)
+        ):
+            raise PublicationError(f"Campaign {key} SHA256 changed or is missing: {record_path}")
+    rounds = []
+    for index, row in enumerate(campaign["rounds"], 1):
+        if row.get("index") != index or set(row.get("manifests", {})) != set(
+            ACTIVE_IMPLEMENTATIONS
+        ):
+            raise PublicationError(f"Campaign round {index} is incomplete or out of order")
+        runs = {}
+        for name, reference in row["manifests"].items():
+            run_path = source.resolve(reference)
+            if run_path != path.parent / name / f"round-{index:02d}/run-01/manifest.json":
+                raise PublicationError(f"Unexpected {name} campaign manifest: {run_path}")
+            run = read_verified_json(
+                run_path,
+                sha256=row.get("manifest_sha256", {}).get(name),
+                label=f"{name} round {index}",
+                error=PublicationError,
+            )
+            if run.get("assets", {}).get("workload_manifest", {}).get("sha256") != workload_sha:
+                raise PublicationError(f"Canonical workload changed: {run_path}")
+            runs[name] = run
+        rounds.append(runs)
+    try:
+        _, results, _ = summarize_rounds(
+            rounds,
+            workload=workload,
+            idle_seconds=campaign["parameters"]["idle_seconds"],
+            execution_profile="tuned",
+        )
+    except ManifestContractError as exc:
+        raise PublicationError(f"{path}: {exc}") from exc
+    for key, value in results.items():
+        if campaign.get(key) != value:
+            raise PublicationError(f"Campaign summary differs from verified runs ({key}): {path}")
+    return rounds
+
+
+def _run_observations(manifests: list[dict[str, Any]]) -> dict[str, Any]:
     nvml = [manifest["measured"]["metrics"]["nvml"] for manifest in manifests]
     return {
         "peak_temperature_c": max(item["temperature"]["peak_c"] for item in nvml),
@@ -458,29 +509,18 @@ def _run_observations(
 
 
 def _compact_result(
-    source: EvidenceSource,
+    rounds: list[dict[str, dict[str, Any]]],
     campaign: dict[str, Any],
     implementation: str,
     value: dict[str, Any],
     metadata: dict[str, Any],
 ) -> dict[str, Any]:
     statistics = value["statistics"]
-    run_paths = [source.resolve(item["manifests"][implementation]) for item in campaign["rounds"]]
-    runs = [_load(path) for path in run_paths]
-    if not runs or any(run.get("status") != "valid" for run in runs):
-        raise PublicationError(f"Campaign has missing or invalid {implementation} run evidence")
-    for path, run in zip(run_paths, runs, strict=True):
-        environment = run["environment"]
-        image = environment["image"]
-        _check_session_environment(
-            {**environment, "repository_revision": image.get("repository_revision")},
-            campaign["environment"],
-            label=str(path),
-        )
-        if not clean_build_flag(image.get("source_dirty")):
-            raise PublicationError(f"Campaign run was built from dirty source: {path}")
+    runs = [row[implementation] for row in rounds]
+    for row, run in zip(campaign["rounds"], runs, strict=True):
+        path = row["manifests"][implementation]
         if implementation in EXTERNAL_IMPLEMENTATIONS:
-            recorded = environment.get("implementation", {})
+            recorded = run["environment"].get("implementation", {})
             for key, expected in metadata.items():
                 if key != "product" and recorded.get(key) != expected:
                     raise PublicationError(
@@ -550,7 +590,7 @@ def _compact_result(
         "output_bitrate_mbps": statistics["median_output_bitrate_mbps"],
         "output_size_mib": statistics["median_output_size_mib"],
         "lifecycle_intervals_sec": statistics["median_lifecycle_intervals_sec"],
-        "session_observations": _run_observations(source, campaign, implementation),
+        "session_observations": _run_observations(runs),
         "stability": value["stability"],
         "execution_profile": campaign["parameters"]["execution_profiles"].get(
             implementation, {"execution_profile": campaign["execution_profile"]}
@@ -560,7 +600,11 @@ def _compact_result(
         .get("engine_manifest", {})
         .get("sha256"),
         "run_evidence": [
-            {"path": source.canonical(path), "sha256": sha256_file(path)} for path in run_paths
+            {
+                "path": row["manifests"][implementation],
+                "sha256": row["manifest_sha256"][implementation],
+            }
+            for row in campaign["rounds"]
         ],
     }
 
@@ -605,25 +649,26 @@ def _output_identity(
     workload_name: str,
     variant: str,
     winners: dict[str, Any],
-    quality: dict[str, Any],
+    product_report: dict[str, Any],
+    inference_report: dict[str, Any],
 ) -> dict[str, Any]:
     winner_key = "__".join(winners[name]["candidate_id"] for name in sorted(winners))
     quality_root = source.root / f"{base}-{variant}" / "winner-quality" / winner_key
     tensor_root = quality_root / "tensor-quality"
-    _, product_report = _verified_artifact(
-        source, quality["product_output"], label="Product identity report"
-    )
-    _, inference_report = _verified_artifact(
-        source, quality["inference_parity"], label="Inference identity report"
-    )
     capture_paths = {
         name: tensor_root / "inference" / name / "manifest.json" for name in sorted(winners)
     }
-    captures = {name: _load(path) for name, path in capture_paths.items()}
-    for name, capture in captures.items():
+    captures = {}
+    hashes = {}
+    for name, path in capture_paths.items():
+        capture, digest = read_json_snapshot(
+            source.resolve(source.canonical(path)), error=PublicationError
+        )
+        captures[name] = capture
+        hashes[name] = digest
         if not any(
             item["implementation"] == capture["implementation"]
-            and item.get("capture_manifest_sha256") == sha256_file(capture_paths[name])
+            and item.get("capture_manifest_sha256") == digest
             for item in inference_report["comparisons"]
         ):
             raise PublicationError(f"{name} capture SHA256 differs from inference report")
@@ -645,9 +690,7 @@ def _output_identity(
             next(iter(output_digests.values())) if mp4_outputs_identical else None
         ),
         "candidate_mp4_sha256_by_implementation": output_digests,
-        "capture_manifest_sha256": {
-            name: sha256_file(path) for name, path in capture_paths.items()
-        },
+        "capture_manifest_sha256": hashes,
         "run_manifest_sha256": {
             item["implementation"]: item["run_manifest_sha256"] for item in comparisons
         },
@@ -660,14 +703,27 @@ def _compact_workload(
     workload_name: str,
     variant: str,
     metadata: dict[str, Any],
-    workload_id: str,
+    workload: dict[str, Any],
+    workload_sha: str,
     contract_record: dict[str, Any],
-) -> dict[str, Any]:
+    matrix: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    workload_id = workload["id"]
     directory = source.root / f"{base}-{variant}"
-    selection_path = directory / "selection.json"
-    selection = _load(selection_path)
-    matrix = _load(source.root / f"{base}-matrix.json")
     matrix_variant = matrix["variants"][variant]
+    selection_path, selection = _verified_artifact(
+        source, matrix_variant.get("selection"), label="Winner selection"
+    )
+    search_state_path, state = _verified_artifact(
+        source, matrix_variant.get("search_state"), label="Search state"
+    )
+    search = selection.get("search", {})
+    if (
+        selection_path != directory / "selection.json"
+        or search_state_path != directory / "search-state.json"
+        or any(search.get(k) != matrix_variant["search_state"][k] for k in ("path", "sha256"))
+    ):
+        raise PublicationError("Winner selection refers to a different search state")
     campaign_path, campaign = _verified_artifact(
         source, matrix_variant.get("campaign"), label=f"{base}-{variant} campaign"
     )
@@ -702,10 +758,10 @@ def _compact_workload(
             )
         except ManifestContractError as exc:
             raise PublicationError(f"{exc}: {path}") from exc
-        quality[name] = (path, report)
-    inference_path, inference_report = quality["inference_parity"]
-    preprocessing_path, preprocessing_report = quality["preprocessing_diagnostic"]
-    product_path, product_report = quality["product_output"]
+        quality[name] = report
+    inference_report = quality["inference_parity"]
+    preprocessing_report = quality["preprocessing_diagnostic"]
+    product_report = quality["product_output"]
     matrix_environment = matrix.get("environment", {})
     campaign_environment = campaign["environment"]
     if matrix_environment.get("repository_revision") != campaign_environment.get(
@@ -716,8 +772,6 @@ def _compact_workload(
         for key in ("name", "driver_version", "power_limit_w")
     ):
         raise PublicationError(f"Publication matrix session environment differs: {campaign_path}")
-    search_state_path = directory / "search-state.json"
-    state = _load(search_state_path)
     contract = contract_record["contract"]
     expected_record = {
         "path": contract_record["path"],
@@ -729,6 +783,7 @@ def _compact_workload(
             record.get("workload_id") != workload_id or record.get("variant") != variant
             for record in (state, selection, campaign)
         )
+        or state.get("workload_sha256") != workload_sha
         or state.get("contract") != expected_record
         or state.get("search_policy") != contract["search"]
         or state.get("selection_policy") != contract["selection"]
@@ -737,8 +792,9 @@ def _compact_workload(
         raise PublicationError(
             f"Workload tuning contract does not match search evidence: {search_state_path}"
         )
-    search = selection["search"]
-    return {
+    rounds = _campaign_rounds(source, campaign_path, campaign, workload, workload_sha)
+    records = matrix_variant["quality"]
+    compact = {
         "workload_id": selection["workload_id"],
         "workload": workload_name,
         "variant": variant,
@@ -746,11 +802,11 @@ def _compact_workload(
         "status": "valid",
         "selection": {
             "path": source.canonical(selection_path),
-            "sha256": sha256_file(selection_path),
+            "sha256": matrix_variant["selection"]["sha256"],
             "policy": selection["selection_policy"],
             "search": {
                 "state_path": source.canonical(search_state_path),
-                "state_sha256": sha256_file(search_state_path),
+                "state_sha256": matrix_variant["search_state"]["sha256"],
                 "completion": search["completion"],
                 "resource_limits": search["resource_limits"],
                 **(
@@ -791,36 +847,46 @@ def _compact_workload(
             "publishable": campaign["publishable"],
             "campaign": {
                 "path": source.canonical(campaign_path),
-                "sha256": sha256_file(campaign_path),
+                "sha256": matrix_variant["campaign"]["sha256"],
             },
             "environment": campaign["environment"],
             "parameters": campaign["parameters"],
             "assets": campaign["assets"],
             "quality": {
                 "inference_parity": _compact_inference(
-                    source,
                     inference_report,
-                    inference_path,
+                    records["inference_parity"],
                 ),
                 "preprocessing_diagnostic": _compact_preprocessing(
-                    source,
                     preprocessing_report,
-                    preprocessing_path,
+                    records["preprocessing_diagnostic"],
                 ),
-                "product_output": _compact_product_output(source, product_report, product_path),
+                "product_output": _compact_product_output(
+                    product_report, records["product_output"]
+                ),
             },
             "results": [
                 _compact_result(
-                    source, campaign, name, campaign["implementations"][name], metadata[name]
+                    rounds, campaign, name, campaign["implementations"][name], metadata[name]
                 )
                 for name in ACTIVE_IMPLEMENTATIONS
             ],
         },
     }
+    try:
+        validate_selection(
+            selection, state, campaign, winners=matrix_variant.get("winners", {}), quality=records
+        )
+    except ManifestContractError as exc:
+        raise PublicationError(f"{selection_path}: {exc}") from exc
+    identity = _output_identity(
+        source, base, workload_name, variant, selection["winners"], product_report, inference_report
+    )
+    return compact, rounds[0]["trtvideo"], identity
 
 
 def _implementation_metadata(path: Path) -> dict[str, Any]:
-    source = _load(path)["implementations"]
+    source = read_json_object(path, error=PublicationError)["implementations"]
     return {
         "trtvideo": {"product": "trtvideo"},
         "vstrt": {
@@ -867,60 +933,46 @@ def build_document(
     by_base = {Path(spec.manifest).stem: spec for spec in matrix.workloads}
     contracts: dict[str, Any] = {}
     workloads = []
-    for base, workload_name, variant in workload_specs:
+    identities = []
+    matrices = []
+    first_run = None
+    for base in dict.fromkeys(base for base, _, _ in workload_specs):
         if base not in by_base:
             raise PublicationError(f"Missing canonical tuning workload: {base}")
         spec = by_base[base]
-        workload_id = _load(contract_root / spec.manifest)["id"]
-        if workload_id not in contracts:
-            path = contract_root / spec.tuning_contract
-            contracts[workload_id] = {
-                "path": spec.tuning_contract,
-                "sha256": sha256_file(path),
-                "contract": _load(path),
-            }
-        workloads.append(
-            _compact_workload(
-                source, base, workload_name, variant, metadata, workload_id, contracts[workload_id]
-            )
+        workload, workload_sha = read_json_snapshot(
+            contract_root / spec.manifest, error=PublicationError
         )
-    first_campaign_path = source.resolve(workloads[0]["final_campaign"]["campaign"]["path"])
-    raw_campaign = _load(first_campaign_path)
-    first_manifest = source.resolve(raw_campaign["rounds"][0]["manifests"]["trtvideo"])
-    manifest = _load(first_manifest)
-    environment = manifest["environment"]
-    revision = environment["image"]["repository_revision"]
-    date_utc = str(manifest["started_at_utc"])[:10]
-    for workload in workloads:
-        _check_session_environment(
-            workload["final_campaign"]["environment"],
-            raw_campaign["environment"],
-            label=f"{workload['workload_id']} {workload['variant']}",
+        contract, contract_sha = read_json_snapshot(
+            contract_root / spec.tuning_contract, error=PublicationError
         )
-
-    matrices = []
-    for base in dict.fromkeys(base for base, _, _ in workload_specs):
-        path = source.root / f"{base}-matrix.json"
-        evidence = _load(path)
-        if evidence["status"] != "valid" or evidence["publishable"] is not True:
+        record = {"path": spec.tuning_contract, "sha256": contract_sha, "contract": contract}
+        contracts[workload["id"]] = record
+        reference = str(CANONICAL_ROOT / f"{base}-matrix.json")
+        path = source.resolve(reference)
+        evidence, digest = read_json_snapshot(path, error=PublicationError)
+        if evidence.get("status") != "valid" or evidence.get("publishable") is not True:
             raise PublicationError(f"Publication matrix is not publishable: {path}")
-        if evidence["environment"]["repository_revision"] != revision:
-            raise PublicationError(f"Publication matrix revision differs: {path}")
-        matrices.append(
-            {"path": source.canonical(path), "sha256": sha256_file(path), "evidence": evidence}
-        )
-
-    identities = [
-        _output_identity(
-            source,
-            base,
-            workload_name,
-            variant,
-            workload["selection"]["winners"],
-            workload["final_campaign"]["quality"],
-        )
-        for (base, workload_name, variant), workload in zip(workload_specs, workloads, strict=True)
-    ]
+        matrices.append({"path": reference, "sha256": digest, "evidence": evidence})
+        for item, name, variant in workload_specs:
+            if item != base:
+                continue
+            result, run, identity = _compact_workload(
+                source, base, name, variant, metadata, workload, workload_sha, record, evidence
+            )
+            if first_run is None:
+                first_run = run
+            workloads.append(result)
+            identities.append(identity)
+            _check_session_environment(
+                result["final_campaign"]["environment"],
+                workloads[0]["final_campaign"]["environment"],
+                label=f"{workload['id']} {variant}",
+            )
+    assert first_run is not None
+    environment = first_run["environment"]
+    revision = environment["image"]["repository_revision"]
+    date_utc = str(first_run["started_at_utc"])[:10]
     independent = {
         "capture_manifest_sha256_differ": all(
             len(set(item["capture_manifest_sha256"].values())) == 2 for item in identities
@@ -1020,8 +1072,7 @@ def main() -> None:
         args.implementations,
         args.contract_root,
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    write_atomic_text(args.output, json.dumps(document, indent=2, allow_nan=False) + "\n")
     print(f"Published tuned results: {args.output}")
 
 

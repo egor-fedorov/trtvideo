@@ -414,8 +414,10 @@ and `results.md`. The config fixes scheduling identity; the event log records
 the actual order, start/end time, and observed pause for each run. The aggregator
 rejects either missing evidence or mixed profiles. The main table contains
 median FPS, wall time, CPU cores, GPU utilization, power, VRAM, bitrate, and
-size. A separate lifecycle table contains median startup, steady-state frame
-loop, and finalize/mux durations, which sum to the same full-process wall time.
+size. Within one run, startup, steady-state frame loop and finalize/mux
+durations add up to full-process wall time. The lifecycle table reports each
+phase's median independently, so their sum need not equal the median wall
+time. Use the measured wall time for end-to-end throughput.
 A stability table retains all raw FPS values and reports full spread plus an
 explicit four-of-five consensus and outlier when the initial three rounds
 required two additional rounds.

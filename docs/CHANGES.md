@@ -135,8 +135,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   Replace low-level `make -C benchmarks` recipes with `python3.12 -m benchmarks step --help`;
   the existing workflow launcher and root figure targets remain available.
   GPU-free plans work before asset preparation and print JSON on stdout.
-  Resume archives unfinished project, diagnostic and comparative quality
-  attempts without overwriting their evidence.
+  Resume verifies completed outputs and image IDs under a single-writer lock
+  and archives unfinished project, diagnostic and comparative quality attempts.
+  Start a fresh workflow for older journals without output hashes.
 - Benchmark output validation and lifecycle analysis now live in the repository
   harness, not the Python distributions. The harness counts frames in its full
   decode instead of decoding each output twice. The processing CLI emits the
@@ -170,8 +171,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
   statistics even when the evidence directory contains FFmpeg filter characters.
 - TAS preflight reuses verified trtvideo and vs-mlrt controls across its four
   I/O profiles. The selected pair still runs an independent full quality gate.
-- Tuned publication now rejects a hash-matched quality report for the wrong
-  workload or report type at matrix creation as well as at publication.
+- Tuned publication binds selection, search state, quality reports and run
+  manifests to the matrix. Export checks the winning profiles and recomputes
+  campaign statistics from verified measurements. Existing published snapshots
+  remain readable, but raw evidence without those hashes cannot be republished.
 - Benchmark preparation verifies each cached FP16 model against its FP32
   export, conversion settings and tool versions. Rerun asset preparation once
   for older caches; an unchanged verified resolution is not reconverted.

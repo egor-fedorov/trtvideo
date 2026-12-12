@@ -227,9 +227,12 @@ immutable config and starts later campaign stages that had not yet begun. Do
 not invoke `run-tuned-campaign` manually to bridge those two states.
 
 The saved context includes the goal, profile, GPU id, matrix hash, repository
-revision, and selected combinations. Resume rejects any mismatch and skips only
-steps explicitly recorded as successful. It does not infer completion from
-arbitrary files.
+revision, and selected combinations. Before doing any work, resume checks the
+completed steps in order, including Docker image IDs and the hashes of recorded
+outputs such as engines, suites and their run manifests. Only one invocation
+can use a state file at a time. If an output is missing or changed, restore the
+original or archive the attempt and start fresh. Do not edit the journal to
+skip a step. Older state files without these records cannot be resumed.
 
 For an unrecorded smoke, project measurement, trtexec or Nsight diagnostic,
 resume archives the nonempty output directory under its sibling `.retries/`
@@ -278,7 +281,11 @@ artefacts/benchmarks/workflows/
 
 Before publishing a comparative or tuned result, verify:
 
-- every suite and campaign reports `valid` and `publishable`;
+- each suite contributing measurements is `valid`; individual suites can be
+  acceptance-only (`publishable: false`);
+- the final campaign is `valid` and `publishable: true`; for a tuned claim,
+  require the same of the two-resolution publication matrix, not its
+  single-resolution wrappers;
 - shared-input inference and product-output reports are valid, and the
   preprocessing diagnostic is complete;
 - retained MP4 files fully decode and the visual crop matrix is acceptable;

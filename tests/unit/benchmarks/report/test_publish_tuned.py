@@ -5,6 +5,8 @@ from typing import Any
 
 import pytest
 
+from benchmarks.scripts.campaign.core import IMPLEMENTATIONS
+from benchmarks.scripts.campaign.results import summarize_rounds
 from benchmarks.scripts.report.publish_tuned import (
     CANONICAL_WORKLOADS,
     EvidenceSource,
@@ -18,6 +20,8 @@ from benchmarks.scripts.report.publish_tuned import (
 )
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.matrix import verify_matrix
+from tests.unit.benchmarks.video_evidence import measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import stage as video_stage
 
 
 def test_tensor_set_digest_is_order_independent() -> None:
@@ -77,38 +81,22 @@ def test_identity_interpretation_does_not_overclaim_mixed_outputs() -> None:
     assert "quality gates pass" in interpretation
 
 
-def test_run_observations_summarize_all_campaign_rounds(tmp_path: Path) -> None:
-    source = EvidenceSource(tmp_path)
-    manifest_paths = []
-    for index, (temperature, capped, reasons) in enumerate(
-        ((54, False, ["gpu_idle"]), (58, True, ["sw_power_cap"])),
-        start=1,
-    ):
-        path = tmp_path / f"round-{index:02d}" / "manifest.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(
-            json.dumps(
-                {
-                    "measured": {
-                        "metrics": {
-                            "nvml": {
-                                "temperature": {"peak_c": temperature},
-                                "power": {"power_cap_observed": capped},
-                                "throttle_reasons": reasons,
-                            }
-                        }
+def test_run_observations_summarize_all_campaign_rounds() -> None:
+    runs = [
+        {
+            "measured": {
+                "metrics": {
+                    "nvml": {
+                        "temperature": {"peak_c": temp},
+                        "power": {"power_cap_observed": capped},
+                        "throttle_reasons": reasons,
                     }
                 }
-            ),
-            encoding="utf-8",
-        )
-        manifest_paths.append(source.canonical(path))
-
-    campaign = {
-        "rounds": [{"manifests": {"trtvideo": manifest_path}} for manifest_path in manifest_paths]
-    }
-
-    assert _run_observations(source, campaign, "trtvideo") == {
+            }
+        }
+        for temp, capped, reasons in ((54, False, ["gpu_idle"]), (58, True, ["sw_power_cap"]))
+    ]
+    assert _run_observations(runs) == {
         "peak_temperature_c": 58,
         "power_cap_observed": True,
         "throttle_reasons": ["gpu_idle", "sw_power_cap"],
@@ -163,6 +151,83 @@ def refresh_campaign_hash(source: EvidenceSource, path: Path) -> None:
                 write_json(matrix_path, matrix)
 
 
+def reseal_selection(source, directory):
+    """Update outer digests so a test exercises the semantic checks underneath."""
+    base, variant = directory.name.rsplit("-", 1)
+    matrix_path = source.root / f"{base}-matrix.json"
+    matrix = json.loads(matrix_path.read_text())
+    entry = matrix["variants"][variant]
+    entry["search_state"] = artifact(source, directory / "search-state.json")
+    path = directory / "selection.json"
+    selection = json.loads(path.read_text())
+    selection["search"].update(entry["search_state"])
+    for key in ("reconnaissance", "candidates"):
+        for candidate in selection[key]:
+            evidence = candidate["evidence"]
+            suite_path = source.resolve(evidence["suite"])
+            evidence["suite_sha256"] = artifact(source, suite_path)["sha256"]
+            evidence["run_sha256"] = [
+                artifact(source, source.resolve(run["manifest"]))["sha256"]
+                for run in json.loads(suite_path.read_text())["runs"]
+            ]
+    entry["selection"] = artifact(source, write_json(path, selection))
+    entry["winners"] = selection["winners"]
+    write_json(matrix_path, matrix)
+
+
+def reseal_campaign(source, manifest):
+    path = manifest.parents[3] / "campaign.json"
+    campaign = json.loads(path.read_text())
+    for row in campaign["rounds"]:
+        for name, reference in row["manifests"].items():
+            row["manifest_sha256"][name] = artifact(source, source.resolve(reference))["sha256"]
+    refresh_campaign_hash(source, write_json(path, campaign))
+
+
+def performance_run(params, fps):
+    frames = params["frames"]
+    wall = frames / fps
+    measured = measured_stage(frames, bitrate=params["bitrate_validation"])
+    measured["validation"]["observed"]["video_bitrate_bps"] = params["encoder"][
+        "target_bitrate_bps"
+    ]
+    measured["metrics"] = {
+        "processed_frames": frames,
+        "wall_time_sec": wall,
+        "end_to_end_fps": fps,
+        "lifecycle": {
+            "clock": "time.perf_counter_ns",
+            "boundary_contract": "test",
+            "startup_sec": 1,
+            "steady_state_frame_loop_sec": wall - 2,
+            "finalize_mux_sec": 1,
+            "total_sec": wall,
+        },
+        "cpu": {
+            "average_cores": 1.5,
+            "capacity_percent": 12.5,
+            "available_logical_cpus": 12,
+            "accounting": "getrusage(RUSAGE_CHILDREN)",
+            "scope": "measured-child-process-tree",
+        },
+        "nvml": {
+            **telemetry(),
+            "temperature": {"peak_c": 50},
+            "power": {"power_cap_observed": False, "average_w": 240, "joules_per_frame": 24},
+            "utilization": {"average_gpu_percent": 90},
+            "memory": {"peak_delta_mib": 3000, "peak_used_mib": 3500},
+        },
+    }
+    return {
+        "status": "valid",
+        "errors": [],
+        "parameters": params,
+        "reproducibility": {"publishable": True, "errors": []},
+        "warmup": video_stage(params["warmup_frames"]),
+        "measured": measured,
+    }
+
+
 def candidate_suite(
     source: EvidenceSource,
     directory: Path,
@@ -179,35 +244,21 @@ def candidate_suite(
         **candidate["execution_profile"],
         "frames": policy["measured_frames"],
         "warmup_frames": policy["warmup_frames"],
+        "bitrate_validation": policy["bitrate_validation"],
+        "encoder": {"target_bitrate_bps": 60_000_000},
+        "nvml_sample_interval_ms": 100,
     }
     contract = {
         "workload_id": workload_id,
         "variant": variant,
-        "benchmark_contract_version": 5,
+        "benchmark_contract_version": 2,
     }
     entries = []
     for index in range(1, 2 if stage == "reconnaissance" else 4):
         run = {
             **contract,
-            "status": "valid",
-            "errors": [],
-            "parameters": parameters,
+            **performance_run(parameters, candidate["median_fps"]),
             "environment": environment,
-            "measured": {
-                "metrics": {
-                    "end_to_end_fps": candidate["median_fps"],
-                    "cpu": {
-                        "average_cores": 1.5,
-                        "accounting": "getrusage(RUSAGE_CHILDREN)",
-                        "scope": "measured-child-process-tree",
-                    },
-                    "nvml": {
-                        "valid": True,
-                        "errors": [],
-                        "memory": {"peak_delta_mib": 3000, "peak_used_mib": 3500},
-                    },
-                }
-            },
         }
         path = write_json(parent / f"run-{index:02d}/manifest.json", run)
         entries.append(
@@ -228,7 +279,17 @@ def candidate_suite(
             "statistics": compute_suite_statistics([candidate["median_fps"]] * len(entries)),
         },
     )
-    return {**candidate, "relative_spread": 0, "evidence": {"suite": source.canonical(path)}}
+    return {
+        **candidate,
+        "relative_spread": 0,
+        "evidence": {
+            "suite": source.canonical(path),
+            "suite_sha256": artifact(source, path)["sha256"],
+            "run_sha256": [
+                artifact(source, source.resolve(entry["manifest"]))["sha256"] for entry in entries
+            ],
+        },
+    }
 
 
 @pytest.fixture
@@ -280,7 +341,9 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
     matrices: dict[str, Any] = {}
     for base, _, variant in CANONICAL_WORKLOADS:
         directory = source.root / f"{base}-{variant}"
-        workload_id = json.loads(Path(f"benchmarks/workloads/{base}.json").read_text())["id"]
+        workload_path = Path(f"benchmarks/workloads/{base}.json")
+        workload = json.loads(workload_path.read_text())
+        workload_id = workload["id"]
         contract_path = Path("benchmarks/tuning") / (
             "span_candidates.json" if base.startswith("liveaction") else "candidates.json"
         )
@@ -355,7 +418,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             "status": "valid",
             "workload_id": workload_id,
             "variant": variant,
-            "benchmark_contract_version": 5,
+            "benchmark_contract_version": 2,
             "selection_policy": contract["selection"],
             "search": {
                 "completion": {"vstrt": "range-exhausted", "tas": "grid-exhausted"},
@@ -418,11 +481,12 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             "path": source.canonical(preflight_path),
             "sha256": hashlib.sha256(preflight_path.read_bytes()).hexdigest(),
         }
-        write_json(directory / "selection.json", selection)
-        write_json(
+        state_path = write_json(
             directory / "search-state.json",
             {
                 "status": "complete",
+                "workload_sha256": hashlib.sha256(workload_path.read_bytes()).hexdigest(),
+                "benchmark_contract_version": 2,
                 "workload_id": workload_id,
                 "variant": variant,
                 "contract": {
@@ -434,23 +498,15 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                 "selection_policy": contract["selection"],
             },
         )
-        campaign: dict[str, Any] = {
-            "status": "valid",
-            "publishable": True,
-            "execution_profile": "tuned",
-            "workload_id": workload_id,
-            "benchmark_contract_version": 5,
-            "variant": variant,
-            "environment": {"repository_revision": revision, **hardware},
-            "parameters": {
-                "execution_profiles": {"vstrt": vstrt["execution_profile"], "tas": profile},
-                "tensor_quality_contract_version": 3,
-            },
-            "assets": {"onnx_sha256": "o" * 64},
-            "implementations": {},
-            "rounds": [],
+        selection["search"].update(artifact(source, state_path))
+        selection_path = write_json(directory / "selection.json", selection)
+        quality = {
+            "inference_parity": artifact(source, tensor_paths["inference-parity"]),
+            "preprocessing_diagnostic": artifact(source, tensor_paths["preprocessing-diagnostic"]),
+            "product_output": artifact(source, product_path),
         }
-        manifests = {}
+        directory = directory / "winner-campaign/test"
+        runs = {}
         for name, fps in (("trtvideo", 11), ("vstrt", 9), ("tas", 10)):
             # Same engine bytes are legitimate; image/run/capture provenance remains separate.
             environment = {
@@ -459,20 +515,31 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                 "implementation": implementations.get(name, {}),
                 **hardware,
             }
+            params = {
+                **selection["winners"].get(name, {}).get("execution_profile", {}),
+                "frames": 1000,
+                "warmup_frames": workload["benchmark"]["warmup_frames"],
+                "bitrate_validation": True,
+                "nvml_sample_interval_ms": 100,
+                "encoder": {"target_bitrate_bps": 35_000_000 if variant == "720p" else 60_000_000},
+            }
             run: dict[str, Any] = {
-                "status": "valid",
+                **performance_run(params, fps),
+                "workload_id": workload_id,
+                "variant": variant,
+                "product": IMPLEMENTATIONS[name],
+                "run_index": 1,
+                "benchmark_contract_version": 2,
                 "started_at_utc": "2026-09-06T00:00:00Z",
                 "environment": environment,
-                "assets": {"engine_manifest": {"sha256": "m" * 64}},
-                "measured": {
-                    "validation": {},
-                    "metrics": {
-                        "nvml": {
-                            "temperature": {"peak_c": 50},
-                            "power": {"power_cap_observed": False},
-                            "throttle_reasons": [],
-                        }
+                "assets": {
+                    "input": {"sha256": "i" * 64},
+                    "onnx": {"sha256": "o" * 64},
+                    "engine": {"sha256": "e" * 64},
+                    "workload_manifest": {
+                        "sha256": hashlib.sha256(workload_path.read_bytes()).hexdigest()
                     },
+                    "engine_manifest": {"sha256": "m" * 64},
                 },
             }
             if name == "tas":
@@ -495,43 +562,43 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                         "ffmpeg": "8",
                     },
                 }
-            run_path = write_json(
-                directory / f"winner-campaign/test/{name}/round-01/run-01/manifest.json", run
-            )
-            manifests[name] = source.canonical(run_path)
-            statistics: dict[str, Any] = {
-                f"median_{metric}": 1.0
-                for metric in (
-                    "wall_time_sec",
-                    "startup_sec",
-                    "steady_state_frame_loop_sec",
-                    "finalize_mux_sec",
-                    "cpu_cores",
-                    "cpu_capacity_percent",
-                    "gpu_utilization_percent",
-                    "power_w",
-                    "joules_per_frame",
-                    "peak_vram_mib",
-                    "output_bitrate_mbps",
-                    "output_size_mib",
+            runs[name] = run
+        _, summary, _ = summarize_rounds(
+            [runs] * 3, workload=workload, idle_seconds=10, execution_profile="tuned"
+        )
+        campaign = {
+            **summary,
+            "publishable": True,
+            "execution_profile": "tuned",
+            "rounds": [],
+            "quality": {
+                k: {"report": v["path"], "sha256": v["sha256"]} for k, v in quality.items()
+            },
+        }
+        campaign["execution"] = {}
+        for key, filename in (
+            ("config", "campaign.config.json"),
+            ("event_log", "campaign.events.jsonl"),
+        ):
+            record = artifact(source, write_json(directory / filename, {"kind": key}))
+            campaign["execution"][key] = record["path"]
+            campaign["execution"][f"{key}_sha256"] = record["sha256"]
+        for index in range(1, 4):
+            files = {
+                name: artifact(
+                    source,
+                    write_json(directory / f"{name}/round-{index:02d}/run-01/manifest.json", run),
                 )
+                for name, run in runs.items()
             }
-            statistics.update(
-                median_fps=fps,
-                values_fps=[fps],
-                relative_spread=0,
-                median_lifecycle_intervals_sec={},
+            campaign["rounds"].append(
+                {
+                    "index": index,
+                    "manifests": {k: v["path"] for k, v in files.items()},
+                    "manifest_sha256": {k: v["sha256"] for k, v in files.items()},
+                }
             )
-            campaign["implementations"][name] = {
-                "product": name,
-                "image_id": name,
-                "engine_sha256": "e" * 64,
-                "relative_to_trtvideo_percent": 0,
-                "statistics": statistics,
-                "stability": {},
-            }
-        campaign["rounds"] = [{"manifests": manifests}]
-        campaign_path = write_json(directory / "winner-campaign/test/campaign.json", campaign)
+        campaign_path = write_json(directory / "campaign.json", campaign)
         matrix = matrices.setdefault(
             base,
             {
@@ -543,13 +610,10 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
         )
         matrix["variants"][variant] = {
             "campaign": artifact(source, campaign_path),
-            "quality": {
-                "inference_parity": artifact(source, tensor_paths["inference-parity"]),
-                "preprocessing_diagnostic": artifact(
-                    source, tensor_paths["preprocessing-diagnostic"]
-                ),
-                "product_output": artifact(source, product_path),
-            },
+            "quality": quality,
+            "selection": artifact(source, selection_path),
+            "search_state": artifact(source, state_path),
+            "winners": selection["winners"],
         }
     for base, matrix in matrices.items():
         write_json(source.root / f"{base}-matrix.json", matrix)
@@ -608,6 +672,7 @@ def test_publication_rejects_misattributed_span_contract(tas_evidence, field):
         )
         state["contract"][field] = other["contract"][field]
     write_json(path, state)
+    reseal_selection(tas_evidence, path.parent)
     with pytest.raises(PublicationError, match="Workload tuning contract"):
         publish(tas_evidence)
 
@@ -621,6 +686,7 @@ def test_matching_suite_and_run_counts_cannot_override_span_policy(tas_evidence)
         value = json.loads(path.read_text())
         value["parameters"]["frames"] = 300
         write_json(path, value)
+    reseal_selection(tas_evidence, directory.parents[4])
     with pytest.raises(PublicationError, match="parameters changed"):
         publish(tas_evidence)
 
@@ -644,6 +710,7 @@ def test_publication_consumes_matrix_producer_evidence_contract(
                     "workload_id": selection["workload_id"],
                     "variant": variant,
                     "winners": selection["winners"],
+                    "selection": entry["selection"],
                     "campaign": entry["campaign"],
                     "quality": entry["quality"],
                 },
@@ -681,6 +748,7 @@ def test_publication_rejects_tas_backend_fallback(tas_evidence: EvidenceSource) 
     run = json.loads(path.read_text())
     run["measured"]["validation"]["runtime_evidence"]["writer"] = "ffmpeg"
     write_json(path, run)
+    reseal_campaign(tas_evidence, path)
     with pytest.raises(PublicationError, match="native execution differs"):
         publish(tas_evidence)
 
@@ -716,6 +784,7 @@ def test_shared_preflight_requires_original_control_receipts(tas_evidence, redir
     selection = json.loads(selection_path.read_text())
     selection["tas_preflight"] = artifact(tas_evidence, path)
     write_json(selection_path, selection)
+    reseal_selection(tas_evidence, selection_path.parent)
     if redirect:
         with pytest.raises(PublicationError, match="control source changed"):
             publish(tas_evidence)
@@ -738,6 +807,7 @@ def test_candidate_resource_medians_come_from_the_matching_stage(
             peak_used_mib=vram + 500,
         )
         write_json(path, run)
+    reseal_selection(tas_evidence, directory)
     selection = publish(tas_evidence)["workloads"][0]["selection"]
     reconnaissance, confirmation = selection["reconnaissance"][0], selection["candidates"][0]
     assert reconnaissance["median_cpu_cores"] == 1.5
@@ -788,6 +858,7 @@ def test_candidate_resource_export_rejects_invalid_runs(
     else:
         run["environment"]["gpu"]["name"] = "Other GPU"
     write_json(path, run)
+    reseal_selection(tas_evidence, path.parents[6])
     with pytest.raises(PublicationError, match="Candidate|session gpu"):
         publish(tas_evidence)
 
@@ -797,6 +868,7 @@ def test_candidate_resource_export_rejects_cross_stage_suite(tas_evidence: Evide
     selection = json.loads(path.read_text())
     selection["candidates"][0]["evidence"] = selection["reconnaissance"][0]["evidence"]
     write_json(path, selection)
+    reseal_selection(tas_evidence, path.parent)
     with pytest.raises(PublicationError, match="does not belong to confirmation"):
         publish(tas_evidence)
 
@@ -808,6 +880,7 @@ def test_candidate_resource_export_rejects_changed_tas_resource_summary(
     selection = json.loads(path.read_text())
     selection["candidates"][1]["median_cpu_cores"] += 1
     write_json(path, selection)
+    reseal_selection(tas_evidence, path.parent)
     with pytest.raises(PublicationError, match="median_cpu_cores changed"):
         publish(tas_evidence)
 
@@ -834,6 +907,7 @@ def test_publication_rejects_inconsistent_preflight_profiles(
     selection = json.loads(selection_path.read_text())
     selection["tas_preflight"] = artifact(tas_evidence, path)
     write_json(selection_path, selection)
+    reseal_selection(tas_evidence, selection_path.parent)
 
     with pytest.raises(PublicationError, match="TAS preflight"):
         publish(tas_evidence)
@@ -847,23 +921,22 @@ def test_publication_rejects_changed_tas_runtime_between_rounds(
     run_path = tas_evidence.resolve(campaign["rounds"][0]["manifests"]["tas"])
     run = json.loads(run_path.read_text())
     run["measured"]["validation"]["runtime_evidence"]["runtime"]["nelux"] = "different"
-    second = write_json(run_path.with_name("changed.json"), run)
-    campaign["rounds"].append(
-        {
-            "manifests": {
-                **campaign["rounds"][0]["manifests"],
-                "tas": tas_evidence.canonical(second),
-            }
-        }
-    )
-    write_json(path, campaign)
-    refresh_campaign_hash(tas_evidence, path)
+    second = tas_evidence.resolve(campaign["rounds"][1]["manifests"]["tas"])
+    reseal_campaign(tas_evidence, write_json(second, run))
     with pytest.raises(PublicationError, match="between campaign rounds"):
         publish(tas_evidence)
 
 
 @pytest.mark.parametrize(
-    "kind", ("campaign", "inference_parity", "preprocessing_diagnostic", "product_output")
+    "kind",
+    (
+        "campaign",
+        "selection",
+        "search_state",
+        "inference_parity",
+        "preprocessing_diagnostic",
+        "product_output",
+    ),
 )
 @pytest.mark.parametrize("change", ("content", "missing_hash"))
 def test_publication_requires_matrix_artifact_hashes(
@@ -872,7 +945,7 @@ def test_publication_requires_matrix_artifact_hashes(
     path = next(tas_evidence.root.glob("*-matrix.json"))
     matrix = json.loads(path.read_text())
     entry = matrix["variants"]["720p"]
-    record = entry["campaign"] if kind == "campaign" else entry["quality"][kind]
+    record = entry[kind] if kind in entry else entry["quality"][kind]
     if change == "content":
         artifact_path = tas_evidence.resolve(record["path"])
         report = json.loads(artifact_path.read_text())
@@ -973,11 +1046,12 @@ def test_publication_rejects_internally_consistent_matrix_from_another_host(
         campaign = json.loads(campaign_path.read_text())
         campaign["environment"][component][field] = value
         for round_value in campaign["rounds"]:
-            for run_record in round_value["manifests"].values():
+            for name, run_record in round_value["manifests"].items():
                 path = tas_evidence.resolve(run_record)
                 run = json.loads(path.read_text())
                 run["environment"][component][field] = value
                 write_json(path, run)
+                round_value["manifest_sha256"][name] = artifact(tas_evidence, path)["sha256"]
         write_json(campaign_path, campaign)
         entry["campaign"] = artifact(tas_evidence, campaign_path)
     write_json(matrix_path, matrix)
@@ -1009,7 +1083,8 @@ def test_publication_rejects_raw_run_environment_different_from_campaign(
     run = json.loads(path.read_text())
     run["environment"]["gpu"]["name"] = "Other GPU"
     write_json(path, run)
-    with pytest.raises(PublicationError, match="session gpu differs"):
+    reseal_campaign(tas_evidence, path)
+    with pytest.raises(PublicationError, match="changed GPU"):
         publish(tas_evidence)
 
 
@@ -1039,7 +1114,80 @@ def test_publication_rejects_metadata_different_from_native_runtime(
         native[field] = "f" * 40
     else:
         native["runtime"][field] = "not-measured"
-    write_json(path, run)
-
+    for target in path.parents[2].glob("round-*/run-01/manifest.json"):
+        write_json(target, run)
+    reseal_campaign(tas_evidence, path)
     with pytest.raises(PublicationError, match="differs from native runtime evidence"):
+        publish(tas_evidence)
+
+
+def test_publication_is_portable_to_a_different_evidence_directory(tas_evidence, tmp_path):
+    expected = publish(tas_evidence)
+    moved = tas_evidence.root.rename(tmp_path / "copy")
+    assert publish(EvidenceSource(moved)) == expected
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "*/winner-campaign/test/trtvideo/round-02/run-01/manifest.json",
+        "*/winner-campaign/test/campaign.config.json",
+        "*/winner-campaign/test/campaign.events.jsonl",
+        "*/candidates/tas/*/confirmation/performance/suite.json",
+        "*/candidates/vstrt/*/reconnaissance/performance/run-01/manifest.json",
+    ],
+)
+def test_publication_rejects_replaced_bytes_even_with_identical_json(tas_evidence, pattern):
+    path = next(tas_evidence.root.glob(pattern))
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(PublicationError, match="SHA256 changed"):
+        publish(tas_evidence)
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        ("fps", "FPS does not match"),
+        ("media", "media validation"),
+        ("thermal", "invalid throttle"),
+        ("resources", "summary differs from verified runs"),
+    ],
+)
+def test_publisher_recomputes_complete_campaign_even_with_fresh_digests(
+    tas_evidence, field, reason
+):
+    directory = next(tas_evidence.root.glob("*/winner-campaign/test/trtvideo"))
+    for path in directory.glob("round-*/run-01/manifest.json"):
+        run = json.loads(path.read_text())
+        metrics = run["measured"]["metrics"]
+        if field == "fps":
+            metrics["end_to_end_fps"] = 1
+        elif field == "media":
+            run["measured"]["validation"]["valid"] = False
+        elif field == "thermal":
+            metrics["nvml"]["throttle_reasons"] = ["hw_thermal_slowdown"]
+        else:
+            metrics["cpu"]["average_cores"] += 0.5
+        write_json(path, run)
+    reseal_campaign(tas_evidence, directory / "round-01/run-01/manifest.json")
+    with pytest.raises(PublicationError, match=reason):
+        publish(tas_evidence)
+
+
+def test_publisher_rejects_stale_median_with_updated_campaign_hash(tas_evidence):
+    path = next(tas_evidence.root.glob("*/winner-campaign/test/campaign.json"))
+    campaign = json.loads(path.read_text())
+    campaign["implementations"]["trtvideo"]["statistics"]["median_fps"] += 1
+    refresh_campaign_hash(tas_evidence, write_json(path, campaign))
+    with pytest.raises(PublicationError, match="summary differs from verified runs"):
+        publish(tas_evidence)
+
+
+def test_winner_profile_must_match_raw_campaign_even_with_fresh_digests(tas_evidence):
+    path = next(tas_evidence.root.glob("*/selection.json"))
+    selection = json.loads(path.read_text())
+    selection["winners"]["vstrt"]["execution_profile"]["num_streams"] = 8
+    write_json(path, selection)
+    reseal_selection(tas_evidence, path.parent)
+    with pytest.raises(PublicationError, match="winner execution profile differs"):
         publish(tas_evidence)

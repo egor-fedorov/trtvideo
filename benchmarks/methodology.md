@@ -301,6 +301,16 @@ bytes they parse, then check the report type, workload, resolution and result.
 Inference parity is a gate; preprocessing is a diagnostic. A matching digest
 identifies an artifact, but does not make it the right evidence for a claim.
 
+The selection records the search-state digest and the digests of the suites
+and run manifests used to rank candidates. The matrix pins the selection,
+search state, quality reports and campaign for each resolution. Winner profiles
+must match the confirmed candidates and the measured campaign exactly.
+Aggregation records each round's manifest digest. Export verifies those bytes
+and repeats the same media, NVML, timing, stability and statistics checks before
+writing a snapshot. Paths are relative to the canonical evidence tree, so the
+whole tree can be moved without rewriting references. Older snapshots remain
+readable; do not reconstruct missing digests to republish historical data.
+
 Each profile has separate per-implementation, product-output, and campaign
 directories.
 A campaign stores its profile and exact vs-mlrt/TAS argument strings in an
