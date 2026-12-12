@@ -15,6 +15,40 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-12 - Verify the engine bytes passed to TensorRT
+
+**Keep the single read for correctness, not a claimed speedup.** With an
+SDR declaration, the runtime verifies the exact buffer it deserializes.
+That also removes a separate read of 1,610,900 bytes for SPAN or 73,557,332
+bytes for RealESRGAN x2plus here, not necessarily physical disk I/O.
+
+On a dedicated RTX 4060 Ti, a native CLI probe compared this path with
+hashing the file separately before loading it on the same revision. Each
+row below covers eight alternating pairs of fresh processes, 17 Madrid
+frames each, 720p24 to 1440p H.264 at 12 Mbps. Only the CUDA cache varied
+between cache scenarios. Positive paired medians favor the single read.
+
+| Model | CUDA cache | To first host frame marker: ms saved (wins) | Spawn to exit: ms saved (wins) |
+|---|---|---:|---:|
+| SPAN | Primed | +0.40 (4/8) | -0.42 (4/8) |
+| SPAN | Empty | +3.26 (6/8) | +16.56 (7/8) |
+| RealESRGAN | Primed | +5.18 (5/8) | +30.39 (6/8) |
+| RealESRGAN | Empty | -1.76 (3/8) | +7.62 (7/8) |
+
+Neither metric met both thresholds in any row: at least 20 ms saved and
+7/8 wins. The two longer control pairs per model gave FPS deltas of
+-0.45% and +0.05% for SPAN (1,000 frames), +0.01% and -0.02% for
+RealESRGAN (120 frames). These are a regression screen, not proof of
+equivalent throughput. All outputs matched byte-for-byte per model and length.
+
+In the 17-frame single-read runs, median time from the last host frame
+marker to loop exit was about 29 ms for SPAN and 301 ms for RealESRGAN.
+That includes pending GPU work, **not** encoder flush. Flush took about
+3 ms, codec release and track close 13-14 ms, SDR remux and checks
+100-102 ms, and CLI return to process exit 97-105 ms. These timings do
+not cover HDR light-level measurement. See the [paired observations and
+phase definitions](measurements/2026-12-12-declared-engine-startup.json).
+
 ## 2026-12-12 - Decoder lifetime and device copies
 
 **Keep the stream wait before fetching the next batch.** On an RTX 4060 Ti
