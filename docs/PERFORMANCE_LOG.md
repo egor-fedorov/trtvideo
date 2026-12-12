@@ -15,6 +15,67 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-12 - Verify the engine bytes passed to TensorRT
+
+**Keep the single read for correctness, not a claimed speedup.** With an
+SDR declaration, the runtime verifies the exact buffer it deserializes.
+That also removes a separate read of 1,610,900 bytes for SPAN or 73,557,332
+bytes for RealESRGAN x2plus here, not necessarily physical disk I/O.
+
+On a dedicated RTX 4060 Ti, a native CLI probe compared this path with
+hashing the file separately before loading it on the same revision. Each
+row below covers eight alternating pairs of fresh processes, 17 Madrid
+frames each, 720p24 to 1440p H.264 at 12 Mbps. Only the CUDA cache varied
+between cache scenarios. Positive paired medians favor the single read.
+
+| Model | CUDA cache | To first host frame marker: ms saved (wins) | Spawn to exit: ms saved (wins) |
+|---|---|---:|---:|
+| SPAN | Primed | +0.40 (4/8) | -0.42 (4/8) |
+| SPAN | Empty | +3.26 (6/8) | +16.56 (7/8) |
+| RealESRGAN | Primed | +5.18 (5/8) | +30.39 (6/8) |
+| RealESRGAN | Empty | -1.76 (3/8) | +7.62 (7/8) |
+
+Neither metric met both thresholds in any row: at least 20 ms saved and
+7/8 wins. The two longer control pairs per model gave FPS deltas of
+-0.45% and +0.05% for SPAN (1,000 frames), +0.01% and -0.02% for
+RealESRGAN (120 frames). These are a regression screen, not proof of
+equivalent throughput. All outputs matched byte-for-byte per model and length.
+
+In the 17-frame single-read runs, median time from the last host frame
+marker to loop exit was about 29 ms for SPAN and 301 ms for RealESRGAN.
+That includes pending GPU work, **not** encoder flush. Flush took about
+3 ms, codec release and track close 13-14 ms, SDR remux and checks
+100-102 ms, and CLI return to process exit 97-105 ms. These timings do
+not cover HDR light-level measurement. See the [paired observations and
+phase definitions](measurements/2026-12-12-declared-engine-startup.json).
+
+## 2026-12-12 - Decoder lifetime and device copies
+
+**Keep the stream wait before fetching the next batch.** On an RTX 4060 Ti
+with PyNvVideoCodec 2.2.4, a 65-frame Madrid SPAN 720p to 1440p trace showed
+719 ms in nine host waits. GPU work overlapped those waits. The eight gaps
+between batches on the processing stream summed to just **1.14 ms** in a
+1,947 ms frame loop (0.058%). This is not a whole-GPU idle measurement.
+
+An experiment retained the previous eight Python frames and waited on
+their CUDA event only after submitting the next batch. It shortened the
+gaps but **corrupted frames**. At zero-based index 6 the decoder surface
+already contained frame 23. Increasing the decoder buffer from 8 to 16 or
+24 changed the substituted frame to 31 or 39. The shipped path did not show
+this fault. A 17-frame check that synchronized on every frame passed, but
+snapshots queued on the same stream and checked after the 65-frame run
+showed 16 substitutions before inference. This differs from the
+[earlier experiment](#2026-12-01---earlier-decoder-batch-release-did-not-consistently-improve-sdr-throughput),
+which waited before fetching another batch.
+
+All 300 device-to-device copies in the original trace were attributable to
+the codec SDK: 170 on the decoder worker including read-ahead, and 130
+inside the encoder's `CopyToDeviceFrame_aligned`. Their summed device time
+was **1.89 ms**, not necessarily on the critical path. A decoder-only trace
+reproduced the input copies. With 2,556 visible output bytes and a 2,560-byte
+pitch, the encoder copied only visible bytes. No application copy was removed.
+See the [traces, frame comparisons and copy counts](measurements/2026-12-12-decoder-lifetime-and-copies.json).
+
 ## 2026-12-12 - Bound frame timing storage
 
 The frame loop and stage profiler now accumulate durations rather than storing
