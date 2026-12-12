@@ -695,6 +695,18 @@ def test_rank_selects_peak_equivalent_resource_efficient_candidate(
     assert report["winners"]["vstrt"]["candidate_id"] == "vstrt-s2-g0"
     assert report["winners"]["tas"]["candidate_id"] == "tas-nvdec-ffmpeg"
     assert report["winners"]["tas"]["median_peak_vram_mib"] == 2000.0
+    assert (
+        report["search"]["sha256"]
+        == hashlib.sha256((sweep_dir / "search-state.json").read_bytes()).hexdigest()
+    )
+    for candidate in report["reconnaissance"] + report["candidates"]:
+        evidence = candidate["evidence"]
+        suite = (tmp_path / evidence["suite"]).read_bytes()
+        assert evidence["suite_sha256"] == hashlib.sha256(suite).hexdigest()
+        assert evidence["run_sha256"] == [
+            hashlib.sha256((tmp_path / item["manifest"]).read_bytes()).hexdigest()
+            for item in json.loads(suite)["runs"]
+        ]
     assert report["search"]["completion"] == {
         "vstrt": "range-exhausted",
         "tas": "grid-exhausted",

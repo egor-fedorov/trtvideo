@@ -8,6 +8,7 @@ from typing import Any
 from benchmarks.scripts.contracts.manifest import ManifestContractError, artifact_path
 from benchmarks.scripts.contracts.winner_quality import (
     WINNER_QUALITY_TYPES,
+    validate_selection,
     validate_winner_quality,
 )
 from benchmarks.scripts.runtime.io import read_json_object, read_verified_json
@@ -139,7 +140,23 @@ def verify_matrix(
             raise TunedMatrixError(
                 "720p and 1080p evidence changed workload, quality, revision, or GPU contract"
             )
+        selection_path, selection = _verified_artifact(
+            root, wrapper.get("selection"), label=f"{variant} selection"
+        )
+        search = selection.get("search", {})
+        state_path, state = _verified_artifact(root, search, label=f"{variant} search state")
+        if (
+            selection_path != wrapper_path.parent / "selection.json"
+            or state_path != wrapper_path.parent / "search-state.json"
+        ):
+            raise TunedMatrixError(f"{variant} selection or search state path differs")
+        try:
+            validate_selection(selection, state, campaign, winners=winners, quality=quality_records)
+        except ManifestContractError as exc:
+            raise TunedMatrixError(f"{variant}: {exc}") from exc
         entries[variant] = {
+            "selection": wrapper["selection"],
+            "search_state": {"path": search["path"], "sha256": search["sha256"]},
             "winners": wrapper.get("winners"),
             "campaign": {
                 "path": campaign_path.relative_to(root).as_posix(),

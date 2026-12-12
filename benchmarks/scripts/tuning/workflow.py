@@ -19,7 +19,13 @@ from benchmarks.scripts.quality.preflight_tas import (
     build_preflight_identity,
     verify_winner_stage,
 )
-from benchmarks.scripts.runtime.io import read_json_object, sha256_file, write_json
+from benchmarks.scripts.runtime.io import (
+    read_json_object,
+    read_json_snapshot,
+    read_verified_json,
+    sha256_file,
+    write_json,
+)
 from benchmarks.scripts.tuning.adaptive import (
     CandidatePoint,
     has_confirmed_decline,
@@ -1100,7 +1106,11 @@ def run_winner_quality(args: TuningOptions) -> dict[str, Any]:
             tensor_dir=paths.relative(tensor_quality_dir),
             product_dir=paths.relative(product_output_dir),
         )
-        selection_sha = sha256_file(paths.sweep_dir / "selection.json")
+        stored, selection_sha = read_json_snapshot(
+            paths.sweep_dir / "selection.json", error=TuningWorkflowError
+        )
+        if stored != selection:
+            raise TuningWorkflowError("Selection changed before winner quality")
 
         verify = partial(
             verify_winner_stage,
@@ -1150,7 +1160,7 @@ def run_winner_quality(args: TuningOptions) -> dict[str, Any]:
             "variant": args.variant,
             "selection": {
                 "path": paths.relative(paths.sweep_dir / "selection.json"),
-                "sha256": sha256_file(paths.sweep_dir / "selection.json"),
+                "sha256": selection_sha,
             },
             "winners": selection["winners"],
             "quality": {
@@ -1188,7 +1198,16 @@ def run_winner_campaign(args: TuningOptions) -> dict[str, Any]:
         or quality.get("variant") != args.variant
     ):
         raise TuningWorkflowError("Full tuned winner quality is not valid")
-    selection = _load_json(paths.sweep_dir / "selection.json")
+    selection_path = paths.sweep_dir / "selection.json"
+    record = quality.get("selection")
+    if not isinstance(record, dict) or record.get("path") != paths.relative(selection_path):
+        raise TuningWorkflowError("Winner quality lacks the expected selection")
+    selection = read_verified_json(
+        selection_path,
+        sha256=record.get("sha256"),
+        label="Winner selection",
+        error=TuningWorkflowError,
+    )
     winners = _selected_candidates(selection, contract)
     if quality.get("winners") != selection.get("winners"):
         raise TuningWorkflowError("Full tuned quality changed selected winners")
@@ -1246,7 +1265,7 @@ def run_winner_campaign(args: TuningOptions) -> dict[str, Any]:
     )
     StageRunner(paths).run("run-comparative", variables)
     campaign_path = campaign_dir / "campaign.json"
-    campaign = _load_json(campaign_path)
+    campaign, campaign_sha = read_json_snapshot(campaign_path, error=TuningWorkflowError)
     if (
         campaign.get("status") != "valid"
         or campaign.get("publishable") is not True
@@ -1262,10 +1281,11 @@ def run_winner_campaign(args: TuningOptions) -> dict[str, Any]:
         "workload_id": campaign["workload_id"],
         "variant": campaign["variant"],
         "winners": selection["winners"],
+        "selection": record,
         "quality": quality["quality"],
         "campaign": {
             "path": paths.relative(campaign_path),
-            "sha256": sha256_file(campaign_path),
+            "sha256": campaign_sha,
         },
     }
     write_json(paths.sweep_dir / "final-campaign.json", report)

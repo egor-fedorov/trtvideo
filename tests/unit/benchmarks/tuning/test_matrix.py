@@ -57,6 +57,27 @@ def _resolution_evidence(
             "path": path.relative_to(root).as_posix(),
             "sha256": _sha256(path),
         }
+    base = {"workload_id": "workload-v1", "variant": variant, "benchmark_contract_version": 2}
+    state = directory / "search-state.json"
+    _write_json(state, {**base, "status": "complete"})
+    profiles = {"vstrt": {"num_streams": 1}, "tas": {"writer": "ffmpeg"}}
+    winners = {
+        k: {"candidate_id": k, "execution_profile": profile} for k, profile in profiles.items()
+    }
+    selection = directory / "selection.json"
+    _write_json(
+        selection,
+        {
+            **base,
+            "status": "valid",
+            "winners": winners,
+            "candidates": [
+                {**winner, "implementation": k, "status": "eligible"}
+                for k, winner in winners.items()
+            ],
+            "search": {"path": state.relative_to(root).as_posix(), "sha256": _sha256(state)},
+        },
+    )
     campaign_path = directory / "campaign.json"
     _write_json(
         campaign_path,
@@ -67,7 +88,10 @@ def _resolution_evidence(
             "workload_id": "workload-v1",
             "benchmark_contract_version": 2,
             "variant": variant,
-            "parameters": {"tensor_quality_contract_version": 3},
+            "parameters": {"tensor_quality_contract_version": 3, "execution_profiles": profiles},
+            "quality": {
+                k: {"report": v["path"], "sha256": v["sha256"]} for k, v in quality.items()
+            },
             "environment": {
                 "repository_revision": revision,
                 "gpu": {
@@ -88,7 +112,11 @@ def _resolution_evidence(
             "publishable": False,
             "workload_id": "workload-v1",
             "variant": variant,
-            "winners": {"vstrt": {}, "tas": {}},
+            "winners": winners,
+            "selection": {
+                "path": selection.relative_to(root).as_posix(),
+                "sha256": _sha256(selection),
+            },
             "quality": quality,
             "campaign": {
                 "path": campaign_path.relative_to(root).as_posix(),
@@ -152,4 +180,13 @@ def test_tuned_matrix_rejects_cross_resolution_revision_drift(
     }
 
     with pytest.raises(TunedMatrixError, match="revision"):
+        verify_matrix(root=tmp_path, campaign_reports=reports)
+
+
+@pytest.mark.parametrize("filename", ["selection.json", "search-state.json"])
+def test_matrix_requires_original_selection_and_search_state(tmp_path, filename):
+    reports = {v: _resolution_evidence(tmp_path, v) for v in ("720p", "1080p")}
+    path = reports["720p"].parent / filename
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(TunedMatrixError, match=r"720p .*SHA256 changed"):
         verify_matrix(root=tmp_path, campaign_reports=reports)
