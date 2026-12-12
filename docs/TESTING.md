@@ -182,6 +182,11 @@ separate from the GPU-free `make check` gate. The production release gate also
 runs `check_engine_io_count.py`: a one-input/one-output ONNX must build, while
 extra inputs or outputs must produce a diagnostic on stderr and no engine.
 
+The CPU integration suite also generates SDR, HDR and timing inputs with
+the same helpers as the GPU suites. The fixtures signal color on the frames
+and in the encoder options, then check the source with ffprobe before
+processing. A source tag mismatch is a fixture failure, not a GPU result.
+
 `tests/gpu/check_sdr_color.py` uses the same production-image command as
 `check_binding_strides.py`. In addition to color patches and H.264/HEVC
 container and bitstream tags, it checks both SDR conversion boundaries. The
@@ -230,6 +235,8 @@ outputs do not retain HDR signalling. To check for host staging, capture
 The opt-in end-to-end timestamp regression builds a small TensorRT engine and
 generates its own inputs. It checks every video PTS and copied audio packet,
 H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode.
+MP4 fixtures truncated at and inside a packet verify that premature EOF leaves
+an existing output intact, while an earlier cut with a known next PTS succeeds.
 Two finite Matroska fixtures omit the video frame count and stream duration;
 one also omits the container duration. The GPU test checks both EOF (including
 the longer audio track) and a frame limit immediately before a VFR gap:

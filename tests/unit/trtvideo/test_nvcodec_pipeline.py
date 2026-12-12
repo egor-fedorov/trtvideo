@@ -1,5 +1,6 @@
 import subprocess
 import sys
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,19 @@ from trtvideo.video.hevc_hdr import StaticHdr
 from trtvideo.video.metadata import VideoMetadata
 
 INFO = VideoMetadata(320, 192, 24, "24/1", 10, pix_fmt="yuv420p", time_base=Fraction(1, 24))
+
+
+@pytest.mark.parametrize("order", ["tt", "tb", "bb", "bt", "progressive", "unknown", None])
+def test_sdr_rejects_only_explicit_interlacing(tmp_path, order):
+    pipeline = nvcodec.NvcodecPipeline(
+        ProcessConfig(tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4")
+    )
+    info = replace(INFO, field_order=order, start_pts=0)
+    if order in ("progressive", "unknown", None):
+        pipeline._validate_video_input(info)
+    else:
+        with pytest.raises(PipelineError, match="Deinterlace to progressive"):
+            pipeline._validate_video_input(info)
 
 
 def test_progress_not_replaced_on_missing_engine_or_late_input_alias(tmp_path):

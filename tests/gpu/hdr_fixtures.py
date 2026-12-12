@@ -7,6 +7,8 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
+from trtvideo.video.probe import probe_video
+
 WIDTH, HEIGHT = 320, 192
 
 
@@ -125,7 +127,8 @@ def make_clip(path: Path, transfer: str, *, static: bool = True) -> None:
         "-i",
         "sine=frequency=440:duration=0.5",
         "-vf",
-        "setpts=PTS+if(gte(N\\,6)\\,1\\,0)",
+        f"setparams=range=limited:color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc,"
+        r"setpts=PTS+if(gte(N\,6)\,1\,0)",
         "-fps_mode",
         "vfr",
         "-c:v",
@@ -149,3 +152,11 @@ def make_clip(path: Path, transfer: str, *, static: bool = True) -> None:
     subprocess.run(
         command, input=b"".join(a.tobytes() for n in range(12) for a in planes(n)), check=True
     )
+    info = probe_video(path)
+    assert (info.codec_name, info.profile, info.pix_fmt) == ("hevc", "Main 10", "yuv420p10le"), info
+    assert (info.color_primaries, info.color_transfer, info.color_space, info.color_range) == (
+        "bt2020",
+        transfer,
+        "bt2020nc",
+        "tv",
+    ), info

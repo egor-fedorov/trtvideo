@@ -55,6 +55,8 @@ def test_modes(transfer, domain):
         {"color_range": None},
         {"color_space": "bt709"},
         {"color_transfer": "bt709"},
+        {"color_transfer": "unknown"},
+        {"color_transfer": None},
         {"stream_side_data": ({"side_data_type": "DOVI configuration record"},)},
     ],
 )

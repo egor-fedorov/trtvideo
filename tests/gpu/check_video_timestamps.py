@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from check_binding_strides import _build_identity, trt
 from matroska_fixture import make_matroska_pair
+from sdr_fixtures import make_timing_clip, make_truncated_clips
 
 from trtvideo.pipelines.config import ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
@@ -46,6 +47,44 @@ def probe(path, stream, *, count_frames=False):
 
 
 class VideoTimestampsTest(unittest.TestCase):
+    def test_incomplete_mp4_never_replaces_previous_output(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine, output = root / "identity.engine", root / "out.mp4"
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            for source in make_truncated_clips(root):
+                with self.subTest(source=source.name):
+                    output.write_bytes(b"previous")
+                    result = root / "result.json"
+                    cmd = [
+                        "trtvideo",
+                        "--engine",
+                        engine,
+                        "--input",
+                        source,
+                        "--output",
+                        output,
+                        "--bitrate-mbps",
+                        "2",
+                        "--quiet",
+                    ]
+                    failure = subprocess.run(
+                        [*cmd, "--max-frames", "30", "--result-json", result],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertNotEqual(failure.returncode, 0)
+                    self.assertIn("ERROR:", failure.stderr)
+                    self.assertNotIn("Traceback", failure.stderr)
+                    self.assertEqual(output.read_bytes(), b"previous")
+                    self.assertFalse(result.exists())
+                    self.assertFalse(list(root.glob(".*.partial.*")))
+                    # The next decoded PTS is sufficient for a cut before the damage.
+                    subprocess.run([*cmd, "--max-frames", "3"], check=True, timeout=60)
+                    _, packets, end = probe(output, "v:0", count_frames=True)
+                    self.assertEqual((len(packets), end), (3, Fraction(3, 24)))
+
     def test_completed_pipeline_does_not_keep_gpu_sessions_alive(self):
         class ObservedPipeline(NvcodecPipeline):
             def _setup_encoder(self):
@@ -238,52 +277,7 @@ class VideoTimestampsTest(unittest.TestCase):
                 ("cfr", "30000/1001", "0", "2"),
             ]:
                 source = root / f"{name}.mp4"
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-v",
-                        "error",
-                        "-itsoffset",
-                        offset,
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        f"testsrc2=size=320x192:rate={rate}:duration=4",
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        "sine=sample_rate=44100:duration=4",
-                        *(
-                            ["-vf", "select=lt(n\\,48)+not(mod(n\\,2)),setsar=4/3"]
-                            if name != "cfr"
-                            else []
-                        ),
-                        "-fps_mode",
-                        "vfr",
-                        "-c:v",
-                        "libx264",
-                        "-bf",
-                        bframes,
-                        "-colorspace",
-                        "bt709",
-                        "-color_primaries",
-                        "bt709",
-                        "-color_trc",
-                        "bt709",
-                        "-color_range",
-                        "tv",
-                        "-c:a",
-                        "aac",
-                        "-movie_timescale",
-                        "120000",
-                        "-metadata:s:v:0",
-                        "language=ita",
-                        "-metadata:s:v:0",
-                        "handler_name=Camera A",
-                        str(source),
-                    ],
-                    check=True,
-                )
+                make_timing_clip(source, rate, offset, bframes, vfr=name != "cfr")
                 if name == "vfr":
                     rotated = root / "portrait.mp4"
                     subprocess.run(

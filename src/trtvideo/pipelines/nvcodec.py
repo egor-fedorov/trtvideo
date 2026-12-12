@@ -50,7 +50,13 @@ from trtvideo.video.output.hdr_track import signal_static_hdr, write_hdr_packet
 from trtvideo.video.output.preservation import rotation_args
 from trtvideo.video.output.timed_track import TimedVideoTrack, remux_track
 from trtvideo.video.output.timeline import PacketTimeline
-from trtvideo.video.probe import VideoProbeError, last_frame_end, probe_video, validate_video_clock
+from trtvideo.video.probe import (
+    VideoProbeError,
+    last_frame_end,
+    probe_video,
+    validate_decoded_start,
+    validate_video_clock,
+)
 
 if TYPE_CHECKING:
     import cvcuda
@@ -270,6 +276,11 @@ class NvcodecPipeline:
         self.config.validate_outputs()
 
     def _validate_video_input(self, info: VideoMetadata) -> None:
+        if not self._hdr and info.field_order in {"tt", "tb", "bb", "bt"}:
+            raise PipelineError(
+                f"Interlaced SDR input (field_order={info.field_order}) is not supported. "
+                "Deinterlace to progressive video before processing."
+            )
         if not self._hdr and info.pix_fmt not in {"nv12", "yuv420p", "yuvj420p"}:
             raise PipelineError(
                 "trtvideo currently supports only 8-bit SDR NV12/yuv420p/yuvj420p input, "
@@ -451,6 +462,8 @@ class NvcodecPipeline:
                 timeline.set_end(pts)
                 break
             self._slot = timeline.submit(pts)
+            if frame_index == 0:
+                validate_decoded_start(self.config.input_path, self._video_info(), pts)
             started = time.perf_counter()
             self._process_frame(raw_frame)
             completed = time.perf_counter()
@@ -478,7 +491,12 @@ class NvcodecPipeline:
             if timeline.last is None:
                 raise MediaPreservationError("No timestamped video frames decoded")
             timeline.set_end(
-                last_frame_end(self.config.input_path, self._video_info(), timeline.last)
+                last_frame_end(
+                    self.config.input_path,
+                    self._video_info(),
+                    timeline.last,
+                    decoded_frames=frame_index,
+                )
             )
         if progress_enabled and frame_index > 0 and last_reported_frame != frame_index:
             reported_at = time.perf_counter()

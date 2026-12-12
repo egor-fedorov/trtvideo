@@ -186,8 +186,14 @@ are written to the private track. The CV-CUDA conversion path works as follows:
    flush. The low-level PyNvVideoCodec muxer writes these packets to a private
    video-only MP4 with their original spacing. Durations come from the next PTS
    or, at EOF, from the end of the video stream or the final packet duration.
-   The header frame count is only a progress hint. Neither the container duration
-   nor the length of a copied audio track determines the final video frame's end.
+   The header frame count is a hint, never a stop condition. A suspicious first
+   decoded PTS is checked against the first display packets, not against zero.
+   At EOF, a consistent count and video duration avoid another probe. Otherwise
+   the last displayed packet is identified by PTS, not decode order. Matroska
+   always uses the packet path because FFprobe may infer a video duration from
+   longer audio. A count mismatch requires corroborating packet count and timing;
+   conflicting evidence fails before publication. This is not a full integrity
+   scan of the input.
 9. Once the track is closed, FFmpeg aligns the enhanced video and the source
    non-video streams on the same timeline and stream-copies them into the
    staged container, with faststart for MP4/MOV.
@@ -229,8 +235,10 @@ uses direct TensorRT enqueue in both arms; it is separate from the CUDA Graph
 replay experiment in [issue #9](https://github.com/egor-fedorov/trtvideo/issues/9).
 The CLI does not expose a wait-policy switch.
 
-NVENC uses no B-frames and uses nominal FPS for rate control and GOP/IDR
-spacing, not for deriving presentation timestamps. This provides a
+NVENC uses no B-frames. Rate control and GOP/IDR spacing use the positive
+rational `avg_frame_rate`, falling back to `r_frame_rate` only if necessary:
+the latter can describe the timestamp grid of a VFR clip. If neither rate
+is usable, probing fails. The nominal rate does not set PTS. This provides a
 seek-friendly output structure. Quality is controlled by an explicit
 `--bitrate-mbps` value or by an automatic estimate derived from source bitrate:
 
@@ -332,14 +340,16 @@ clip boundary when available. The copied streams use the same timeline.
 
 The pipeline uses one media-preservation contract:
 
-- the enhanced stream replaces all source video streams. Attached pictures
-  are skipped when probing source metadata, timestamps and HDR headers;
+- the decoder opens a file rather than an explicit stream index, so probing
+  requires exactly one non-cover video stream. Attached pictures are skipped
+  when probing source metadata, timestamps and HDR headers. Explicitly
+  interlaced SDR is rejected because the pipeline does not deinterlace;
 - quarter-turn display rotation is attached to the replacement track; pixel
   aspect ratio is signalled in both the H.264/HEVC stream and the container.
   Non-default geometry is checked on the staged output before publication;
 - every source audio, subtitle, data, and attachment stream is stream-copied;
 - global metadata and chapters are retained. The replacement video carries
-  the first non-cover video stream's language, title, handler name and the dispositions
+  the source video stream's language, title, handler name and the dispositions
   `default`, `original`, `dub`, `comment`, `forced`, `hearing_impaired` and
   `visual_impaired`. Stale technical tags are not copied from that stream;
 - no incompatible stream is silently transcoded or dropped.
@@ -479,7 +489,7 @@ these links outside inference and all performance timing.
 
 - Only full-frame video upscaling with batch size 1 is implemented.
 - Runtime dynamic-shape inference is not supported.
-- Dynamic HDR, interlaced HDR and 4:2:2/4:4:4 inputs are unsupported.
+- Dynamic HDR, interlaced video and 4:2:2/4:4:4 inputs are unsupported.
 - Automatic bitrate does not guarantee a target file size or visual quality.
 - The stage profiler deliberately synchronizes every frame. It provides
   isolated stage costs, not an additive decode-to-mux breakdown or a throughput
