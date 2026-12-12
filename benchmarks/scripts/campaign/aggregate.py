@@ -41,6 +41,8 @@ from benchmarks.scripts.contracts.model_space import (
     validate_inference_report,
     validate_preprocessing_report,
 )
+from benchmarks.scripts.contracts.numbers import is_finite_number
+from benchmarks.scripts.quality.product_output import ProductOutputError, ProductOutputThresholds
 from benchmarks.scripts.runtime.environment import (
     relative_artifact_path,
     sha256_file,
@@ -49,6 +51,7 @@ from benchmarks.scripts.runtime.environment import (
 from benchmarks.scripts.runtime.io import read_verified_json
 from benchmarks.scripts.runtime.lifecycle import median_detailed_phase_intervals
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
+from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
 from trtvideo.benchmarking.lifecycle import LifecycleTimingError
 
 INFERENCE_PARITY_GAP = "Shared-input TensorRT inference parity is not verified yet"
@@ -126,7 +129,7 @@ def _metric(manifest: dict[str, Any], *keys: str) -> float:
         if not isinstance(value, dict):
             break
         value = value.get(key)
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
+    if not is_finite_number(value):
         raise CampaignError(f"Manifest has no numeric measured metric: {'.'.join(keys)}")
     return float(value)
 
@@ -137,7 +140,7 @@ def _output_value(manifest: dict[str, Any], *keys: str) -> float:
         if not isinstance(value, dict):
             break
         value = value.get(key)
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
+    if not is_finite_number(value):
         raise CampaignError(f"Manifest has no numeric output value: {'.'.join(keys)}")
     return float(value)
 
@@ -280,6 +283,8 @@ def _tensor_report_expectation(contract: dict[str, Any]) -> TensorReportExpectat
         ),
         execution_profile=contract["execution_profile"],
         frame_indices=contract["model_space_frame_indices"],
+        tensor_shapes=contract["tensor_shapes"],
+        output_thresholds=contract["model_space_thresholds"],
         reference_engine_sha256=contract["engine_hashes"]["trtvideo"],
         reference_image_id=contract["image_ids"]["trtvideo"],
         reference_revision=contract["repository_revision"],
@@ -355,6 +360,7 @@ def _validate_quality_run_manifest(
     implementation: str,
     product: str,
     contract: dict[str, Any],
+    output_sha256: str | None,
 ) -> None:
     manifest = load_json(path)
     expected_profile = (
@@ -371,13 +377,13 @@ def _validate_quality_run_manifest(
             benchmark_contract_version=contract["benchmark_contract_version"],
             implementation=(implementation if expected_profile is not None else None),
             execution_profile=expected_profile,
-            require_media_validation=True,
+            require_canonical_measurement=True,
             require_workload_identity=False,
-            require_warmup_frames=False,
         ),
     )
     checks = {
         "frame count": (identity.frames, contract["product_output_frames"]),
+        "output SHA256": (manifest["measured"]["output"]["sha256"], output_sha256),
         "encoder contract": (identity.encoder, contract["encoder"]),
         "input SHA256": (identity.input_sha256, contract["input_sha256"]),
         "ONNX SHA256": (identity.onnx_sha256, contract["onnx_sha256"]),
@@ -446,6 +452,7 @@ def _validate_product_output_report(
     )
     _validate_quality_run_manifest(
         reference_manifest,
+        output_sha256=reference.get("output_sha256"),
         implementation="trtvideo",
         product="trtvideo",
         contract=contract,
@@ -487,6 +494,7 @@ def _validate_product_output_report(
         )
         _validate_quality_run_manifest(
             run_manifest,
+            output_sha256=comparison.get("output_sha256"),
             implementation=campaign_implementation,
             product=implementation,
             contract=contract,
@@ -494,6 +502,14 @@ def _validate_product_output_report(
         metrics = comparison.get("metrics")
         if not isinstance(metrics, dict):
             raise CampaignError(f"Product-output report has no {implementation} metrics")
+        try:
+            errors = ProductOutputThresholds.from_dict(
+                contract["product_output_thresholds"]
+            ).evaluate(metrics, frames=contract["product_output_frames"])
+        except ProductOutputError as exc:
+            raise CampaignError(f"Product-output {implementation}: {exc}") from exc
+        if errors or comparison.get("errors") or report.get("errors"):
+            raise CampaignError(f"Product-output {implementation} failed quality checks: {errors}")
         for metric_name in ("psnr", "ssim"):
             metric = metrics.get(metric_name)
             if not isinstance(metric, dict):
@@ -567,6 +583,7 @@ def _validate_manifest(
             expectation=RunExpectation(
                 product=IMPLEMENTATIONS[implementation],
                 run_index=1,
+                require_canonical_measurement=True,
             ),
         )
     except CampaignError as exc:
@@ -689,6 +706,19 @@ def _validate_common_contract(
         "initial rounds": (3, benchmark.get("initial_runs")),
         "extra rounds": (2, benchmark.get("extra_runs_on_spread")),
     }
+    try:
+        clip = find_clip_variant(workload, variant)
+        output = clip["benchmark_output"]
+        canonical_checks["bitrate"] = (
+            encoder.get("target_bitrate_bps"),
+            output["bitrate_mbps"] * 1_000_000,
+        )
+        shapes = {
+            "input": [3, clip["height"], clip["width"]],
+            "output": [3, output["height"], output["width"]],
+        }
+    except (WorkloadError, KeyError, TypeError) as exc:
+        raise CampaignError(f"Invalid workload variant: {exc}") from exc
     for label, (actual, expected) in canonical_checks.items():
         if actual != expected:
             raise CampaignError(f"Campaign {label} is not canonical ({actual!r} != {expected!r})")
@@ -705,6 +735,11 @@ def _validate_common_contract(
         "warmup_frames": warmup_frames,
         "benchmark_contract_version": contract_version,
         "product_output_frames": workload.get("clip", {}).get("frames"),
+        "tensor_shapes": shapes,
+        "model_space_thresholds": workload.get("quality", {})
+        .get("model_space", {})
+        .get("inference", {})
+        .get("output_thresholds"),
         "model_space_frame_indices": workload.get("quality", {})
         .get("model_space", {})
         .get("frame_indices"),
@@ -735,7 +770,10 @@ def _implementation_statistics(
     rounds: list[dict[str, dict[str, Any]]], implementation: str
 ) -> dict[str, Any]:
     manifests = [round_data[implementation] for round_data in rounds]
-    fps = [_metric(manifest, "end_to_end_fps") for manifest in manifests]
+    fps = [
+        manifest["parameters"]["frames"] / _metric(manifest, "wall_time_sec")
+        for manifest in manifests
+    ]
     statistics_report = compute_suite_statistics(fps)
     try:
         lifecycle_intervals = median_detailed_phase_intervals(

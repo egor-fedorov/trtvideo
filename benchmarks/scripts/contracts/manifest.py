@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_object
+from benchmarks.scripts.runtime.nvml import valid_sampling_window
 
 PROFILE_PARAMETER_KEYS = (
     "execution_profile",
@@ -227,6 +231,7 @@ class RunExpectation:
     execution_profile: dict[str, Any] | None = None
     require_reproducible: bool = True
     require_media_validation: bool = False
+    require_canonical_measurement: bool = False
     require_workload_identity: bool = True
     require_warmup_frames: bool = True
     require_hardware_environment: bool = False
@@ -321,6 +326,95 @@ def extract_run_identity(
     )
 
 
+def _validate_video_stage(
+    stage: Any, *, name: str, frames: int, bitrate_bps: int | None
+) -> dict[str, Any]:
+    if (
+        not isinstance(stage, dict)
+        or not is_integer(stage.get("returncode"))
+        or stage["returncode"] != 0
+        or stage.get("timeout_seconds") is not None
+    ):
+        raise ManifestContractError(f"{name} process did not complete successfully")
+    validation = stage.get("validation")
+    if (
+        not isinstance(validation, dict)
+        or validation.get("valid") is not True
+        or validation.get("errors") != []
+    ):
+        raise ManifestContractError(f"{name} failed complete media validation")
+    checks = validation.get("checks")
+    observed = validation.get("observed")
+    if (
+        not isinstance(checks, dict)
+        or not all(v is True for v in checks.values())
+        or not {"full_decode", "frame_count", "packet_count"} <= checks.keys()
+        or not isinstance(observed, dict)
+        or any(
+            not is_integer(observed.get(key)) or observed[key] != frames
+            for key in ("frame_count", "packet_count")
+        )
+    ):
+        raise ManifestContractError(f"{name} media checks or frame count changed")
+    if bitrate_bps is not None:
+        rate = observed.get("video_bitrate_bps")
+        if (
+            checks.get("bitrate") is not True
+            or not is_finite_number(rate)
+            or abs(rate - bitrate_bps) > bitrate_bps * BITRATE_TOLERANCE
+        ):
+            raise ManifestContractError(f"{name} bitrate outside the encoder contract")
+    return stage
+
+
+def validate_video_measurement(manifest: dict[str, Any], *, bitrate_validation: bool) -> float:
+    """Recheck a full video run before ranking or publishing cached results."""
+    params = manifest["parameters"]
+    if manifest.get("errors") != [] or manifest.get("reproducibility", {}).get("errors") != []:
+        raise ManifestContractError("Performance run contains errors")
+    if params.get("bitrate_validation") is not bitrate_validation:
+        raise ManifestContractError("Performance run changed bitrate validation")
+    target = params["encoder"].get("target_bitrate_bps") if bitrate_validation else None
+    if bitrate_validation and (not is_integer(target) or target <= 0):
+        raise ManifestContractError("Missing canonical bitrate")
+    _validate_video_stage(
+        manifest.get("warmup"), name="Warmup", frames=params["warmup_frames"], bitrate_bps=None
+    )
+    measured = _validate_video_stage(
+        manifest.get("measured"), name="Measured", frames=params["frames"], bitrate_bps=target
+    )
+    output = measured.get("output")
+    if (
+        not isinstance(output, dict)
+        or output.get("kind") != "output"
+        or not is_integer(output.get("size_bytes"))
+        or output["size_bytes"] <= 0
+        or not isinstance(output.get("sha256"), str)
+        or len(output["sha256"]) != 64
+    ):
+        raise ManifestContractError("Missing measured output identity or size")
+    metrics = measured.get("metrics")
+    if (
+        not isinstance(metrics, dict)
+        or not is_integer(metrics.get("processed_frames"))
+        or metrics["processed_frames"] != params["frames"]
+    ):
+        raise ManifestContractError("Performance run processed frame count changed")
+    wall = metrics.get("wall_time_sec")
+    fps = metrics.get("end_to_end_fps")
+    if not is_finite_number(wall) or wall <= 0:
+        raise ManifestContractError("Performance run wall time must be positive and finite")
+    if (
+        not is_finite_number(fps)
+        or fps <= 0
+        or not math.isclose(fps, params["frames"] / wall, rel_tol=1e-12)
+    ):
+        raise ManifestContractError("Performance run FPS does not match its full-process wall time")
+    if not valid_sampling_window(metrics.get("nvml"), params.get("nvml_sample_interval_ms")):
+        raise ManifestContractError("Unverified NVML sampling or invalid throttle reasons")
+    return params["frames"] / wall
+
+
 def validate_run_manifest(
     manifest: dict[str, Any],
     *,
@@ -362,10 +456,13 @@ def validate_run_manifest(
             expected_profile=str(expectation.execution_profile["execution_profile"]),
             expected_values=expectation.execution_profile,
         )
-    return extract_run_identity(
+    identity = extract_run_identity(
         manifest,
         checksum_length=checksum_length,
         require_workload_identity=expectation.require_workload_identity,
         require_warmup_frames=expectation.require_warmup_frames,
         require_hardware_environment=expectation.require_hardware_environment,
     )
+    if expectation.require_canonical_measurement:
+        validate_video_measurement(manifest, bitrate_validation=True)
+    return identity

@@ -15,6 +15,7 @@ from benchmarks.scripts.contracts.manifest import (
     execution_profile,
     load_json,
     validate_run_manifest,
+    validate_video_measurement,
 )
 from benchmarks.scripts.quality.preflight_tas import PreflightError, load_preflight_report
 from benchmarks.scripts.runtime.io import read_verified_json
@@ -51,17 +52,6 @@ PRODUCTS = {
 
 class TuningEvidenceError(RuntimeError):
     """Raised when tuned evidence cannot be read safely."""
-
-
-def _positive_float(value: Any, *, label: str) -> float:
-    if (
-        not isinstance(value, (int, float))
-        or isinstance(value, bool)
-        or not math.isfinite(value)
-        or value <= 0
-    ):
-        raise TuningEvidenceError(f"{label} must be a positive finite number")
-    return float(value)
 
 
 def _non_negative_float(value: Any, *, label: str) -> float:
@@ -284,17 +274,7 @@ def _performance_run_fps(manifest: dict[str, Any], *, policy: MeasurementPolicy)
     ]
     if changed:
         raise TuningEvidenceError("Performance run changed stage parameters: " + ", ".join(changed))
-    measured = manifest.get("measured")
-    metrics = measured.get("metrics") if isinstance(measured, dict) else None
-    if not isinstance(metrics, dict):
-        raise TuningEvidenceError("Performance run has no measured metrics")
-    if metrics.get("processed_frames") != policy.measured_frames:
-        raise TuningEvidenceError("Performance run processed frame count changed")
-    fps = _positive_float(metrics.get("end_to_end_fps"), label="Performance run FPS")
-    wall_time = _positive_float(metrics.get("wall_time_sec"), label="Performance run wall time")
-    if not math.isclose(fps, policy.measured_frames / wall_time, rel_tol=1e-12):
-        raise TuningEvidenceError("Performance run FPS does not match its full-process wall time")
-    return fps
+    return validate_video_measurement(manifest, bitrate_validation=policy.bitrate_validation)
 
 
 def _validate_suite(

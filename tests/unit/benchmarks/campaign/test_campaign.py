@@ -32,6 +32,8 @@ from benchmarks.scripts.campaign.core import (
 from benchmarks.scripts.campaign.report import render_markdown
 from benchmarks.scripts.campaign.run import CampaignRunError, run_campaign
 from benchmarks.scripts.runtime.environment import sha256_file
+from tests.unit.benchmarks.video_evidence import measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import stage as video_stage
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
 
@@ -46,6 +48,9 @@ def test_removed_execution_profile_is_rejected() -> None:
             execution_profile="parity",
             implementation_arguments={"vstrt": "", "tas": ""},
         )
+
+
+THRESHOLDS = {"p99_abs": 0.015686, "rmse": 0.007843, "min_psnr_db": 42.0}
 
 
 def _campaign(
@@ -73,6 +78,7 @@ def _campaign(
             "quality": {
                 "model_space": {
                     "contract_version": 3,
+                    "inference": {"output_thresholds": THRESHOLDS},
                     "frame_indices": [0, 499, 999],
                 },
                 "product_output": {
@@ -84,7 +90,17 @@ def _campaign(
                     "crops": [{"name": "center"}],
                 },
             },
-            "clip": {"frames": 1000},
+            "clip": {
+                "frames": 1000,
+                "variants": [
+                    {
+                        "name": "1080p",
+                        "height": 1080,
+                        "width": 1920,
+                        "benchmark_output": {"height": 2160, "width": 3840, "bitrate_mbps": 60},
+                    }
+                ],
+            },
         },
     )
     workload_sha = sha256_file(workload_path)
@@ -113,6 +129,8 @@ def _campaign(
                 "variant": "1080p",
                 "parameters": {
                     "frames": measured_frames,
+                    "nvml_sample_interval_ms": 100,
+                    "bitrate_validation": True,
                     "warmup_frames": warmup_frames,
                     "encoder": encoder,
                 },
@@ -135,8 +153,12 @@ def _campaign(
                     },
                 },
                 "reproducibility": {"publishable": True, "errors": []},
+                "errors": [],
+                "warmup": video_stage(warmup_frames),
                 "measured": {
+                    **measured_stage(measured_frames),
                     "metrics": {
+                        "processed_frames": measured_frames,
                         "end_to_end_fps": value,
                         "wall_time_sec": wall_time_sec,
                         "cpu": {
@@ -164,13 +186,12 @@ def _campaign(
                             "steady_state_frames": measured_frames - 1,
                         },
                         "nvml": {
+                            **telemetry(),
                             "utilization": {"average_gpu_percent": 90.0},
                             "power": {"average_w": 240.0, "joules_per_frame": 24.0},
                             "memory": {"peak_delta_mib": 4000.0},
                         },
                     },
-                    "validation": {"observed": {"video_bitrate_bps": 60_000_000}},
-                    "output": {"size_bytes": 300 * 1024 * 1024},
                 },
             }
             if implementation == "vstrt":
@@ -228,6 +249,30 @@ def _campaign(
     return campaign_dir
 
 
+def _tensors(preprocessing):
+    return [
+        {
+            "stage": stage,
+            "frame_index": index,
+            "status": "valid",
+            "errors": [],
+            "shape": [3, height, width],
+            "metrics": {
+                "elements": 3 * height * width,
+                "finite": True,
+                "exact": True,
+                "sha256_equal": True,
+                "rmse": 0,
+                "p99_abs": 0,
+                "psnr_db": None,
+            },
+        }
+        for index in (0, 499, 999)
+        for stage, height, width in (("input", 1080, 1920), ("output", 2160, 3840))
+        if stage == "input" or not preprocessing
+    ]
+
+
 def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
     document_type = "preprocessing-diagnostic" if preprocessing else "inference-parity"
     status = "complete" if preprocessing else "valid"
@@ -239,6 +284,7 @@ def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
             "status": status,
             "publishable": True,
             "acceptance_gate": not preprocessing,
+            "thresholds": {"output": THRESHOLDS},
             "contract_version": 3,
             "workload_id": "workload-v1",
             "variant": "1080p",
@@ -267,6 +313,7 @@ def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
                 {
                     "implementation": "vs-mlrt",
                     "status": status,
+                    "tensors": _tensors(preprocessing),
                     "capture_manifest_sha256": "b" * 64,
                     **({"canonical_input_manifest_sha256": "a" * 64} if not preprocessing else {}),
                     "engine_sha256": "shared-engine",
@@ -286,6 +333,7 @@ def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
                 {
                     "implementation": "TheAnimeScripter",
                     "status": status,
+                    "tensors": _tensors(preprocessing),
                     "capture_manifest_sha256": "c" * 64,
                     **({"canonical_input_manifest_sha256": "a" * 64} if not preprocessing else {}),
                     "engine_sha256": "tas-engine",
@@ -340,6 +388,9 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
         path = report_dir / name
         parameters = {
             "frames": 1000,
+            "warmup_frames": 100,
+            "nvml_sample_interval_ms": 100,
+            "bitrate_validation": True,
             "encoder": encoder,
         }
         if implementation == "vstrt":
@@ -380,8 +431,18 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                     "source_dirty": "0",
                 }
             },
-            "reproducibility": {"publishable": True},
-            "measured": {"validation": {"valid": True}},
+            "reproducibility": {"publishable": True, "errors": []},
+            "errors": [],
+            "warmup": video_stage(100),
+            "measured": {
+                **measured_stage(1000),
+                "metrics": {
+                    "end_to_end_fps": 10,
+                    "wall_time_sec": 100,
+                    "processed_frames": 1000,
+                    "nvml": telemetry(),
+                },
+            },
         }
         _write_json(
             path,
@@ -417,6 +478,8 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                 f"{metric} log".encode(),
             )
             metrics[metric] = {
+                "frames": 1000,
+                **({"exact": False, "average_db": 45.0} if metric == "psnr" else {"all": 0.99}),
                 "stats_path": stats_path,
                 "stats_sha256": stats_sha,
                 "ffmpeg_log": log_path,
@@ -428,6 +491,7 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                 "status": "valid",
                 "engine_sha256": engine,
                 "run_manifest": manifest_path,
+                "output_sha256": "f" * 64,
                 "run_manifest_sha256": run_manifest_sha,
                 "metrics": metrics,
             }
@@ -477,6 +541,7 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                 "implementation": "trtvideo",
                 "engine_sha256": "shared-engine",
                 "run_manifest": reference_manifest,
+                "output_sha256": "f" * 64,
                 "run_manifest_sha256": reference_manifest_sha,
             },
             "comparisons": comparisons,
@@ -596,6 +661,123 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
         "warnings": [],
     }
     assert summary["quality"]["product_output"]["status"] == "valid"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("parameters.bitrate_validation", False),
+        ("errors", ["failure"]),
+        ("warmup.returncode", 1),
+        ("warmup.validation.valid", False),
+        ("measured.returncode", 1),
+        ("measured.timeout_seconds", 20),
+        ("measured.metrics.end_to_end_fps", 100),
+        ("measured.metrics.processed_frames", 999),
+        ("measured.validation.valid", False),
+        ("measured.validation.checks.bitrate", False),
+        ("measured.validation.observed.video_bitrate_bps", 1),
+        ("measured.validation.observed.packet_count", 1),
+        ("measured.validation.observed.frame_count", 1),
+        ("measured.output.sha256", None),
+        ("measured.output.size_bytes", 0),
+        ("measured.metrics.nvml.valid", False),
+        ("measured.metrics.nvml.errors", ["failure"]),
+        ("measured.metrics.nvml.throttle_reasons", ["hw_thermal_slowdown"]),
+        ("measured.metrics.nvml.max_sample_gap_ms", 501),
+        ("measured.metrics.nvml.memory.peak_delta_mib", float("nan")),
+        ("measured.metrics.nvml.power.average_w", float("inf")),
+    ],
+)
+def test_campaign_rechecks_each_measurement(tmp_path, field, value):
+    campaign = _campaign(tmp_path, {name: [10] * 3 for name in IMPLEMENTATIONS})
+    path = campaign / "trtvideo/round-01/run-01/manifest.json"
+    manifest = json.loads(path.read_text())
+    target = manifest
+    *keys, key = field.split(".")
+    for part in keys:
+        target = target[part]
+    target[key] = value
+    _write_json(path, manifest)
+    with pytest.raises(CampaignError):
+        aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)
+
+
+@pytest.mark.parametrize(
+    ("name", "changes"),
+    [
+        ("psnr", {"average_db": 1}),
+        ("psnr", {"average_db": float("inf")}),
+        ("psnr", {"frames": 1}),
+        ("psnr", {"exact": True}),
+        ("ssim", {"all": 0.1}),
+        ("ssim", {"all": float("nan")}),
+        ("ssim", {"frames": 1}),
+    ],
+)
+def test_campaign_rechecks_mp4_metrics(tmp_path, name, changes):
+    campaign = _campaign(tmp_path, {p: [10] * 3 for p in IMPLEMENTATIONS})
+    path = _product_output_report(tmp_path)
+    report = json.loads(path.read_text())
+    report["comparisons"][0]["metrics"][name].update(changes)
+    _write_json(path, report)
+    with pytest.raises(CampaignError):
+        aggregate_campaign(campaign, root=tmp_path, idle_seconds=10, product_output_report=path)
+
+
+def test_campaign_accepts_exact_product_output(tmp_path):
+    campaign = _campaign(tmp_path, {p: [10] * 3 for p in IMPLEMENTATIONS})
+    path = _product_output_report(tmp_path)
+    report = json.loads(path.read_text())
+    metrics = report["comparisons"][0]["metrics"]
+    metrics["psnr"].update(exact=True, average_db=None)
+    metrics["ssim"]["all"] = 1.0
+    _write_json(path, report)
+    summary = aggregate_campaign(
+        campaign, root=tmp_path, idle_seconds=10, product_output_report=path
+    )
+    assert summary["quality"]["product_output"]["status"] == "valid"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "shape",
+        "elements",
+        "missing",
+        "duplicate",
+        "input",
+        "threshold",
+        "rmse",
+        "psnr_db",
+        "p99_abs",
+        "exact",
+        "finite",
+    ],
+)
+def test_campaign_rechecks_tensor_measurements(tmp_path, fault):
+    campaign = _campaign(tmp_path, {p: [10] * 3 for p in IMPLEMENTATIONS})
+    path = _inference_report(tmp_path)
+    report = json.loads(path.read_text())
+    tensors = report["comparisons"][0]["tensors"]
+    output = tensors[1]
+    if fault == "threshold":
+        report["thresholds"]["output"]["rmse"] = 1
+    elif fault == "input":
+        tensors[0]["metrics"]["sha256_equal"] = False
+    elif fault == "shape":
+        output["shape"] = [3, 3840, 2160]
+    elif fault == "missing":
+        tensors.pop()
+    elif fault == "duplicate":
+        tensors[0] = output
+    else:
+        metrics = output["metrics"]
+        metrics.update(exact=False, rmse=0.001, p99_abs=0.001, psnr_db=60)
+        metrics[fault] = {"exact": True, "finite": False}.get(fault, 1)
+    _write_json(path, report)
+    with pytest.raises(CampaignError):
+        aggregate_campaign(campaign, root=tmp_path, idle_seconds=10, inference_report=path)
 
 
 def test_product_output_quality_keeps_full_clip_for_shorter_campaign(

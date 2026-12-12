@@ -10,7 +10,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
+from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE, INCOMPLETE_MP4
 from trtvideo.video.inspection import (
     first_invalid_timestamp,
     video_packets_command,
@@ -42,7 +42,7 @@ class OutputContract:
     has_b_frames: int | None = 0
     gop_frames: int | None = None
     target_bitrate_mbps: float | None = None
-    bitrate_tolerance: float = 0.10
+    bitrate_tolerance: float = BITRATE_TOLERANCE
     require_monotonic_pts: bool = True
     require_monotonic_dts: bool = True
 

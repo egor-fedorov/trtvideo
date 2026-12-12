@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.numbers import is_finite_number
 from benchmarks.scripts.runtime.environment import environment_errors, sha256_file
 
 CAPTURE_SCHEMA_VERSION = 3
@@ -46,7 +47,7 @@ class TensorThresholds:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ModelSpaceError(f"Invalid model-space thresholds for {stage}: {exc}") from exc
-        if thresholds.p99_abs <= 0 or thresholds.rmse <= 0 or thresholds.min_psnr_db <= 0:
+        if not all(math.isfinite(v) and v > 0 for v in thresholds.as_dict().values()):
             raise ModelSpaceError(f"Model-space thresholds for {stage} must be positive")
         return thresholds
 
@@ -446,10 +447,22 @@ def evaluate_metrics(
 ) -> list[str]:
     """Return deterministic acceptance errors for one tensor comparison."""
     errors = []
-    if metrics["finite"] is not True:
+    if metrics.get("finite") is not True:
         errors.append("tensor contains NaN or infinity")
         return errors
-    psnr_db = math.inf if metrics.get("exact") is True else float(metrics["psnr_db"])
+    for field in ("p99_abs", "rmse"):
+        if not is_finite_number(metrics.get(field)) or metrics[field] < 0:
+            raise ModelSpaceError(f"Invalid tensor {field}")
+    psnr_db = metrics.get("psnr_db")
+    if (
+        metrics.get("exact") is True
+        and "psnr_db" in metrics
+        and psnr_db is None
+        and metrics["rmse"] == metrics["p99_abs"] == 0
+    ):
+        psnr_db = math.inf
+    elif metrics.get("exact") is not False or not is_finite_number(psnr_db) or metrics["rmse"] == 0:
+        raise ModelSpaceError("Invalid tensor PSNR or exact-match representation")
     checks = {
         "p99_abs": (float(metrics["p99_abs"]), thresholds.p99_abs, "<="),
         "rmse": (float(metrics["rmse"]), thresholds.rmse, "<="),

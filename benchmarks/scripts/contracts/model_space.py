@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
 from benchmarks.scripts.contracts.manifest import ManifestContractError
+from benchmarks.scripts.contracts.numbers import is_integer
+from benchmarks.scripts.quality.model_space import (
+    ModelSpaceError,
+    TensorThresholds,
+    evaluate_metrics,
+)
 
 
 @dataclass(frozen=True)
@@ -29,8 +36,10 @@ class TensorReportExpectation:
     input_sha256: str
     onnx_sha256: str
     comparisons: tuple[TensorComparisonExpectation, ...]
+    frame_indices: list[int]
+    tensor_shapes: dict[str, list[int]]
+    output_thresholds: dict[str, float]
     execution_profile: str | None = None
-    frame_indices: list[int] | None = None
     reference_engine_sha256: str | None = None
     reference_image_id: str | None = None
     reference_revision: str | None = None
@@ -60,7 +69,56 @@ def validate_inference_report(
             raise ManifestContractError(
                 f"Inference parity {implementation} canonical input source changed"
             )
+    try:
+        thresholds = TensorThresholds.from_dict(expectation.output_thresholds, stage="output")
+        if report.get("thresholds") != {"output": thresholds.as_dict()}:
+            raise ManifestContractError("Inference thresholds changed")
+        for comparison in comparisons.values():
+            _validate_tensors(comparison, expectation, thresholds)
+    except ModelSpaceError as exc:
+        raise ManifestContractError(str(exc)) from exc
     return comparisons
+
+
+def _validate_tensors(
+    comparison: dict[str, Any],
+    expectation: TensorReportExpectation,
+    thresholds: TensorThresholds | None,
+) -> None:
+    stages = ("input", "output") if thresholds else ("input",)
+    remaining = {(stage, index) for stage in stages for index in expectation.frame_indices}
+    tensors = comparison.get("tensors")
+    if comparison.get("errors") or not isinstance(tensors, list) or len(tensors) != len(remaining):
+        raise ManifestContractError("Incomplete tensor evidence")
+    for tensor in tensors:
+        if not isinstance(tensor, dict):
+            raise ManifestContractError("Invalid tensor record")
+        stage, index = tensor.get("stage"), tensor.get("frame_index")
+        if not isinstance(stage, str) or not is_integer(index) or (stage, index) not in remaining:
+            raise ManifestContractError("Unexpected or duplicate tensor")
+        remaining.remove((stage, index))
+        metrics = tensor.get("metrics")
+        shape = expectation.tensor_shapes[stage]
+        if (
+            tensor.get("shape") != shape
+            or not isinstance(metrics, dict)
+            or not is_integer(metrics.get("elements"))
+            or metrics["elements"] != math.prod(shape)
+        ):
+            raise ManifestContractError(
+                f"Incorrect tensor shape or volume for {stage} frame {index}"
+            )
+        if thresholds is None:
+            continue  # Preprocessing is diagnostic, not an acceptance threshold.
+        if tensor.get("status") != "valid" or tensor.get("errors") != []:
+            raise ManifestContractError(f"Invalid {stage} tensor status")
+        if stage == "input" and (
+            metrics.get("sha256_equal") is not True or metrics.get("exact") is not True
+        ):
+            raise ManifestContractError("Canonical input tensor differs")
+        errors = evaluate_metrics(metrics, thresholds)
+        if errors:
+            raise ManifestContractError(f"Invalid {stage} frame {index}: {', '.join(errors)}")
 
 
 def validate_preprocessing_report(
@@ -69,7 +127,7 @@ def validate_preprocessing_report(
     expectation: TensorReportExpectation,
 ) -> dict[str, dict[str, Any]]:
     """Validate identity and completeness of non-gating preprocessing evidence."""
-    return _validate_report(
+    comparisons = _validate_report(
         report,
         expectation=expectation,
         document_type="preprocessing-diagnostic",
@@ -77,6 +135,9 @@ def validate_preprocessing_report(
         acceptance_gate=False,
         label="Preprocessing diagnostic",
     )
+    for comparison in comparisons.values():
+        _validate_tensors(comparison, expectation, None)
+    return comparisons
 
 
 def _validate_report(
