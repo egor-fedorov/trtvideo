@@ -441,7 +441,13 @@ Docker runs left root-owned caches, fix ownership of the affected cache
 directories (including affected `__pycache__` directories) or use a fresh
 checkout. Do not run `sudo make check` or change permissions on the whole repository.
 
-On pull requests and pushes to `main`, the `checks` job builds the same image
+On pull requests and pushes to `main`, both CI jobs run
+`uv lock --check --python 3.12` with the pinned uv before building anything.
+Run the same command after changing dependency constraints or the project
+version. A frozen export alone uses the existing lock without checking it
+against `pyproject.toml`. The Docker dependency layers still use frozen exports.
+
+The `checks` job builds the same image
 and runs Ruff, ShellCheck, mypy, ty, the native API typing contracts, compileall, unit and
 GPU-free integration tests, CLI smoke and benchmark-figure checks. It also
 rehearses release promotion on the runner host, without GHCR credentials.
@@ -539,14 +545,37 @@ color and video timeline tests; model-tools must pass the static and dynamic
 external-weight compatibility workflows. The containers run offline on device 0,
 without registry credentials, the Docker socket, or a source-code override.
 
-A published GitHub release uses one trusted `trtvideo-release` GPU runner. Each
-package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
+A published GitHub release pins both builds to the commit in the release
+event. A GitHub-hosted job checks out that SHA and passes the verified
+revision to the trusted `trtvideo-release` GPU runner. Before running any
+checkout scripts, both runners require a clean tree, the same commit at
+`HEAD` and the release tag (including annotated tags), and that commit in
+`origin/main`. The hosted job also checks the project version and dependency
+lock for prereleases, which build images only.
+
+Run `uv run --no-project tests/release/check_workflow.py -v` to exercise the
+inline guards on temporary Git history and sample distributions, including
+a tag moved between jobs and modified files after download.
+These checks do not replace tag protection, protected release environments
+or an isolated GPU runner. Do not move or reuse published tags.
+
+Each package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
 pass the packaging checks, anonymous pulls and GPU gate before either package
-gets version or commit tags. The digest records, including the installed
-FFmpeg, x264 and x265 runtime package versions from each respective candidate, must
-also be ready before tagging. Only the current stable GitHub release updates
+gets version or commit tags. After the GPU gate, the runner fetches the tag
+again from `origin` and stops if it is missing or points to another commit.
+Only the current stable GitHub release updates
 `latest`, after both sets of immutable tags have been verified in the registry.
-See the Actions summary for the digests, GPU, driver and test outcome.
+
+Before tagging, the runner prepares three records for the GitHub release:
+
+- `trtvideo-release.txt` ties the tag and source commit to both image digests
+  and, for stable releases, the wheel and sdist SHA-256 checksums.
+- `trtvideo-image-digest.txt` and `trtvideo-model-tools-image-digest.txt` list
+  the installed FFmpeg, x264 and x265 runtime package versions in each image.
+
+The records are attached after image promotion. They identify the tested
+artifacts, not the outcome of the subsequent PyPI job. See the Actions
+summary for the GPU, driver and test outcome.
 
 The two registry packages cannot be updated atomically. If publication is
 interrupted, rerun the **same** Actions run on a trusted GPU runner. It rechecks
@@ -558,7 +587,7 @@ Only a manifest endpoint's OCI `MANIFEST_UNKNOWN` or `NAME_UNKNOWN` 404 means
 "absent"; a token error, proxy 404, timeout or rate limit stops the release.
 To exercise failure and retry without a GitHub
 release or GHCR access, run `python3 tests/release/check_promotion.py -v` on a
-Linux Docker host with Buildx, Make and jq. CI runs this same command on the host
+Linux Docker host with Git, Buildx, Make and jq. CI runs this same command on the host
 so the checks container does not need the Docker socket. It uses a disposable
 loopback registry and tiny image indexes. The GPU gate and GitHub latest-release
 lookup are simulated; no release images or public tags are written.
@@ -596,12 +625,13 @@ There is no scheduled cleanup or delete step in the release job.
 
 Starting with the next stable public GitHub release, the same workflow builds
 the wheel and sdist once on a GitHub-hosted runner. The release tag must match
-`vMAJOR.MINOR.PATCH` and the project version. The existing GPU job installs
-the candidate wheel from that immutable Actions artifact before promoting the
-Docker images. The host needs the [native prerequisites](../README.md#native-linux-with-uv)
+`vMAJOR.MINOR.PATCH` and the project version. Both the GPU and PyPI jobs
+download the same Actions artifact by ID, verify its digest and require
+exactly the two filenames and SHA-256 checksums recorded at build time.
+The GPU job installs the candidate wheel before promoting the Docker images.
+The host needs the [native prerequisites](../README.md#native-linux-with-uv)
 and a disk-backed runner temp directory; uv provisions Python 3.12 if needed.
-A separate GitHub-hosted job downloads the same artifact by ID, verifies its
-digest and publishes both files without rebuilding. PRs, branch pushes and
+The GitHub-hosted PyPI job publishes both files without rebuilding. PRs, branch pushes and
 prereleases never publish to PyPI. To retry a transient failure, rerun the
 failed jobs in the same release run while its artifact is retained (14 days).
 

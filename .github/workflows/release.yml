@@ -13,36 +13,87 @@ concurrency:
   queue: max
 
 jobs:
-  python-dist:
-    name: Build release wheel and sdist
-    if: github.event.repository.private == false && !github.event.release.prerelease
+  prepare:
+    name: Verify release source and prepare stable distributions
+    if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
+      revision: ${{ steps.source.outputs.revision }}
+      version: ${{ steps.version.outputs.version }}
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+      checksums: ${{ steps.distributions.outputs.checksums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: '0.13.10'
-          enable-cache: false
-      - name: Check stable tag and build the candidate distributions
+      # Keep this inline: neither runner may execute a checkout helper before verification.
+      - &verify-source
+        name: Verify the event commit, release tag and checkout
+        id: source
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$RELEASE_TAG" != "v$version" ]]; then
-            echo "Expected a stable vMAJOR.MINOR.PATCH tag matching pyproject.toml; got $RELEASE_TAG and $version." >&2
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9][0-9A-Za-z._-]*$ || "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "Invalid release tag or event ref." >&2
             exit 2
           fi
-          bash .github/scripts/build-python-dist.sh "$RUNNER_TEMP/dist"
-          cd "$RUNNER_TEMP/dist"
-          sha256sum -- *.whl *.tar.gz >> "$GITHUB_STEP_SUMMARY"
+          revision=$(git rev-parse --verify HEAD)
+          tag_revision=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          if [[ "$revision" != "$GITHUB_SHA" || "$tag_revision" != "$GITHUB_SHA" ]]; then
+            echo "Release source mismatch: event=$GITHUB_SHA tag=$tag_revision HEAD=$revision" >&2
+            exit 2
+          fi
+          git merge-base --is-ancestor "$revision" refs/remotes/origin/main || {
+            echo "Released revision is not contained in origin/main." >&2
+            exit 2
+          }
+          status=$(git status --porcelain)
+          if [[ -n "$status" ]]; then
+            echo "Release checkout is dirty." >&2
+            exit 2
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Check release version
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            echo "Release tag $RELEASE_TAG does not match project version $version." >&2
+            exit 2
+          fi
+          if [[ "$PRERELEASE" == false && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a stable vMAJOR.MINOR.PATCH tag." >&2
+            exit 2
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - name: Check dependency lock
+        run: uv lock --check --python 3.12
+      - name: Build and test the candidate distributions
+        if: ${{ !github.event.release.prerelease }}
+        run: bash .github/scripts/build-python-dist.sh "$RUNNER_TEMP/dist"
+      - name: Record the tested distribution pair
+        id: distributions
+        if: ${{ !github.event.release.prerelease }}
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          set -euo pipefail
+          checksums=$(sha256sum -- *.whl *.tar.gz)
+          printf 'checksums<<EOF\n%s\nEOF\n' "$checksums" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$checksums" >> "$GITHUB_STEP_SUMMARY"
       - name: Store the tested distribution pair
+        if: ${{ !github.event.release.prerelease }}
         id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -53,11 +104,8 @@ jobs:
 
   publish:
     name: Verify GPU release and publish images
-    needs: python-dist
-    if: >-
-      !cancelled() && github.event.repository.private == false &&
-      (needs.python-dist.result == 'success' ||
-      (github.event.release.prerelease && needs.python-dist.result == 'skipped'))
+    needs: prepare
+    if: github.event.repository.private == false
     runs-on:
       - self-hosted
       - linux
@@ -75,26 +123,23 @@ jobs:
       HAS_NGC_KEY: ${{ secrets.NGC_API_KEY != '' }}
 
     steps:
-      - name: Check out the released tag
+      - name: Check out the verified release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
-
-      - name: Set lowercase GHCR package names
-        run: bash .github/scripts/release-images.sh image-env "$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
+      - *verify-source
 
       - name: Validate release contract
         id: release
         env:
           APPROVED: ${{ vars.GHCR_REDISTRIBUTION_APPROVED }}
           MODEL_TOOLS_APPROVED: ${{ vars.GHCR_MODEL_TOOLS_REDISTRIBUTION_APPROVED }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
 
-          for command in awk docker git gh make python3; do
+          for command in docker git gh make python3; do
             command -v "$command" >/dev/null || {
               echo "Release runner is missing required command: $command" >&2
               exit 2
@@ -111,41 +156,6 @@ jobs:
             exit 2
           fi
 
-          version="$(
-            awk '
-              $0 == "[project]" { in_project = 1; next }
-              /^\[/ { in_project = 0 }
-              in_project && /^version = "[^"]+"$/ {
-                value = $0
-                sub(/^version = "/, "", value)
-                sub(/"$/, "", value)
-                print value
-                found = 1
-                exit
-              }
-              END { if (!found) exit 1 }
-            ' pyproject.toml
-          )"
-          if [[ "$RELEASE_TAG" != "v$version" ]]; then
-            echo "Release tag $RELEASE_TAG does not match project version $version." >&2
-            exit 2
-          fi
-
-          revision="$(git rev-parse HEAD)"
-          tag_revision="$(git rev-parse "$RELEASE_TAG^{commit}")"
-          if [[ "$revision" != "$tag_revision" ]]; then
-            echo "Checkout does not resolve to the released tag." >&2
-            exit 2
-          fi
-          git merge-base --is-ancestor "$revision" origin/main || {
-            echo "Released revision is not contained in origin/main." >&2
-            exit 2
-          }
-          test -z "$(git status --porcelain)" || {
-            echo "Release checkout is dirty." >&2
-            exit 2
-          }
-
           available_kib="$(df --output=avail -k . | tail -n 1)"
           required_kib=$((80 * 1024 * 1024))
           if (( available_kib < required_kib )); then
@@ -153,20 +163,35 @@ jobs:
             exit 2
           fi
 
-          {
-            echo "version=$version"
-            echo "revision=$revision"
-            echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Set lowercase GHCR package names
+        run: bash .github/scripts/release-images.sh image-env "$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
 
       - name: Download native GPU candidate
         if: ${{ !github.event.release.prerelease }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.python-dist.outputs.artifact-id }}
-          path: ${{ runner.temp }}/python-dist-${{ needs.python-dist.outputs.artifact-id }}
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          path: ${{ runner.temp }}/python-dist-${{ needs.prepare.outputs.artifact-id }}
           merge-multiple: true
           digest-mismatch: error
+
+      - name: Verify the tested files before GPU acceptance
+        id: verify-dist
+        if: ${{ !github.event.release.prerelease }}
+        working-directory: ${{ runner.temp }}/python-dist-${{ needs.prepare.outputs.artifact-id }}
+        env: &distribution-checksums
+          CHECKSUMS: ${{ needs.prepare.outputs.checksums }}
+        run: &verify-distributions |
+          set -euo pipefail
+          shopt -s dotglob
+          files=(*)
+          actual=$(sha256sum -- *.whl *.tar.gz)
+          if [[ ${#files[@]} != 2 || "$actual" != "$CHECKSUMS" ]]; then
+            echo "Expected exactly the tested wheel and sdist." >&2
+            exit 2
+          fi
 
       - name: Install uv for native GPU acceptance
         if: ${{ !github.event.release.prerelease }}
@@ -178,7 +203,7 @@ jobs:
       - name: Verify the exact release wheel on the host GPU
         if: ${{ !github.event.release.prerelease }}
         env:
-          DIST: ${{ runner.temp }}/python-dist-${{ needs.python-dist.outputs.artifact-id }}
+          DIST: ${{ runner.temp }}/python-dist-${{ needs.prepare.outputs.artifact-id }}
         run: bash .github/scripts/test-native-dist.sh "$DIST"
 
       - name: Set up Docker Buildx
@@ -205,8 +230,8 @@ jobs:
         with:
           image: ${{ env.IMAGE_NAME }}
           target: production
-          version: ${{ steps.release.outputs.version }}
-          revision: ${{ steps.release.outputs.revision }}
+          version: ${{ needs.prepare.outputs.version }}
+          revision: ${{ needs.prepare.outputs.revision }}
           build-date: ${{ steps.release.outputs.build_date }}
 
       - name: Prepare model-tools candidate
@@ -215,8 +240,8 @@ jobs:
         with:
           image: ${{ env.MODEL_TOOLS_IMAGE_NAME }}
           target: model-tools
-          version: ${{ steps.release.outputs.version }}
-          revision: ${{ steps.release.outputs.revision }}
+          version: ${{ needs.prepare.outputs.version }}
+          revision: ${{ needs.prepare.outputs.revision }}
           build-date: ${{ steps.release.outputs.build_date }}
 
       - name: Smoke-test production candidate packaging
@@ -323,7 +348,7 @@ jobs:
           IMAGE_DIGEST: ${{ steps.production_image.outputs.digest }}
           MODEL_TOOLS_DIGEST: ${{ steps.model_tools_image.outputs.digest }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-          REVISION: ${{ steps.release.outputs.revision }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
         run: |
           set -euo pipefail
           bash .github/scripts/release-images.sh record "$IMAGE_NAME@$IMAGE_DIGEST" "$RELEASE_TAG" "$REVISION" \
@@ -331,13 +356,35 @@ jobs:
           bash .github/scripts/release-images.sh record "$MODEL_TOOLS_IMAGE_NAME@$MODEL_TOOLS_DIGEST" "$RELEASE_TAG" "$REVISION" \
             > "$RUNNER_TEMP/trtvideo-model-tools-image-digest.txt"
 
+      - name: Bind the release artifacts to the verified commit
+        id: manifest
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          PRODUCTION: ${{ env.IMAGE_NAME }}@${{ steps.production_image.outputs.digest }}
+          MODEL_TOOLS: ${{ env.MODEL_TOOLS_IMAGE_NAME }}@${{ steps.model_tools_image.outputs.digest }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          CHECKSUMS: ${{ needs.prepare.outputs.checksums }}
+        run: |
+          set -euo pipefail
+          {
+            echo "release=$RELEASE_TAG"
+            echo "source_revision=$REVISION"
+            echo "production=$PRODUCTION"
+            echo "model_tools=$MODEL_TOOLS"
+            if [[ "$PRERELEASE" == false ]]; then
+              echo "python_sha256:"
+              printf '%s\n' "${CHECKSUMS:?Missing distribution checksums}"
+            fi
+          } > "$RUNNER_TEMP/trtvideo-release.txt"
+
       - name: Verify both digests on GPU, then promote without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCTION: ${{ env.IMAGE_NAME }}@${{ steps.production_image.outputs.digest }}
           MODEL_TOOLS: ${{ env.MODEL_TOOLS_IMAGE_NAME }}@${{ steps.model_tools_image.outputs.digest }}
-          VERSION: ${{ steps.release.outputs.version }}
-          REVISION: ${{ steps.release.outputs.revision }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
           PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           bash .github/scripts/release-images.sh publish \
@@ -353,6 +400,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            trtvideo-release.txt \
             trtvideo-image-digest.txt \
             trtvideo-model-tools-image-digest.txt \
             --clobber
@@ -372,7 +420,7 @@ jobs:
 
   pypi:
     name: Publish verified distributions to PyPI
-    needs: [python-dist, publish]
+    needs: [prepare, publish]
     if: github.event.repository.private == false && !github.event.release.prerelease
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -384,8 +432,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.python-dist.outputs.artifact-id }}
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
           path: dist/
           merge-multiple: true
           digest-mismatch: error
+      - name: Verify the tested files before PyPI upload
+        id: verify-dist
+        working-directory: dist
+        env: *distribution-checksums
+        run: *verify-distributions
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

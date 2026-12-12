@@ -84,7 +84,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
   the GPU. Running `export-onnx` without export dependencies now explains which
   extra or Docker image to use before creating any output.
 - Stable GitHub releases now publish the GPU-tested Python wheel and its source
-  distribution to PyPI through Trusted Publishing.
+  distribution to PyPI through Trusted Publishing. The Python and image builds
+  verify the same release commit before running repository scripts. The
+  `trtvideo-release.txt` attachment lists that commit, both image digests and,
+  for stable releases, the verified wheel and sdist checksums.
 - Added `trtvideo demo` to the model-tools image: run the sample upscale from
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads
@@ -146,7 +149,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   are unchanged.
 - Rebuilding production, model-tools and benchmark images after a source edit
   reuses the locked dependency layers. Changing only revision or build date
-  updates the image metadata without reinstalling the project.
+  updates the image metadata without reinstalling the project. CI and release
+  builds reject an outdated `uv.lock` before using frozen dependencies.
 - Docker development checks run as the invoking user rather than leaving
   root-owned caches and bytecode in the checkout.
 - GHCR releases stop on ambiguous manifest lookups and use lowercase package
