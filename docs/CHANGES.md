@@ -109,6 +109,11 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Video output is restricted to single-file MP4, M4V, MOV and MKV containers.
   FFmpeg preflight uses a private directory and the same explicit muxer as
   the final output, so segmented formats cannot overwrite neighboring files.
+- H.264 and HEVC inputs with changing sequence parameters are rejected before
+  threaded decoding, including for `--max-frames`. SDR rejects unexpected NV12
+  geometry instead of guessing the UV plane offset.
+- SDR output now signals centered chroma to match the existing 2×2 averaging
+  filter. SDR input accepts left, center or unspecified chroma positions.
 - Limited-range BT.709 SDR with dense FP32 model inputs and outputs now uses
   fused GPU color conversion when NVRTC supports the device. Other SDR modes
   continue to use CV-CUDA. No new dependency or command-line flag is required.
@@ -160,7 +165,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
   and runs limited by `--max-frames`. Final remux requires temporary disk space
   for one additional compressed video track beside the output. If processing
   fails, the temporary track is closed without a trailer error masking the
-  original failure or replacing an existing output.
+  original failure or replacing an existing output. A limited run rejects
+  copied subtitle cues that outlast the clip or lack a verifiable end.
+  MP4/MOV edit lists account for audio sample clocks. Global title and
+  comment are checked before publication; other global tags are best effort.
 - Atomically published videos respect normal file creation permissions and
   retain the permission bits of an existing regular output on replacement.
 - Stage profiling reuses five CUDA events instead of retaining five per frame.

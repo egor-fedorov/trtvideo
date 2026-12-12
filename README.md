@@ -628,12 +628,17 @@ be published atomically and are rejected before muxing.
 Provide exactly one video track, excluding attached cover art. For multi-angle
 input, remux the desired track first. Explicitly interlaced SDR must be
 deinterlaced before processing; an unknown field order alone is not rejected.
+Use a constant frame size and pixel format. For H.264 and HEVC the CLI scans
+compressed sequence headers before decoding, even with `--max-frames`. If the
+sequence parameters change, split the input into constant-format clips first.
 
 The pipeline replaces the source video with the enhanced stream and copies every
 source audio, subtitle, data, and attachment stream without transcoding. A cover
 reported as a video stream with `attached_pic` is neither processed nor copied;
-an audio file with only cover art is not a video input. Global
-metadata and chapters are retained. Before TensorRT is initialized, a short
+an audio file with only cover art is not a video input. Full runs copy chapters.
+The final file must retain any nonempty global `title` and `comment`. Other
+global tags are copied on a best-effort basis: for example, MP4 can discard
+custom MKV fields. Before TensorRT is initialized, a short
 FFmpeg preflight verifies that all copied streams are supported by the selected
 output container. For example, an MP4 output is rejected when an SRT subtitle or
 attachment cannot be represented; choose an `.mkv` output in that case.
@@ -656,7 +661,9 @@ additional compressed video track while the final container is being written.
 
 Constant- and variable-frame-rate (VFR) video use the source presentation
 timestamps. Uneven frame intervals and the original audio/video offset are
-preserved; there is no FPS conversion. Missing or non-increasing timestamps
+preserved to the precision of the output container; there is no FPS conversion.
+MP4 and MOV use the audio clocks as well as video timing to avoid rounding
+track offsets to milliseconds. Missing or non-increasing video timestamps
 are an error, not a reason to guess a constant rate.
 NVENC rate control and keyframe spacing use the average video rate when
 available, falling back to the reported base rate. Neither replaces the
@@ -739,10 +746,11 @@ replaced only after the new document is complete. Progress starts a fresh
 file after input and container checks, then streams events as they occur.
 Shell redirection (`>`) opens its destination before the CLI can check it.
 
-With `--max-frames`, copied streams are cut at the end of the last selected
-video frame (audio packet granularity), not at a duration estimated from FPS.
-Chapters are omitted because their original timestamps may point
-beyond the shortened output.
+With `--max-frames`, the last selected video frame determines the cutoff, not
+an estimate from FPS. Audio is copied in whole packets. If a copied subtitle
+extends beyond the cutoff or its end cannot be verified, the command fails
+without replacing the output. Trim the subtitles first, choose another cutoff
+or process the full video. Chapters are omitted from shortened outputs.
 
 Select a specific CUDA device:
 
@@ -889,6 +897,12 @@ passing such a source to trtvideo. NV12/RGB conversion uses the selected SDR
 matrix and range, and the output receives explicit color tags. For limited-range
 BT.709 with dense FP32 model bindings, trtvideo automatically uses fused CUDA
 kernels when supported; other SDR conversions continue to use CV-CUDA.
+
+For SDR, `left` and `center` input chroma positions are supported. Both use
+nearest-neighbor expansion of each 4:2:0 sample to a 2×2 block, also used
+when the position is unspecified. Explicitly different positions need
+resampling first. Output chroma is averaged over each block and signalled
+as `center`. This does not change HDR preservation or tone mapping.
 
 For HDR, choose `--hdr-mode preserve` or `--hdr-mode tonemap` explicitly.
 Input must be progressive HEVC

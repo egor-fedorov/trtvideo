@@ -335,6 +335,14 @@ NV12 before NVENC. Full-range input bypasses those range transforms. The output
 receives populated `color_range`, `color_space`, `color_transfer`, and
 `color_primaries` fields.
 
+The two SDR paths use the same chroma filter. For left-sited input a luma
+pixel equidistant from two chroma samples uses the left one. This produces
+the same 2×2 nearest-neighbor expansion as centered input, not a phase-aware
+linear interpolation. Unspecified siting takes the same path. Other explicit
+positions are rejected. The output box filter is centered between two rows
+and columns: signal `center` in the muxer and H.264/HEVC VUI, then check the
+staged file. HDR preservation and tone mapping use their own filters.
+
 With `--max-frames`, one more decoded PTS (without inference) supplies the
 clip boundary when available. The copied streams use the same timeline.
 
@@ -344,11 +352,21 @@ The pipeline uses one media-preservation contract:
   requires exactly one non-cover video stream. Attached pictures are skipped
   when probing source metadata, timestamps and HDR headers. Explicitly
   interlaced SDR is rejected because the pipeline does not deinterlace;
+- H.264 and HEVC require one stable sequence parameter set (SPS). FFmpeg
+  stream-copies and filters compressed headers across the input, without a
+  CPU frame decode. Identical repetitions are fine. This conservative check
+  also applies to frame-limited runs because the native worker reads ahead
+  and can abort or retain stale dimensions on reconfiguration. HDR uses the
+  same pass for SEI. Other codecs have no SPS guard. Both SDR processors check
+  NVDEC's reported format and shape, then require exactly `height * 3 / 2`
+  surface rows before deriving the UV offset. Row pitch may exceed width;
 - quarter-turn display rotation is attached to the replacement track; pixel
   aspect ratio is signalled in both the H.264/HEVC stream and the container.
   Non-default geometry is checked on the staged output before publication;
 - every source audio, subtitle, data, and attachment stream is stream-copied;
-- global metadata and chapters are retained. The replacement video carries
+- FFmpeg maps global metadata and chapters from the source. Nonempty global
+  `title` and `comment` must match the staged output (case-insensitive tag names,
+  exact values); other container-specific tags are best effort. The replacement video carries
   the source video stream's language, title, handler name and the dispositions
   `default`, `original`, `dub`, `comment`, `forced`, `hearing_impaired` and
   `visual_impaired`. Stale technical tags are not copied from that stream;
@@ -368,7 +386,17 @@ and handler names. MP4/MOV use one handler name and may mark the single video
 track as default. An absent language and `und` are equivalent, as are an
 absent handler name and the muxer's generic `VideoHandler`.
 When `--max-frames` is used, chapters are omitted because their original
-timestamps can exceed the shortened output.
+timestamps can exceed the shortened output. FFmpeg's `-to` does not shorten a
+subtitle cue crossing the cutoff. For a limited run with subtitles, ffprobe
+checks the end of every staged subtitle packet in its track's time base against
+the shifted clip boundary. Missing durations and overruns prevent publication.
+Full runs keep the original cues, including those longer than the video.
+
+The MP4/MOV edit-list clock combines the video start, millisecond grid, clip
+end and each source audio track's time base and sample rate. The least common
+multiple grows only while it fits FFmpeg's signed 32-bit movie timescale.
+Incompatible additional clocks can still incur rounding. The initial input
+probe supplies these clocks and global tags without another source scan.
 
 The final container is built at a same-directory temporary path. A successful
 FFmpeg exit alone does not publish it: verification and pipeline cleanup must

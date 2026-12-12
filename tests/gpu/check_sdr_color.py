@@ -23,6 +23,38 @@ from trtvideo.video.probe import probe_video
 
 
 class SdrColorTest(unittest.TestCase):
+    def test_vertical_chroma_edges_on_both_sdr_paths(self):
+        h, w = 96, 128
+        x = np.arange(w)
+        cb = np.where(x[::2] < w // 2, 96, 160)
+        nv12 = np.full((h * 3 // 2, w), 128, np.uint8)
+        nv12[:h] = 126
+        nv12[h:, ::2] = cb
+        # Split an output pair. Sampling the left pixel would give 100, not 128.
+        rgb = np.full((1, 3, h, w), 0.5, np.float32)
+        blue = np.where(x < w // 2 + 1, 0.25, 0.75)
+        rgb[0, 2] = blue
+        expected_cb = np.interp(x[::2] + 0.5, x, 128 + 112 * (blue - 0.5))
+        with TemporaryDirectory() as directory:
+            engine = Path(directory, "identity.engine")
+            _build_identity(engine, rgb.shape, trt.float32)
+            runtime = CvcudaTensorRTRuntime(str(engine), quiet=True)
+            for fused in (False, True):
+                proc = create_sdr_processor(
+                    runtime, gpu=0, color_spec_name="BT709", limited_range=True, try_fused=fused
+                )
+                try:
+                    self.assertEqual(proc.backend, "fused-bt709-fp32" if fused else "cvcuda")
+                    model, encoder = sample_boundaries(proc, nv12, rgb)
+                finally:
+                    proc.close()
+                np.testing.assert_allclose(encoder[h, ::2], expected_cb, atol=2, rtol=0)
+                for phase in (0.0, 0.5):
+                    # Select the closest chroma site, breaking ties towards the left.
+                    nearest = np.abs(x[:, None] - (x[::2] + phase)).argmin(axis=1)
+                    expected_b = 255 * (110 / 219 + 2 * (1 - 0.0722) * (cb[nearest] - 128) / 224)
+                    np.testing.assert_allclose(model[0, 2, 0] * 255, expected_b, atol=2, rtol=0)
+
     def test_fused_boundaries_match_cvcuda_exactly(self):
         h, w = 94, 130
         rng = np.random.default_rng(312)
@@ -258,7 +290,11 @@ class SdrColorTest(unittest.TestCase):
             root = Path(directory)
             engine = root / "identity.engine"
             _build_identity(engine, (1, 3, 192, 320), trt.float32)
-            for matrix in ("bt2020nc", "smpte240m"):
+            for matrix, location in (
+                ("bt2020nc", "left"),
+                ("bt709", "center"),
+                ("smpte240m", "left"),
+            ):
                 source = root / f"{matrix}.mp4"
                 subprocess.run(
                     [
@@ -277,13 +313,16 @@ class SdrColorTest(unittest.TestCase):
                         "libx264",
                         "-colorspace",
                         matrix,
+                        "-chroma_sample_location",
+                        location,
                         "-color_range",
                         "tv",
                         str(source),
                     ],
                     check=True,
                 )
-                self.assertEqual(probe_video(source).color_space, matrix)
+                info = probe_video(source)
+                self.assertEqual((info.color_space, info.chroma_location), (matrix, location))
                 for codec in ("h264", "hevc"):
                     output = root / "out.mp4"
                     output.write_bytes(b"previous output")
@@ -313,7 +352,7 @@ class SdrColorTest(unittest.TestCase):
                         self.assertEqual(output.read_bytes(), b"previous output")
                         continue
                     self.assertEqual(proc.returncode, 0, proc.stderr)
-                    raw = root / f"out.{codec}"
+                    raw = root / f"{matrix}.{codec}"
                     subprocess.run(
                         [
                             "ffmpeg",
@@ -334,6 +373,7 @@ class SdrColorTest(unittest.TestCase):
                             ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)]
                         )
                         stream = json.loads(probe)["streams"][0]
+                        self.assertEqual(stream["chroma_location"], "center")
                         self.assertEqual(
                             (stream["color_space"], stream["color_range"]), (matrix, "tv")
                         )

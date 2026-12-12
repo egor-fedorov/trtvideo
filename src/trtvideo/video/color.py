@@ -102,6 +102,13 @@ class ColorTags:
             values += f":sample_aspect_ratio={sar.numerator}/{sar.denominator}"
         return ["-bsf:v", f"{codec}_metadata={values}"]
 
+    def remux_args(self, codec: str, *, sar: Fraction, chroma: str) -> list[str]:
+        # A Matroska tag can override the position in the elementary stream.
+        location = {"left": 0, "center": 1, "topleft": 2}[chroma]
+        bitstream = self.bitstream_args(codec, sar=sar)
+        bitstream[-1] += f":chroma_sample_loc_type={location}"
+        return [*self.ffmpeg_args(), "-chroma_sample_location:v:0", chroma, *bitstream]
+
 
 @dataclass(frozen=True, slots=True)
 class SdrColorContract(ColorTags):
@@ -124,6 +131,14 @@ class SdrColorContract(ColorTags):
 
     @classmethod
     def from_video_info(cls, info: VideoMetadata) -> SdrColorContract:
+        if info.chroma_location not in _UNKNOWN_VALUES and info.chroma_location not in (
+            "left",
+            "center",
+        ):
+            raise ColorContractError(
+                f"Unsupported SDR chroma_location={info.chroma_location!r}; "
+                "resample to left or center chroma before processing."
+            )
         default_space = "bt709" if info.width >= 1280 or info.height >= 720 else "smpte170m"
         color_range = _value_or_default(
             info.color_range, "pc" if info.pix_fmt == "yuvj420p" else "tv"

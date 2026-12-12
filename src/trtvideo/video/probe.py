@@ -11,7 +11,7 @@ from typing import Any
 
 from trtvideo.video.geometry import DisplayGeometry
 from trtvideo.video.inspection import is_content_video
-from trtvideo.video.metadata import VideoMetadata, VideoTrackProperties
+from trtvideo.video.metadata import ContainerMetadata, VideoMetadata, VideoTrackProperties
 
 
 class VideoProbeError(RuntimeError):
@@ -92,6 +92,36 @@ def _video_metadata(stream: dict[str, Any], container_bit_rate: int | None) -> V
         raise VideoProbeError(f"FFprobe returned invalid video metadata: {exc}") from exc
 
 
+def _container_metadata(streams: list[dict[str, Any]], tags: dict[str, str]) -> ContainerMetadata:
+    try:
+        subtitles = tuple(
+            (int(s["index"]), Fraction(s["time_base"]))
+            for s in streams
+            if s.get("codec_type") == "subtitle"
+        )
+    except (KeyError, ValueError, TypeError, ZeroDivisionError) as exc:
+        raise VideoProbeError("Invalid subtitle time base") from exc
+    audio_scales: set[int] = set()
+    for stream in streams:
+        if stream.get("codec_type") != "audio":
+            continue
+        if sample_rate := _parse_optional_int(stream.get("sample_rate")):
+            audio_scales.add(sample_rate)
+        try:
+            base = Fraction(str(stream.get("time_base")))
+        except (ValueError, ZeroDivisionError):
+            continue
+        if base > 0:
+            audio_scales.add(base.denominator)
+    normalized = {name.lower(): value for name, value in tags.items()}
+    return ContainerMetadata(
+        subtitle_clocks=subtitles,
+        audio_timescales=tuple(sorted(audio_scales)),
+        title=normalized.get("title") or None,
+        comment=normalized.get("comment") or None,
+    )
+
+
 def probe_video(input_path: str | Path) -> VideoMetadata:
     """Read the single content video stream; the decoder cannot select a track by index."""
     command = [
@@ -125,9 +155,9 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     container_bit_rate = _parse_optional_int(format_payload.get("bit_rate"))
 
     streams = payload.get("streams")
-    if not isinstance(streams, list):
+    if not isinstance(streams, list) or not all(isinstance(s, dict) for s in streams):
         raise VideoProbeError("FFprobe output does not contain a stream list")
-    videos = [s for s in streams if isinstance(s, dict) and is_content_video(s)]
+    videos = [s for s in streams if is_content_video(s)]
     if not videos:
         raise VideoProbeError("No video stream found (attached pictures are not processed)")
     if len(videos) != 1:
@@ -135,18 +165,22 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
             f"Found {len(videos)} video streams; remux the input with exactly one video track"
         )
     stream = videos[0]
-    info = _video_metadata(stream, container_bit_rate)
+    format_tags = format_payload.get("tags", {})
+    if not isinstance(format_tags, dict):
+        raise VideoProbeError("FFprobe format tags must be a JSON object")
+    info = replace(
+        _video_metadata(stream, container_bit_rate),
+        container=_container_metadata(streams, format_tags),
+    )
     formats = str(format_payload.get("format_name", "")).split(",")
     if "matroska" in formats or "webm" in formats:
         # FFprobe may infer this field from a longer audio track. Use video packets at EOF.
         return replace(info, duration_ts=None)
-    format_tags = format_payload.get("tags", {})
     if (
         Path(input_path).suffix.lower() == ".mp4"
         and "mp4" in formats
         and len(streams) == 1
         and payload.get("chapters") == []
-        and isinstance(format_tags, dict)
         and format_tags.keys() <= _MP4_FORMAT_TAGS
         and _plain_h264_track(info, stream)
     ):
@@ -154,7 +188,10 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     return info
 
 
-def _probe_timing(path: Path, section: str, *options: str) -> list[dict[str, Any]]:
+def _probe_timing(
+    path: Path, section: str, *options: str, selector: str = "V:0"
+) -> list[dict[str, Any]]:
+    kind = "subtitle" if selector == "s" else "video"
     try:
         result = subprocess.run(
             [
@@ -162,7 +199,7 @@ def _probe_timing(path: Path, section: str, *options: str) -> list[dict[str, Any
                 "-v",
                 "error",
                 "-select_streams",
-                "V:0",
+                selector,
                 *options,
                 "-of",
                 "json",
@@ -173,14 +210,42 @@ def _probe_timing(path: Path, section: str, *options: str) -> list[dict[str, Any
         )
         # A partial MP4 can produce both valid JSON and demuxer errors with exit code zero.
         if result.returncode or result.stderr.strip():
-            raise VideoProbeError(f"Cannot verify video packets: {result.stderr.strip()}")
+            raise VideoProbeError(f"Cannot verify {kind} packets: {result.stderr.strip()}")
         payload = json.loads(result.stdout)
     except (OSError, ValueError) as exc:
-        raise VideoProbeError(f"Cannot verify video packets: {exc}") from exc
+        raise VideoProbeError(f"Cannot verify {kind} packets: {exc}") from exc
     rows = payload.get(section) if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise VideoProbeError("Invalid FFprobe timing data")
     return rows
+
+
+def last_subtitle_end(path: Path, container: ContainerMetadata) -> Fraction | None:
+    """Check all copied cues: a long overlapping cue need not be the last packet."""
+    clocks = dict(container.subtitle_clocks)
+    packets = _probe_timing(
+        path, "packets", "-show_entries", "packet=stream_index,pts,duration", selector="s"
+    )
+    latest = None
+    for packet in packets:
+        index = packet.get("stream_index")
+        base = clocks.get(index) if isinstance(index, int) else None
+        pts, duration = packet.get("pts"), packet.get("duration")
+        if (
+            base is None
+            or base <= 0
+            or not isinstance(pts, int)
+            or not isinstance(duration, int)
+            or duration <= 0
+        ):
+            raise VideoProbeError(
+                "Cannot verify subtitle packet timing for --max-frames; "
+                "trim subtitles first or process the full video"
+            )
+        end = (pts + duration) * base
+        if latest is None or end > latest:
+            latest = end
+    return latest
 
 
 def _packet_times(path: Path, interval: str) -> dict[int, int | None]:

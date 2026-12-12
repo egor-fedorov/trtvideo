@@ -20,7 +20,15 @@ from trtvideo.video.output import (
     create_staging_output,
     preflight_output_container,
 )
-from trtvideo.video.output.timed_track import TimedVideoTrack
+from trtvideo.video.output.timed_track import TimedVideoTrack, _movie_timescale
+
+
+def test_movie_clock_skips_overflow_without_losing_other_tracks_precision():
+    scale = _movie_timescale(Fraction(1, 24), Fraction(73, 24000), (44100, 48000, 2147483647))
+    assert scale == 7056000
+    assert _movie_timescale(Fraction(1, 2147483647), None, (48000,)) == 2147483647
+    with pytest.raises(MediaPreservationError, match="timescale limit"):
+        _movie_timescale(Fraction(1, 2**31), None, ())
 
 
 @pytest.mark.parametrize("fail", [False, True])
