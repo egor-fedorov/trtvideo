@@ -52,7 +52,7 @@ _THROTTLE_CONSTANTS = {
     "hw_power_brake_slowdown": "nvmlClocksThrottleReasonHwPowerBrakeSlowdown",
     "display_clock_setting": "nvmlClocksThrottleReasonDisplayClockSetting",
 }
-_INVALID_THROTTLE_REASONS = {
+INVALID_THROTTLE_REASONS = {
     "hw_slowdown",
     "sw_thermal_slowdown",
     "hw_thermal_slowdown",
@@ -97,7 +97,7 @@ def valid_sampling_window(
     count = nvml.get("sample_count")
     if (
         not isinstance(reasons, list)
-        or any(not isinstance(v, str) or v in _INVALID_THROTTLE_REASONS for v in reasons)
+        or any(not isinstance(v, str) or v in INVALID_THROTTLE_REASONS for v in reasons)
         or not is_finite_number(gap)
         or not 0 < gap <= MAX_GAP_INTERVALS * interval_ms
         or not is_integer(count)
@@ -220,7 +220,7 @@ def summarize_samples(
     throttle_reasons = sorted(
         {reason for sample in observed for reason in sample.throttle_reasons or ()}
     )
-    invalid_throttle = sorted(set(throttle_reasons) & _INVALID_THROTTLE_REASONS)
+    invalid_throttle = sorted(set(throttle_reasons) & INVALID_THROTTLE_REASONS)
     if invalid_throttle:
         errors.append(f"Invalid throttle reasons observed: {', '.join(invalid_throttle)}")
 

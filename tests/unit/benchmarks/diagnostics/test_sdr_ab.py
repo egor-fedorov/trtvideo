@@ -1,0 +1,133 @@
+"""The isolated SDR check must not mistake invalid trials for a rollout decision."""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from benchmarks.scripts.diagnostics import sdr_ab as ab
+
+
+def sample(ms, **kwargs):
+    return {
+        "relative_ns": ms * 1_000_000,
+        "clock_mask": 4,
+        "foreign_process": False,
+        "process_bytes": 64 << 20,
+        **kwargs,
+    }
+
+
+def test_telemetry_includes_process_boundaries_and_retains_power_cap():
+    nv = SimpleNamespace(nvmlClocksThrottleReasonSwPowerCap=4)
+    samples = [sample(5, process_bytes=None), sample(25), sample(45, clock_mask=0)]
+    summary = ab.telemetry(nv, samples, 120_000_000)
+    assert summary == {
+        "sample_count": 3,
+        "memory_samples": 2,
+        "peak_process_mib": 64,
+        "max_gap_ms": 75,
+        "clock_masks": [0, 4],
+        "clock_reasons": ["sw_power_cap"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("samples", "reason"),
+    [
+        ([sample(5, foreign_process=True)], "Foreign"),
+        ([sample(5, clock_mask=32)], "sw_thermal_slowdown"),
+        ([sample(50, process_bytes=None)], "VRAM"),
+        ([sample(101)], "coverage"),
+        ([sample(1), sample(102)], "coverage"),
+        ([sample(5)], "coverage"),
+        ([sample(50), sample(49)], "coverage"),
+    ],
+)
+def test_bad_samples_do_not_count_as_evidence(samples, reason):
+    nv = SimpleNamespace(nvmlClocksThrottleReasonSwThermalSlowdown=32)
+    with pytest.raises(ValueError, match=reason):
+        ab.telemetry(nv, samples, 110_000_000)
+
+
+def test_wrong_backend_rejects_an_otherwise_successful_child(tmp_path, monkeypatch):
+    monkeypatch.setattr(ab, "measure", Mock(return_value={}))
+    fallback = {
+        "backend": ab.CONTROL,
+        "nvrtc_version": None,
+        "fallback_reason": "nvrtc-unavailable",
+    }
+    markers = SimpleNamespace(sdr_conversion=fallback, processed_frames=17)
+    monkeypatch.setattr(ab, "load_frame_markers", lambda _: markers)
+    with pytest.raises(ValueError, match="Unexpected conversion"):
+        ab.trial(
+            None, None, tmp_path / "engine", tmp_path / "run", tmp_path / "cache", ab.FUSED, 17
+        )
+
+
+@pytest.mark.parametrize(
+    ("delay", "gains", "peak", "passed"),
+    [
+        (100, [0, 1, 1, 1], 99, True),
+        (101, [0, 1, 1, 1], 99, False),
+        (100, [0, 0, 3, 3], 99, False),
+        (100, [0, 0.9, 1, 3], 99, False),
+        (100, [0, 1, 1, 1], 100, False),
+    ],
+)
+def test_thresholds_apply_to_complete_pairs_only(delay, gains, peak, passed):
+    memory = {ab.CONTROL: [100] * 4, ab.FUSED: [peak] * 4}
+    assert ab.decision([delay] * 4, gains, memory)["passed"] is passed
+    with pytest.raises(ValueError, match="Incomplete"):
+        ab.decision([delay] * 3, gains, memory)
+
+
+@pytest.mark.parametrize("mismatch", [None, "output", "source"])
+def test_protocol_precedes_trials_and_decision_requires_matching_evidence(
+    tmp_path, monkeypatch, mismatch
+):
+    dest = tmp_path / "ab"
+    nv = Mock()
+    nv.nvmlDeviceGetCount.return_value = 1
+    nv.nvmlDeviceGetGraphicsRunningProcesses.return_value = []
+    nv.nvmlDeviceGetComputeRunningProcesses.return_value = []
+    nv.nvmlDeviceGetName.return_value = "GPU"
+    nv.nvmlDeviceGetUUID.return_value = "uuid"
+    nv.nvmlSystemGetDriverVersion.return_value = "1"
+    nv.nvmlDeviceGetPowerManagementLimit.return_value = 165000
+    monkeypatch.setattr(ab, "version", lambda _: "1")
+    monkeypatch.setattr(ab.subprocess, "check_output", lambda *a, **k: "ffmpeg")
+    identity = {"revision": "head", "processor_sha256": "source"}
+    monkeypatch.setattr(ab, "sources", lambda _: identity)
+    calls = []
+
+    def trial(nv, gpu, engine, work, cache, arm, frames):
+        assert (dest / "protocol.json").is_file()
+        calls.append((frames, arm, cache))
+        fused = arm == ab.FUSED
+        return {
+            "output_sha256": "other" if mismatch == "output" and fused else str(frames),
+            "processor_sha256": "changed" if mismatch == "source" and fused else "source",
+            "peak_process_mib": 80 if fused else 100,
+            "wall_ns": 10_000_000 if fused else 9_000_000,
+            "fps": 102 if fused else 100,
+        }
+
+    monkeypatch.setattr(ab, "trial", trial)
+    if mismatch:
+        with pytest.raises(ValueError, match="Output mismatch|module changed"):
+            ab.run(nv, tmp_path / "engine", dest)
+        assert not (dest / "decision.json").exists()
+        return
+    assert ab.run(nv, tmp_path / "engine", dest)
+    order = [ab.CONTROL, ab.FUSED, ab.FUSED, ab.CONTROL] * 2
+    assert [arm for _, arm, _ in calls] == [*order, ab.CONTROL, ab.FUSED, *order]
+    assert [frames for frames, _, _ in calls] == [17] * 10 + [1000] * 8
+    assert len({cache for _, _, cache in calls[:8]}) == 8
+    assert {cache for _, _, cache in calls[8:]} == {dest / "warm-cache"}
+    result = json.loads((dest / "decision.json").read_text())
+    assert result["median_cold_delta_ms"] == 1
+    assert result["median_paired_fps_gain_pct"] == pytest.approx(2)
+    with pytest.raises(FileExistsError):
+        ab.run(nv, tmp_path / "engine", dest)

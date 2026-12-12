@@ -375,6 +375,45 @@ command generation and opt-in NVTX behavior; GPU acceptance requires a valid
 `.nsys-rep`, CLI stats reports, GPU video trace support, and a fully validated
 120-frame output.
 
+#### Within-host SDR A/B
+
+This diagnostic compares two SDR implementations in the **same clean checkout**.
+It is not a competitor benchmark. Use a dedicated Linux host with one GPU,
+FFmpeg and ffprobe, the prepared Madrid 720p assets, and an engine built
+on this GPU with the native runtime (not the historical benchmark image).
+From the checkout root:
+
+```bash
+uv run --locked --no-dev --extra gpu trtvideo build-engine \
+  models/benchmarks/liveaction-span/onnx/liveaction_span_720p_fp16.onnx \
+  -o artefacts/span-sdr.engine
+uv run --locked --no-dev --extra gpu --group benchmark \
+  python -m benchmarks.scripts.diagnostics.sdr_ab \
+  --engine artefacts/span-sdr.engine --output-dir artefacts/sdr-ab
+```
+
+Commit any changes to the [scenario and thresholds](../benchmarks/scripts/diagnostics/sdr_ab.py)
+**before** collecting data. Each run needs a new directory. `protocol.json`
+records the revision, input, engine, source hashes and environment before
+launch. Four alternating CV-CUDA/fused pairs use 17 frames with fresh CUDA
+caches (not cold OS caches). One 17-frame process per arm then primes the
+shared cache for four alternating 1,000-frame pairs. Each child runs the
+quiet CLI without profiling. The timer covers spawn through exit, including
+lifecycle recording; packet counting and output hashing are outside it.
+
+Retain `protocol.json` and every trial directory, including failures.
+`row.json` identifies the loaded module, actual conversion, MP4 hash,
+duration and peak process memory. `nvml.json` keeps raw timestamps, process
+bytes, foreign-process flags and clock masks. A wrong backend, missing memory
+samples, gap over 100 ms at a nominal 20 ms interval, foreign GPU work,
+hardware or thermal slowdown, or inconsistent output at a given length
+invalidates the series. A software power cap is reported but allowed.
+
+Only a complete series produces `decision.json`. The gates are at least 1%
+median paired FPS gain, at least three positive long pairs, a lower median
+long-run peak process VRAM and at most 100 ms median short-run overhead.
+These are engineering criteria for this workload, not significance tests.
+
 ## Quality Gate
 
 The minimum Docker gate for Python changes is:

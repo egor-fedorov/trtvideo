@@ -57,6 +57,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Added
 
+- Added an opt-in [within-host SDR A/B check](TESTING.md#within-host-sdr-ab)
+  with a versioned protocol and per-process NVML, backend and output evidence.
 - Added `--opt-level` and `--workspace-gib` to `build-engine`; the defaults
   remain 5 and 8 GiB. New engine manifests record both settings and timing
   caches are not reused across different settings.
