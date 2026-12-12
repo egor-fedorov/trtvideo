@@ -85,7 +85,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   extra or Docker image to use before creating any output.
 - Stable GitHub releases now publish the GPU-tested Python wheel and its source
   distribution to PyPI through Trusted Publishing. The Python and image builds
-  verify the same release commit before running repository scripts.
+  verify the same release commit before running repository scripts. The
+  `trtvideo-release.txt` attachment lists that commit, both image digests and,
+  for stable releases, the verified wheel and sdist checksums.
 - Added `trtvideo demo` to the model-tools image: run the sample upscale from
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads

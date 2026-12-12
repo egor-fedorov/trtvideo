@@ -22,6 +22,7 @@ jobs:
       revision: ${{ steps.source.outputs.revision }}
       version: ${{ steps.version.outputs.version }}
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+      checksums: ${{ steps.distributions.outputs.checksums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,11 +82,16 @@ jobs:
         run: uv lock --check --python 3.12
       - name: Build and test the candidate distributions
         if: ${{ !github.event.release.prerelease }}
+        run: bash .github/scripts/build-python-dist.sh "$RUNNER_TEMP/dist"
+      - name: Record the tested distribution pair
+        id: distributions
+        if: ${{ !github.event.release.prerelease }}
+        working-directory: ${{ runner.temp }}/dist
         run: |
           set -euo pipefail
-          bash .github/scripts/build-python-dist.sh "$RUNNER_TEMP/dist"
-          cd "$RUNNER_TEMP/dist"
-          sha256sum -- *.whl *.tar.gz >> "$GITHUB_STEP_SUMMARY"
+          checksums=$(sha256sum -- *.whl *.tar.gz)
+          printf 'checksums<<EOF\n%s\nEOF\n' "$checksums" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$checksums" >> "$GITHUB_STEP_SUMMARY"
       - name: Store the tested distribution pair
         if: ${{ !github.event.release.prerelease }}
         id: artifact
@@ -170,6 +176,22 @@ jobs:
           path: ${{ runner.temp }}/python-dist-${{ needs.prepare.outputs.artifact-id }}
           merge-multiple: true
           digest-mismatch: error
+
+      - name: Verify the tested files before GPU acceptance
+        id: verify-dist
+        if: ${{ !github.event.release.prerelease }}
+        working-directory: ${{ runner.temp }}/python-dist-${{ needs.prepare.outputs.artifact-id }}
+        env: &distribution-checksums
+          CHECKSUMS: ${{ needs.prepare.outputs.checksums }}
+        run: &verify-distributions |
+          set -euo pipefail
+          shopt -s dotglob
+          files=(*)
+          actual=$(sha256sum -- *.whl *.tar.gz)
+          if [[ ${#files[@]} != 2 || "$actual" != "$CHECKSUMS" ]]; then
+            echo "Expected exactly the tested wheel and sdist." >&2
+            exit 2
+          fi
 
       - name: Install uv for native GPU acceptance
         if: ${{ !github.event.release.prerelease }}
@@ -334,6 +356,28 @@ jobs:
           bash .github/scripts/release-images.sh record "$MODEL_TOOLS_IMAGE_NAME@$MODEL_TOOLS_DIGEST" "$RELEASE_TAG" "$REVISION" \
             > "$RUNNER_TEMP/trtvideo-model-tools-image-digest.txt"
 
+      - name: Bind the release artifacts to the verified commit
+        id: manifest
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          PRODUCTION: ${{ env.IMAGE_NAME }}@${{ steps.production_image.outputs.digest }}
+          MODEL_TOOLS: ${{ env.MODEL_TOOLS_IMAGE_NAME }}@${{ steps.model_tools_image.outputs.digest }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          CHECKSUMS: ${{ needs.prepare.outputs.checksums }}
+        run: |
+          set -euo pipefail
+          {
+            echo "release=$RELEASE_TAG"
+            echo "source_revision=$REVISION"
+            echo "production=$PRODUCTION"
+            echo "model_tools=$MODEL_TOOLS"
+            if [[ "$PRERELEASE" == false ]]; then
+              echo "python_sha256:"
+              printf '%s\n' "${CHECKSUMS:?Missing distribution checksums}"
+            fi
+          } > "$RUNNER_TEMP/trtvideo-release.txt"
+
       - name: Verify both digests on GPU, then promote without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
@@ -356,6 +400,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            trtvideo-release.txt \
             trtvideo-image-digest.txt \
             trtvideo-model-tools-image-digest.txt \
             --clobber
@@ -391,4 +436,9 @@ jobs:
           path: dist/
           merge-multiple: true
           digest-mismatch: error
+      - name: Verify the tested files before PyPI upload
+        id: verify-dist
+        working-directory: dist
+        env: *distribution-checksums
+        run: *verify-distributions
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

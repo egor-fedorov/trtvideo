@@ -4,6 +4,7 @@
 # ///
 """Exercise the actual inline release guards without a release, credentials or GPU."""
 
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -110,6 +111,97 @@ class SourceTest(unittest.TestCase):
     def test_dirty_checkout(self):
         (self.repo / "untracked").touch()
         self.verify("publish", error="dirty")
+
+    def test_release_version_must_match_and_only_prereleases_accept_rc(self):
+        for version, tag, prerelease, valid in (
+            ("1.2.3", TAG, False, True),
+            ("1.2.4", TAG, False, False),
+            ("1.2.3rc1", TAG + "rc1", False, False),
+            ("1.2.3rc1", TAG + "rc1", True, True),
+            ("1.2.3rc1", TAG, True, False),
+        ):
+            with self.subTest(version=version, tag=tag, prerelease=prerelease):
+                (self.repo / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
+                result = subprocess.run(
+                    ["bash", "-c", step("prepare", "version")["run"]],
+                    cwd=self.repo,
+                    env={
+                        **os.environ,
+                        "PRERELEASE": str(prerelease).lower(),
+                        "RELEASE_TAG": tag,
+                        "GITHUB_OUTPUT": str(self.root / "version"),
+                    },
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+
+
+class DistributionTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.dist = self.root / "dist"
+        self.dist.mkdir()
+        self.wheel = self.dist / "trtvideo-1.2.3-py3-none-any.whl"
+        self.sdist = self.dist / "trtvideo-1.2.3.tar.gz"
+        self.wheel.write_bytes(b"wheel")
+        self.sdist.write_bytes(b"source")
+        self.checksums = "\n".join(
+            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}"
+            for p in (self.wheel, self.sdist)
+        )
+
+    def test_build_records_both_hashes_and_consumers_reject_changed_files(self):
+        output = self.root / "output"
+        subprocess.run(
+            ["bash", "-c", step("prepare", "distributions")["run"]],
+            cwd=self.dist,
+            env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": os.devnull},
+            check=True,
+        )
+        self.assertEqual(output.read_text(), f"checksums<<EOF\n{self.checksums}\nEOF\n")
+        for job in ("publish", "pypi"):
+            command = ["bash", "-c", step(job, "verify-dist")["run"]]
+            env = {**os.environ, "CHECKSUMS": self.checksums}
+            subprocess.run(command, cwd=self.dist, env=env, check=True)
+            for path in (self.wheel, self.sdist, self.dist / "extra.zip"):
+                with self.subTest(job=job, path=path.name):
+                    original = path.read_bytes() if path.exists() else None
+                    path.write_bytes(b"unexpected")
+                    result = subprocess.run(command, cwd=self.dist, env=env, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    if original is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(original)
+
+    def test_release_manifest_identifies_both_images_and_only_stable_distributions(self):
+        revision = "a" * 40
+        prod = "ghcr.io/example/project@sha256:" + "b" * 64
+        tools = "ghcr.io/example/project-model-tools@sha256:" + "c" * 64
+        for prerelease in (True, False):
+            subprocess.run(
+                ["bash", "-c", step("publish", "manifest")["run"]],
+                env={
+                    **os.environ,
+                    "RUNNER_TEMP": str(self.root),
+                    "PRERELEASE": str(prerelease).lower(),
+                    "RELEASE_TAG": TAG,
+                    "REVISION": revision,
+                    "PRODUCTION": prod,
+                    "MODEL_TOOLS": tools,
+                    "CHECKSUMS": "" if prerelease else self.checksums,
+                },
+                check=True,
+            )
+            expected = (
+                f"release={TAG}\nsource_revision={revision}\n"
+                f"production={prod}\nmodel_tools={tools}\n"
+            )
+            if not prerelease:
+                expected += f"python_sha256:\n{self.checksums}\n"
+            self.assertEqual((self.root / "trtvideo-release.txt").read_text(), expected)
 
 
 if __name__ == "__main__":
