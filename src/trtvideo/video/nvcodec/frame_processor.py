@@ -111,6 +111,8 @@ class NvcodecFrameProcessor:
     """Exact CV-CUDA/TensorRT frame path shared with model-space capture."""
 
     backend = "cvcuda"
+    fallback_reason: str | None = None
+    nvrtc_version: str | None = None
 
     def close(self) -> None:
         """CV-CUDA owns these buffers; no driver module needs unloading."""

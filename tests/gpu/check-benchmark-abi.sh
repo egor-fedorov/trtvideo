@@ -31,5 +31,6 @@ if locked != {installed}:
 print(f"cuda-bindings: {installed}")
 PY
 trtvideo doctor --gpu-id 0 --disk-path /tmp
-python3 -B -m unittest -v check_sdr_color.SdrColorTest.test_full_range_h264_round_trip
+python3 -B -m unittest -v check_sdr_color.SdrColorTest.test_full_range_h264_round_trip \
+    check_sdr_color.SdrColorTest.test_limited_bt709_fp32_round_trip
 CHECK

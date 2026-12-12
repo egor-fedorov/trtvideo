@@ -2,6 +2,8 @@
 
 from typing import Any
 
+SDR_CONVERSION = {"backend": "fused-bt709-fp32", "fallback_reason": None, "nvrtc_version": "13.2"}
+
 
 def stage(frames: int, *, bitrate: bool = False) -> dict[str, Any]:
     validation = {

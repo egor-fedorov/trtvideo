@@ -28,6 +28,7 @@ from benchmarks.scripts.contracts.manifest import (
 from benchmarks.scripts.contracts.manifest import (
     RunExpectation,
     artifact_path,
+    sdr_conversion,
     validate_run_manifest,
 )
 from benchmarks.scripts.contracts.model_space import (
@@ -114,6 +115,7 @@ def _tensor_report_expectation(contract: dict[str, Any]) -> TensorReportExpectat
         reference_execution_profile={
             "execution_profile": contract["execution_profile"],
             "cuda_graph": False,
+            "sdr_conversion": contract["sdr_conversion"],
         },
     )
 
@@ -209,6 +211,8 @@ def _validate_quality_run_manifest(
             require_workload_identity=False,
         ),
     )
+    if implementation == "trtvideo" and sdr_conversion(manifest) != contract["sdr_conversion"]:
+        raise CampaignError("Product-output trtvideo run changed SDR conversion")
     checks = {
         "frame count": (identity.frames, contract["product_output_frames"]),
         "output SHA256": (manifest["measured"]["output"]["sha256"], record.get("output_sha256")),

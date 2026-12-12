@@ -146,7 +146,7 @@ def capture(args: argparse.Namespace) -> Path:
     from trtvideo.runtime.cleanup import release_after
     from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
     from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
-    from trtvideo.video.nvcodec.sdr_processor import create_sdr_processor
+    from trtvideo.video.nvcodec.sdr_processor import create_sdr_processor, sdr_conversion
     from trtvideo.video.probe import probe_video
 
     root = Path(args.root).resolve()
@@ -258,6 +258,7 @@ def capture(args: argparse.Namespace) -> Path:
         execution_profile={
             "execution_profile": args.execution_profile,
             "cuda_graph": False,
+            "sdr_conversion": sdr_conversion(frame_processor),
         },
         artifacts=artifacts,
     )

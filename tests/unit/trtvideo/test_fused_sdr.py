@@ -67,6 +67,7 @@ def test_select_before_allocating(
     "failure, fallback",
     [
         (sdr.CompilerUnavailable("missing NVRTC"), True),
+        (sdr.CompilerUnavailable("cannot compile", "unsupported-target", "13.2"), True),
         (ColorContractError("kernel syntax error"), False),
         (RuntimeError("out of memory"), False),
     ],
@@ -81,7 +82,14 @@ def test_only_environmental_failures_fall_back(failure, fallback):
     ):
         opts = dict(gpu=0, limited_range=True, color_spec_name="bt709", try_fused=True)
         if fallback:
-            assert sdr.create_sdr_processor(rt, **opts) is stock.return_value
+            stock.return_value.backend = "cvcuda"
+            proc = sdr.create_sdr_processor(rt, **opts)
+            assert proc is stock.return_value
+            assert sdr.sdr_conversion(proc) == {
+                "backend": "cvcuda",
+                "nvrtc_version": failure.version,
+                "fallback_reason": failure.reason,
+            }
         else:
             with pytest.raises(type(failure)) as caught:
                 sdr.create_sdr_processor(rt, **opts)
@@ -123,7 +131,7 @@ def test_driver_load_uses_selected_device_and_does_not_hide_oom(monkeypatch, sta
         sys.modules, "cuda.bindings", SimpleNamespace(driver=driver, runtime=runtime)
     )
     with (
-        patch.object(kernel_module, "compile_module", return_value=b"cubin") as compile_,
+        patch.object(kernel_module, "compile_module", return_value=(b"cubin", "13.2")) as compile_,
         pytest.raises(expected) as caught,
     ):
         kernel_module.KernelModule(17, 3, "sdr_bt709.cu", cubin=True)

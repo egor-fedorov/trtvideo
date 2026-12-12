@@ -32,7 +32,7 @@ from benchmarks.scripts.campaign.core import (
 from benchmarks.scripts.campaign.report import render_markdown
 from benchmarks.scripts.campaign.run import CampaignRunError, run_campaign
 from benchmarks.scripts.runtime.environment import sha256_file
-from tests.unit.benchmarks.video_evidence import measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import SDR_CONVERSION, measured_stage, telemetry
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
@@ -194,7 +194,9 @@ def _campaign(
                     },
                 },
             }
-            if implementation == "vstrt":
+            if implementation == "trtvideo":
+                manifest["measured"]["metrics"]["lifecycle"]["sdr_conversion"] = SDR_CONVERSION
+            elif implementation == "vstrt":
                 manifest["parameters"].update(
                     {
                         "execution_profile": "upstream-default",
@@ -302,6 +304,7 @@ def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
                 "execution_profile": {
                     "execution_profile": "upstream-default",
                     "cuda_graph": False,
+                    "sdr_conversion": SDR_CONVERSION,
                 },
                 "image": {
                     "id": "trtvideo-image",
@@ -440,6 +443,9 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                     "end_to_end_fps": 10,
                     "wall_time_sec": 100,
                     "processed_frames": 1000,
+                    "lifecycle": {"sdr_conversion": SDR_CONVERSION}
+                    if implementation == "trtvideo"
+                    else {},
                     "nvml": telemetry(),
                 },
             },
@@ -583,6 +589,7 @@ def test_aggregate_campaign_builds_acceptance_table(
     assert summary["execution_profile"] == "upstream-default"
     assert summary["participants"] == ["trtvideo", "vstrt", "tas"]
     assert summary["execution"]["runner_arguments"] == {"vstrt": "", "tas": ""}
+    assert summary["parameters"]["sdr_conversion"] == SDR_CONVERSION
     assert summary["parameters"]["execution_profiles"]["tas"] == {
         "execution_profile": "upstream-default",
         "decode_method": "cpu",
@@ -677,6 +684,10 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
         ("measured.returncode", 1),
         ("measured.timeout_seconds", 20),
         ("measured.metrics.end_to_end_fps", 100),
+        ("measured.metrics.lifecycle.sdr_conversion", None),
+        ("measured.metrics.lifecycle.sdr_conversion.nvrtc_version", None),
+        ("measured.metrics.lifecycle.sdr_conversion.nvrtc_version", "13.3"),
+        ("measured.metrics.lifecycle.sdr_conversion.fallback_reason", "nvrtc-unavailable"),
         ("measured.metrics.processed_frames", 999),
         ("measured.validation.valid", False),
         ("measured.validation.checks.bitrate", False),

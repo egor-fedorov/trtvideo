@@ -25,6 +25,11 @@ def _checked[*Values](result: tuple[int, *Values], what: str) -> tuple[*Values]:
 class CompilerUnavailable(ColorContractError):
     """The compiler or target is unavailable on this machine."""
 
+    def __init__(self, message: str, reason: str = "nvrtc-unavailable", version: str | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.version = version
+
 
 def _compile_error(
     program: nvrtc.nvrtcProgram, status: int, arch: str, source: str
@@ -48,7 +53,7 @@ def _compile_error(
 
 
 @cache
-def compile_module(source: str, arch: str, *, cubin: bool) -> bytes:
+def compile_module(source: str, arch: str, *, cubin: bool) -> tuple[bytes, str]:
     try:
         from cuda.bindings import nvrtc as nv
 
@@ -56,7 +61,8 @@ def compile_module(source: str, arch: str, *, cubin: bool) -> bytes:
         version = nv.nvrtcVersion()
     except (ImportError, OSError, RuntimeError) as exc:
         raise CompilerUnavailable(f"NVRTC unavailable: {exc}") from exc
-    _checked(version, "nvrtcVersion")
+    major, minor = _checked(version, "nvrtcVersion")
+    compiler_version = f"{major}.{minor}"
     source_bytes = files(__package__).joinpath(source).read_bytes()
     (program,) = _checked(
         nv.nvrtcCreateProgram(source_bytes, source.encode(), 0, [], []), "nvrtcCreateProgram"
@@ -67,14 +73,16 @@ def compile_module(source: str, arch: str, *, cubin: bool) -> bytes:
         if int(status):
             error = _compile_error(program, int(status), arch, source)
             if cubin and status == nv.nvrtcResult.NVRTC_ERROR_INVALID_OPTION:
-                raise CompilerUnavailable(str(error)) from error
+                raise CompilerUnavailable(
+                    str(error), "unsupported-target", compiler_version
+                ) from error
             raise error
         size = nv.nvrtcGetCUBINSize if cubin else nv.nvrtcGetPTXSize
         read = nv.nvrtcGetCUBIN if cubin else nv.nvrtcGetPTX
         (length,) = _checked(size(program), "compiled module size")
         binary = bytearray(length)
         _checked(read(program, binary), "read compiled module")
-        return bytes(binary)
+        return bytes(binary), compiler_version
 
 
 class KernelModule:
@@ -85,11 +93,13 @@ class KernelModule:
         self.functions: dict[str, driver.CUfunction] = {}
         (props,) = _checked(runtime.cudaGetDeviceProperties(device), "cudaGetDeviceProperties")
         arch = f"{'sm' if cubin else 'compute'}_{props.major}{props.minor}"
-        image = compile_module(source, arch, cubin=cubin)
+        image, self.nvrtc_version = compile_module(source, arch, cubin=cubin)
         self.module: driver.CUmodule | None
         result = driver.cuModuleLoadData(image)
         if cubin and result[0] == driver.CUresult.CUDA_ERROR_NO_BINARY_FOR_GPU:
-            raise CompilerUnavailable(f"Driver cannot load {source} for {arch}")
+            raise CompilerUnavailable(
+                f"Driver cannot load {source} for {arch}", "no-binary-for-gpu", self.nvrtc_version
+            )
         (self.module,) = _checked(result, "cuModuleLoadData")
 
     def launch(

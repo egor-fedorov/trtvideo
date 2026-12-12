@@ -10,6 +10,7 @@ from benchmarks.scripts.runtime.lifecycle import (
     median_detailed_phase_intervals,
     summarize_lifecycle,
 )
+from tests.unit.benchmarks.video_evidence import SDR_CONVERSION
 from trtvideo.benchmarking.lifecycle import (
     FrameLifecycleMarkers,
     LifecycleRecorder,
@@ -71,6 +72,7 @@ def test_lifecycle_recorder_emits_production_markers(tmp_path: Path) -> None:
     ticks = iter([1_100_000_000, 2_000_000_000, 3_000_000_000])
     path = tmp_path / "lifecycle.json"
     recorder = LifecycleRecorder(path, clock_ns=lambda: next(ticks))
+    recorder.sdr_conversion = SDR_CONVERSION
 
     recorder.mark_phase("pipeline_created")
     recorder.mark_frame_completed()
@@ -86,6 +88,7 @@ def test_lifecycle_recorder_emits_production_markers(tmp_path: Path) -> None:
         processed_frames=2,
         instrumentation="trtvideo-frame-loop",
         phase_completed_ns={"pipeline_created": 1_100_000_000},
+        sdr_conversion=SDR_CONVERSION,
     )
 
 

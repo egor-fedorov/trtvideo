@@ -20,7 +20,7 @@ from benchmarks.scripts.report.publish_tuned import (
 )
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.matrix import verify_matrix
-from tests.unit.benchmarks.video_evidence import measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import SDR_CONVERSION, measured_stage, telemetry
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 
 
@@ -402,6 +402,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                 quality_root / f"tensor-quality/{kind}.json",
                 {
                     "document_type": kind,
+                    "reference": {"execution_profile": {"sdr_conversion": SDR_CONVERSION}},
                     "errors": [],
                     "status": status,
                     "publishable": True,
@@ -542,6 +543,8 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                     "engine_manifest": {"sha256": "m" * 64},
                 },
             }
+            if name == "trtvideo":
+                run["measured"]["metrics"]["lifecycle"]["sdr_conversion"] = SDR_CONVERSION
             if name == "tas":
                 run["measured"]["validation"]["runtime_evidence"] = {
                     "status": "valid",

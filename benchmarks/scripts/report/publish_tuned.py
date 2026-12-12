@@ -755,6 +755,7 @@ def _compact_workload(
                 workload_id=workload_id,
                 variant=variant,
                 tensor_version=campaign["parameters"].get("tensor_quality_contract_version"),
+                sdr_conversion=campaign["parameters"].get("sdr_conversion"),
             )
         except ManifestContractError as exc:
             raise PublicationError(f"{exc}: {path}") from exc

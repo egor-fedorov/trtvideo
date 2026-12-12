@@ -13,6 +13,7 @@ from benchmarks.scripts.contracts.manifest import (
     RunExpectation,
     RunIdentity,
     extract_run_identity,
+    sdr_conversion,
     validate_execution_profile,
     validate_run_manifest,
 )
@@ -239,6 +240,7 @@ def _validate_common_contract(
     contract_version = first_identity.benchmark_contract_version
     cpu_contract = _cpu_contract(first)
     lifecycle_contract = _lifecycle_contract(first)
+    conversion = sdr_conversion(first)
     image_ids: dict[str, str] = {}
     engine_hashes: dict[str, str] = {}
     execution_profiles: dict[str, dict[str, Any]] = {}
@@ -249,6 +251,8 @@ def _validate_common_contract(
                 implementation=implementation,
                 round_index=round_index,
             )
+            if implementation == "trtvideo" and sdr_conversion(manifest) != conversion:
+                raise CampaignError(f"trtvideo round {round_index} changed SDR conversion")
             environment = manifest.get("environment", {})
             checks = {
                 "workload": (identity.workload_id, workload_id),
@@ -372,6 +376,7 @@ def _validate_common_contract(
         ],
         "cpu_accounting": cpu_contract,
         "lifecycle_timing": lifecycle_contract,
+        "sdr_conversion": conversion,
         "image_ids": image_ids,
         "engine_hashes": engine_hashes,
         "execution_profile": execution_profile,
@@ -535,6 +540,7 @@ def summarize_rounds(
                 "encoder": contract["encoder"],
                 "cpu_accounting": contract["cpu_accounting"],
                 "execution_profiles": contract["execution_profiles"],
+                "sdr_conversion": contract["sdr_conversion"],
                 "tensor_quality_contract_version": contract["model_space_contract_version"],
             },
             "environment": {
