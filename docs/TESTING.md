@@ -545,8 +545,20 @@ color and video timeline tests; model-tools must pass the static and dynamic
 external-weight compatibility workflows. The containers run offline on device 0,
 without registry credentials, the Docker socket, or a source-code override.
 
-A published GitHub release uses one trusted `trtvideo-release` GPU runner. Each
-package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
+A published GitHub release pins both builds to the commit in the release
+event. A GitHub-hosted job checks out that SHA and passes the verified
+revision to the trusted `trtvideo-release` GPU runner. Before running any
+checkout scripts, both runners require a clean tree, the same commit at
+`HEAD` and the release tag (including annotated tags), and that commit in
+`origin/main`. The hosted job also checks the project version and dependency
+lock for prereleases, which build images only.
+
+Run `uv run --no-project tests/release/check_workflow.py -v` to exercise the
+inline guards on temporary Git history, including a tag moved between jobs.
+These checks do not replace tag protection, protected release environments
+or an isolated GPU runner. Do not move or reuse published tags.
+
+Each package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
 pass the packaging checks, anonymous pulls and GPU gate before either package
 gets version or commit tags. The digest records, including the installed
 FFmpeg, x264 and x265 runtime package versions from each respective candidate, must

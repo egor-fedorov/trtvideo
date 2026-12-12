@@ -45,6 +45,9 @@ jobs:
       - *setup-uv
       - *check-lock
 
+      - name: Rehearse release source checks in a disposable Git repository
+        run: uv run --no-project tests/release/check_workflow.py -v
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 

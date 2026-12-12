@@ -84,7 +84,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   the GPU. Running `export-onnx` without export dependencies now explains which
   extra or Docker image to use before creating any output.
 - Stable GitHub releases now publish the GPU-tested Python wheel and its source
-  distribution to PyPI through Trusted Publishing.
+  distribution to PyPI through Trusted Publishing. The Python and image builds
+  verify the same release commit before running repository scripts.
 - Added `trtvideo demo` to the model-tools image: run the sample upscale from
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads
