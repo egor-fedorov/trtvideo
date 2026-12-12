@@ -21,6 +21,8 @@ from benchmarks.scripts.contracts.manifest import (
     execution_profile,
     hardware_environment,
     load_json,
+    sdr_conversion,
+    validate_sdr_conversion,
 )
 from benchmarks.scripts.quality.model_space import (
     CaptureManifest,
@@ -194,6 +196,10 @@ def _capture(
     if implementation == "tas":
         execution_profile(capture.execution_profile)
     expected_engine = "tas_engine" if implementation == "tas" else "engine"
+    expected_profile = _expected_profile(implementation, profile, vstrt_profile)
+    if implementation == "trtvideo":
+        conversion = validate_sdr_conversion(capture.execution_profile.get("sdr_conversion"))
+        expected_profile = {**expected_profile, "sdr_conversion": conversion}
     checks = {
         "implementation": (capture.implementation, PRODUCTS[implementation]),
         "scope": (capture.capture_scope, scope),
@@ -204,10 +210,7 @@ def _capture(
         "engine": (capture.engine_sha256, identity["files"][expected_engine]["sha256"]),
         "image": (capture.image["id"], identity["images"][implementation]["id"]),
         "revision": (capture.image["repository_revision"], identity["repository_revision"]),
-        "profile": (
-            capture.execution_profile,
-            _expected_profile(implementation, profile, vstrt_profile),
-        ),
+        "profile": (capture.execution_profile, expected_profile),
     }
     for label, (actual, expected) in checks.items():
         _require(actual == expected, f"{path}: capture {label} changed")
@@ -286,7 +289,8 @@ def _tensor_gate(
         "Reference tensor shape/frame set differs from workload",
     )
     _require(
-        report["reference"]["capture_manifest_sha256"] == sha256_file(reference_path),
+        report["reference"]["capture_manifest_sha256"] == sha256_file(reference_path)
+        and report["reference"].get("execution_profile") == reference.execution_profile,
         "Reference capture changed",
     )
     comparisons = _comparison_set(report)
@@ -403,6 +407,7 @@ def _product_gate(
     *,
     vstrt_profile: dict[str, Any] = VSTRT_PROFILE,
     controls: Path | None = None,
+    tensor_controls: Path,
 ) -> list[str]:
     report = load_json(directory / "product-output-parity.json")
     _require(report.get("document_type") == "product-output-parity", "Wrong product gate document")
@@ -450,7 +455,13 @@ def _product_gate(
             and clean_build_flag(image.get("source_dirty")),
             "Product-output source/image identity changed",
         )
-        if implementation != "trtvideo":
+        if implementation == "trtvideo":
+            reference = load_json(tensor_controls / "production/trtvideo/manifest.json")
+            _require(
+                sdr_conversion(manifest) == reference["execution_profile"].get("sdr_conversion"),
+                "Product-output SDR conversion differs from tensor capture",
+            )
+        else:
             _require(
                 execution_profile(manifest["parameters"])
                 == _expected_profile(implementation, profile, vstrt_profile),
@@ -556,7 +567,13 @@ def verify_winner_stage(
         )
     else:
         failures = _product_gate(
-            directory, root, identity, tas_profile, workload, vstrt_profile=vstrt_profile
+            directory,
+            root,
+            identity,
+            tas_profile,
+            workload,
+            vstrt_profile=vstrt_profile,
+            tensor_controls=directory.parent / "tensor-quality",
         )
     _require(
         not failures, f"Winning quality command reported success despite failed metrics: {failures}"
@@ -645,7 +662,15 @@ def _profile_result(
             _control_directory(product_dir, sources, root) if sources is not None else None
         )
         failures.extend(
-            _product_gate(product_dir, root, identity, profile, workload, controls=product_controls)
+            _product_gate(
+                product_dir,
+                root,
+                identity,
+                profile,
+                workload,
+                controls=product_controls,
+                tensor_controls=tensor_controls,
+            )
         )
         evidence_paths["product_output"] = product_dir / "product-output-parity.json"
     _require(

@@ -622,6 +622,17 @@ def test_confirmation_recomputes_statistics_from_raw_runs(confirmation_evidence,
     assert assessment.relative_spread == pytest.approx(0.002)
 
 
+def test_confirmation_detects_luma_drift_when_reusing_a_valid_suite(confirmation_evidence):
+    assessment, suite_path, options = confirmation_evidence()
+    path = suite_path.parent / "run-02/manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["measured"]["validation"]["observed"]["luma_murmur3"][2] = "b" * 32
+    _write_json(path, manifest)
+    _validate_suite(assessment, **options)
+    assert not assessment.eligible
+    assert any("first zero-based index 2" in e for e in assessment.errors)
+
+
 def test_confirmation_rejects_suite_run_fps_changed_from_raw(confirmation_evidence):
     assessment, suite_path, options = confirmation_evidence()
     suite = json.loads(suite_path.read_text())

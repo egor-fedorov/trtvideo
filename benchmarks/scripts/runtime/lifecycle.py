@@ -63,6 +63,7 @@ def load_frame_markers(path: Path) -> FrameLifecycleMarkers:
             last_frame_completed_ns=int(payload["last_frame_completed_ns"]),
             processed_frames=int(payload["processed_frames"]),
             instrumentation=str(payload["instrumentation"]),
+            sdr_conversion=payload.get("sdr_conversion"),
             phase_completed_ns={
                 str(name): int(completed_ns) for name, completed_ns in phase_payload.items()
             },
@@ -184,6 +185,8 @@ def summarize_lifecycle(
         "processed_frames": markers.processed_frames,
         "steady_state_frames": max(0, markers.processed_frames - 1),
     }
+    if markers.sdr_conversion is not None:
+        summary["sdr_conversion"] = markers.sdr_conversion
     detailed = _detailed_phase_summary(
         process_started_ns=process_started_ns,
         process_finished_ns=process_finished_ns,

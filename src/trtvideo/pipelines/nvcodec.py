@@ -41,7 +41,11 @@ from trtvideo.video.nvcodec.encoder import (
 )
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
 from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor
-from trtvideo.video.nvcodec.sdr_processor import FusedSdrFrameProcessor, create_sdr_processor
+from trtvideo.video.nvcodec.sdr_processor import (
+    FusedSdrFrameProcessor,
+    create_sdr_processor,
+    sdr_conversion,
+)
 from trtvideo.video.output import (
     AtomicOutputTransaction,
     MediaPreservationError,
@@ -352,6 +356,8 @@ class NvcodecPipeline:
                 color_spec_name=color.cvcuda_spec_name,
                 limited_range=color.limited_range,
             )
+            if self._lifecycle.enabled:
+                self._lifecycle.sdr_conversion = sdr_conversion(self._frame_processor)
             self._log(f"SDR color conversion: {self._frame_processor.backend}")
         bitrate = self._resolve_bitrate(runtime)
         try:

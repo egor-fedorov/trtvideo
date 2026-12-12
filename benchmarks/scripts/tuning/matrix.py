@@ -115,6 +115,7 @@ def verify_matrix(
                     workload_id=workload_id,
                     variant=variant,
                     tensor_version=tensor_quality_contract_version,
+                    sdr_conversion=campaign["parameters"].get("sdr_conversion"),
                 )
             except ManifestContractError as exc:
                 raise TunedMatrixError(f"{variant}: {exc}: {quality_path}") from exc

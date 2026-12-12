@@ -5,11 +5,14 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.manifest import ManifestContractError
+from benchmarks.scripts.contracts.repeatability import LumaMismatch, verify_repeats
+from benchmarks.scripts.quality.product_output import investigate_luma_mismatch
 from benchmarks.scripts.runtime.cpu import snapshot_child_cpu, summarize_child_cpu
 from benchmarks.scripts.runtime.environment import (
     environment_errors,
@@ -128,6 +131,8 @@ class VideoSuiteSpec:
     """Shared repeat, publication, and summary contract for one implementation."""
 
     output_dir: Path
+    root: Path
+    keep_outputs: bool
     policy: SuitePolicy
     label: str
     frames: int
@@ -328,8 +333,6 @@ def run_video_measurement(
         manifest["errors"].extend(reproducibility_errors)
     manifest["status"] = "valid" if not manifest["errors"] else "invalid"
     write_json(paths.manifest, manifest)
-    if manifest["status"] == "valid":
-        _cleanup_output(paths.measured_output, keep=spec.keep_outputs)
     return manifest
 
 
@@ -394,6 +397,24 @@ def run_video_suite(
         sampler.shutdown()
 
     run_manifests = list(suite_result.runs)
+    if suite_result.status != "invalid":
+        try:
+            verify_repeats(run_manifests, label=spec.label)
+        except ManifestContractError as exc:
+            detail = (
+                investigate_luma_mismatch(exc, root=spec.root, directory=spec.output_dir)
+                if isinstance(exc, LumaMismatch)
+                else str(exc)
+            )
+            print(detail, file=sys.stderr)
+            suite_result = replace(
+                suite_result, status="invalid", errors=(*suite_result.errors, detail)
+            )
+        else:
+            for index in range(1, len(run_manifests) + 1):
+                _cleanup_output(
+                    spec.output_dir / f"run-{index:02d}" / "output.mp4", keep=spec.keep_outputs
+                )
     statistics = dict(suite_result.statistics)
     if spec.include_median_lifecycle:
         lifecycle_summaries = [

@@ -375,6 +375,8 @@ def run_suite(config: BenchmarkConfig, root: Path | None = None) -> tuple[dict[s
 
     return run_video_suite(
         VideoSuiteSpec(
+            root=root,
+            keep_outputs=config.keep_outputs,
             output_dir=config.output_dir,
             policy=policy,
             label=PRODUCT_NAME,

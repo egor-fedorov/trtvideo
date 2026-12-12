@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from benchmarks.scripts.tuning.matrix import TunedMatrixError, verify_matrix
+from tests.unit.benchmarks.video_evidence import SDR_CONVERSION
 
 
 def _write_json(path: Path, value: dict[str, Any]) -> None:
@@ -48,6 +49,7 @@ def _resolution_evidence(
         }
         if acceptance_gate is not None:
             report["acceptance_gate"] = acceptance_gate
+            report["reference"] = {"execution_profile": {"sdr_conversion": SDR_CONVERSION}}
             report["contract_version"] = 3
         _write_json(
             path,
@@ -88,7 +90,11 @@ def _resolution_evidence(
             "workload_id": "workload-v1",
             "benchmark_contract_version": 2,
             "variant": variant,
-            "parameters": {"tensor_quality_contract_version": 3, "execution_profiles": profiles},
+            "parameters": {
+                "tensor_quality_contract_version": 3,
+                "sdr_conversion": SDR_CONVERSION,
+                "execution_profiles": profiles,
+            },
             "quality": {
                 k: {"report": v["path"], "sha256": v["sha256"]} for k, v in quality.items()
             },
@@ -151,6 +157,7 @@ def test_tuned_matrix_rejects_missing_resolution(tmp_path: Path) -> None:
         ("product_output", "workload_id", "other-workload"),
         ("product_output", "document_type", "inference-parity"),
         ("inference_parity", "acceptance_gate", 1),
+        ("preprocessing_diagnostic", "reference", {"execution_profile": {"sdr_conversion": {}}}),
         ("inference_parity", "contract_version", 3.0),
         ("preprocessing_diagnostic", "errors", ["incomplete capture"]),
     ],

@@ -13,7 +13,13 @@ WINNER_QUALITY_TYPES = {
 
 
 def validate_winner_quality(
-    name: str, report: dict[str, Any], *, workload_id: str, variant: str, tensor_version: object
+    name: str,
+    report: dict[str, Any],
+    *,
+    workload_id: str,
+    variant: str,
+    tensor_version: object,
+    sdr_conversion: object,
 ) -> None:
     document_type, status, gate = WINNER_QUALITY_TYPES[name]
     if (
@@ -36,6 +42,14 @@ def validate_winner_quality(
             or version != tensor_version
         ):
             raise ManifestContractError(f"{name} contract version changed")
+        reference = report.get("reference")
+        profile = reference.get("execution_profile") if isinstance(reference, dict) else None
+        if (
+            not isinstance(sdr_conversion, dict)
+            or not isinstance(profile, dict)
+            or profile.get("sdr_conversion") != sdr_conversion
+        ):
+            raise ManifestContractError(f"{name} changed SDR conversion")
 
 
 def validate_selection(

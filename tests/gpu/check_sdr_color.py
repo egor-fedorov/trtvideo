@@ -83,14 +83,22 @@ class SdrColorTest(unittest.TestCase):
                 self.assertEqual(stock.tobytes(), fused.tobytes())
 
     def test_full_range_h264_round_trip(self):
+        self._h264_round_trip(full=True)
+
+    def test_limited_bt709_fp32_round_trip(self):
+        self._h264_round_trip(full=False)
+
+    def _h264_round_trip(self, *, full):
         width, height = 320, 192
-        levels = [0, 16, 128, 235, 255]
+        levels = [0, 16, 128, 235, 255] if full else [16, 48, 128, 192, 235]
         frame = np.full((height * 3 // 2, width), 128, np.uint8)
         frame[:height] = np.repeat(levels, width // len(levels))
 
         def verify(path, count):
             info = probe_video(path)
-            self.assertEqual((info.pix_fmt, info.color_range), ("yuvj420p", "pc"))
+            self.assertEqual(
+                (info.pix_fmt, info.color_range), ("yuvj420p", "pc") if full else ("yuv420p", "tv")
+            )
             self.assertEqual(
                 (info.color_space, info.color_transfer, info.color_primaries), ("bt709",) * 3
             )
@@ -133,7 +141,7 @@ class SdrColorTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source, out, engine = root / "source.mp4", root / "out.mp4", root / "identity.engine"
-            make_raw_clip(source, width, height, frame.tobytes() * 6, full=True)
+            make_raw_clip(source, width, height, frame.tobytes() * 6, full=full)
             source_times = verify(source, 6)
             _build_identity(engine, (1, 3, height, width), trt.float32)
             subprocess.run(
@@ -151,11 +159,23 @@ class SdrColorTest(unittest.TestCase):
                     "8",
                     "--max-frames",
                     "4",
+                    "--benchmark-lifecycle-json",
+                    root / "lifecycle.json",
                     "--quiet",
                 ],
                 check=True,
             )
             self.assertEqual(verify(out, 4), source_times[:4])
+            conversion = json.loads((root / "lifecycle.json").read_text())["sdr_conversion"]
+            if full:
+                self.assertEqual(
+                    conversion,
+                    {"backend": "cvcuda", "fallback_reason": "full-range", "nvrtc_version": None},
+                )
+            else:
+                self.assertEqual(conversion["backend"], "fused-bt709-fp32")
+                self.assertRegex(conversion["nvrtc_version"], r"^\d+\.\d+$")
+                self.assertIsNone(conversion["fallback_reason"])
 
     def test_sdr_boundaries(self):
         shape = (1, 3, 94, 130)

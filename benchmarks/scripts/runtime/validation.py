@@ -8,9 +8,11 @@ import subprocess
 from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Any
 
 from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE, INCOMPLETE_MP4
+from benchmarks.scripts.contracts.repeatability import valid_fingerprints
 from trtvideo.video.inspection import (
     first_invalid_timestamp,
     video_packets_command,
@@ -94,36 +96,58 @@ def _final_frame_count(progress: str) -> int | None:
 def probe_output(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
     """Decode and inspect an output without including validation in timed work."""
     # Map exactly one video and preserve its cadence: no generated or dropped frames.
-    decode_command = [
-        "ffmpeg",
+    decode_args = [
         "-v",
         "error",
         "-xerror",
         "-nostats",
-        "-progress",
-        "pipe:1",
         "-i",
         str(path),
         "-map",
         "0:v:0",
         "-fps_mode",
         "passthrough",
+        "-vf",
+        "extractplanes=y",
+        "-threads:v",
+        "1",
         "-f",
-        "null",
-        "-",
+        "framehash",
+        "-hash",
+        "murmur3",
+        "pipe:1",
     ]
-    decode = subprocess.run(decode_command, capture_output=True, text=True, check=False)
+    # Separate progress from framehash records and decoder errors. Never send
+    # raw pixels through Python or start a second decode for repeatability.
+    with TemporaryFile(mode="w+") as progress:
+        fd = progress.fileno()
+        decode = subprocess.run(
+            ["ffmpeg", "-progress", f"pipe:{fd}", *decode_args],
+            pass_fds=(fd,),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        progress.seek(0)
+        count = _final_frame_count(progress.read())
     decode_error = decode.stderr.strip() or None
     if decode.returncode != 0 and decode_error is None:
         decode_error = f"ffmpeg decode exited with code {decode.returncode}"
 
-    count = _final_frame_count(decode.stdout) if decode_error is None else None
     if count is None and decode_error is None:
         decode_error = "ffmpeg decode did not report a final frame count"
+    fingerprints = [
+        line.rsplit(",", 1)[-1].strip()
+        for line in decode.stdout.splitlines()
+        if line and not line.startswith("#")
+    ]
+    if decode_error is None and count is not None and not valid_fingerprints(fingerprints, count):
+        decode_error = "ffmpeg decode did not report one luma fingerprint per frame"
     probe = _run_json_command(
         ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]
     )
-    probe["decoded_video_frames"] = count
+    probe["decoded_video_frames"] = count if decode_error is None else None
+    probe["luma_murmur3"] = fingerprints
     packet_probe = _run_json_command(video_packets_command(path))
     packets = packet_probe.get("packets", [])
     if not isinstance(packets, list):
@@ -307,6 +331,7 @@ def validate_output_probe(
         "fps": actual_fps,
         "duration_sec": duration,
         "frame_count": frame_count,
+        "luma_murmur3": probe.get("luma_murmur3"),
         "packet_count": len(packets),
         "has_b_frames": _parse_int(stream.get("has_b_frames")),
         "keyframe_count": len(keyframe_indices),

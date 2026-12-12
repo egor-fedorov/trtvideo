@@ -50,6 +50,7 @@ def test_finalized_prefix_must_otherwise_meet_the_contract(tmp_path, monkeypatch
 def canonical_probe(frames: int = 48) -> tuple[dict, list[dict]]:
     probe = {
         "decoded_video_frames": frames,
+        "luma_murmur3": ["0" * 32] * frames,
         "streams": [
             {
                 "codec_type": "video",

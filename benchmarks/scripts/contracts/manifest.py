@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -324,6 +325,36 @@ def extract_run_identity(
         warmup_frames=warmup_frames,
         encoder=encoder,
     )
+
+
+def sdr_conversion(manifest: dict[str, Any]) -> dict[str, str | None]:
+    """Read the selected trtvideo conversion, never infer it from the input tags."""
+    lifecycle = manifest.get("measured", {}).get("metrics", {}).get("lifecycle")
+    return validate_sdr_conversion(
+        lifecycle.get("sdr_conversion") if isinstance(lifecycle, dict) else None
+    )
+
+
+def validate_sdr_conversion(value: object) -> dict[str, str | None]:
+    if not isinstance(value, dict) or set(value) != {"backend", "fallback_reason", "nvrtc_version"}:
+        raise ManifestContractError("Missing or incomplete SDR conversion evidence")
+    version = value["nvrtc_version"]
+    reason = value["fallback_reason"]
+    compiled = isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+", version) is not None
+    if value["backend"] == "fused-bt709-fp32" and compiled and reason is None:
+        return value
+    if value["backend"] == "cvcuda":
+        if version is None and reason in (
+            "disabled",
+            "full-range",
+            "other-matrix",
+            "incompatible-layout-or-dtype",
+            "nvrtc-unavailable",
+        ):
+            return value
+        if compiled and reason in ("unsupported-target", "no-binary-for-gpu"):
+            return value
+    raise ManifestContractError("Invalid SDR conversion evidence")
 
 
 def _validate_video_stage(

@@ -297,6 +297,8 @@ def run_tas_suite(
 
     return run_video_suite(
         VideoSuiteSpec(
+            root=root,
+            keep_outputs=config.keep_outputs,
             output_dir=config.output_dir,
             policy=config.policy,
             label=PRODUCT_NAME,

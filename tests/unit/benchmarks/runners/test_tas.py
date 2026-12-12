@@ -357,7 +357,11 @@ def suite(tmp_path, monkeypatch, implementation):
     def validate(path, _contract):
         assert active is False
         events.append(f"validate:{path.name}")
-        return {"valid": True, "errors": []}
+        return {
+            "valid": True,
+            "errors": [],
+            "observed": {"luma_murmur3": ["0" * 32] * _contract.frames},
+        }
 
     monkeypatch.setattr(tas_suite, "validate_output", validate)
     load_evidence = tas_suite.load_runtime_evidence
@@ -436,6 +440,33 @@ def test_tas_suite_uses_common_accounting_and_validates_runtime_outside_timing(
     assert (run_dir / "output.mp4").exists() is keep_outputs
     assert (run_dir / "warmup.mp4").exists() is keep_outputs
     assert (run_dir / "output.runtime-evidence.json").is_file()
+
+
+def test_tas_suite_keeps_divergent_repeats_and_rechecks_outside_timer(suite, tmp_path, monkeypatch):
+    config, _, _ = suite
+    original = tas_suite.validate_output
+
+    def change_luma(path, contract):
+        result = original(path, contract)
+        if path.parent.name == "run-02" and path.name == "output.mp4":
+            result["observed"]["luma_murmur3"][1] = "b" * 32
+        return result
+
+    monkeypatch.setattr(tas_suite, "validate_output", change_luma)
+    from benchmarks.scripts.quality import product_output
+
+    def metrics(left, right, *, expected_frames, **kwargs):
+        assert left.is_file() and right.is_file() and expected_frames == 2
+        return {"psnr": {"average_db": 50}}
+
+    monkeypatch.setattr(product_output, "run_metrics", metrics)
+    policy = replace(config.policy, initial_runs=2)
+    summary, code = tas_suite.run_tas_suite(replace(config, policy=policy), root=tmp_path)
+    assert code == 2 and summary["status"] == "invalid"
+    assert "first zero-based index 1" in summary["errors"][0]
+    assert len(list(config.output_dir.glob("run-*/output.mp4"))) == 2
+    path = next(config.output_dir.glob("luma-mismatch-*/comparison.json"))
+    assert json.loads(path.read_text())["different_frame_indices"] == [1]
 
 
 @pytest.mark.parametrize("invalid", ["warmup.mp4", "output.mp4"])

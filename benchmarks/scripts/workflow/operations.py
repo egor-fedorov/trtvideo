@@ -130,7 +130,7 @@ def _suite(root: Path, op: str, job: Job) -> int:
         "--engine",
         f"/app/{job.model(who)}",
         "--gpu-id",
-        str(job.gpu_id),
+        "0",
         "--output-dir",
         f"/app/{job.output_dir or job.directory(who)}",
     ]
@@ -173,7 +173,7 @@ def _suite(root: Path, op: str, job: Job) -> int:
         command,
         mounts=mounts,
         read_only_files=files,
-        gpu=not planning,
+        gpu_id=None if planning else job.gpu_id,
         identity=not planning or who == "nsight",
         offline=who == "tas",
         timeout=not planning and who != "nsight",
@@ -192,7 +192,7 @@ def _quality(root: Path, op: str, job: Job) -> int:
             "--engine",
             f"/app/{job.model(who)}",
             "--gpu-id",
-            str(job.gpu_id),
+            "0",
             "--execution-profile",
             job.profile,
             "--output-dir",
@@ -215,7 +215,7 @@ def _quality(root: Path, op: str, job: Job) -> int:
             docker.IMAGES[who],
             module(f"quality.capture_{name}", *argv, *job.options(who)),
             mounts=("models:ro", "videos:ro", "artefacts"),
-            gpu=True,
+            gpu_id=job.gpu_id,
             identity=True,
             offline=who == "tas",
         )
@@ -313,7 +313,7 @@ def _campaign(root: Path, job: Job) -> int:
             replace(
                 job,
                 output_dir=dest,
-                args=("--runs", "1", "--extra-runs", "0", "--idle-seconds", "0"),
+                args=("--runs", "1", "--extra-runs", "0", "--idle-seconds", "0", "--keep-outputs"),
             ),
         )
 
@@ -401,13 +401,13 @@ def run(root: Path, op: str, job: Job) -> int:
                 "--output",
                 f"/app/{job.tas_engine}",
                 "--gpu-id",
-                str(job.gpu_id),
+                "0",
             )
             if tas
             else [
                 "build-engine",
                 "--gpu-id",
-                str(job.gpu_id),
+                "0",
                 f"/app/{job.onnx}",
                 "-o",
                 f"/app/{job.engine}",
@@ -420,7 +420,7 @@ def run(root: Path, op: str, job: Job) -> int:
             docker.IMAGES["tas"] if tas else image,
             [*args, *job.args],
             mounts=("models",),
-            gpu=True,
+            gpu_id=job.gpu_id,
             identity=tas,
             offline=tas,
         )

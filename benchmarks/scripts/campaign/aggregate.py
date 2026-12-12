@@ -28,6 +28,7 @@ from benchmarks.scripts.contracts.manifest import (
 from benchmarks.scripts.contracts.manifest import (
     RunExpectation,
     artifact_path,
+    sdr_conversion,
     validate_run_manifest,
 )
 from benchmarks.scripts.contracts.model_space import (
@@ -36,7 +37,12 @@ from benchmarks.scripts.contracts.model_space import (
     validate_inference_report,
     validate_preprocessing_report,
 )
-from benchmarks.scripts.quality.product_output import ProductOutputError, ProductOutputThresholds
+from benchmarks.scripts.contracts.repeatability import LumaMismatch, verify_repeats
+from benchmarks.scripts.quality.product_output import (
+    ProductOutputError,
+    ProductOutputThresholds,
+    investigate_luma_mismatch,
+)
 from benchmarks.scripts.runtime.environment import (
     relative_artifact_path,
     sha256_file,
@@ -114,6 +120,7 @@ def _tensor_report_expectation(contract: dict[str, Any]) -> TensorReportExpectat
         reference_execution_profile={
             "execution_profile": contract["execution_profile"],
             "cuda_graph": False,
+            "sdr_conversion": contract["sdr_conversion"],
         },
     )
 
@@ -185,6 +192,7 @@ def _validate_quality_run_manifest(
     implementation: str,
     product: str,
     contract: dict[str, Any],
+    first_run: dict[str, Any],
 ) -> None:
     label = f"Product-output {product}"
     path = artifact_path(root.resolve(), record.get("run_manifest"), label=label)
@@ -209,6 +217,8 @@ def _validate_quality_run_manifest(
             require_workload_identity=False,
         ),
     )
+    if implementation == "trtvideo" and sdr_conversion(manifest) != contract["sdr_conversion"]:
+        raise CampaignError("Product-output trtvideo run changed SDR conversion")
     checks = {
         "frame count": (identity.frames, contract["product_output_frames"]),
         "output SHA256": (manifest["measured"]["output"]["sha256"], record.get("output_sha256")),
@@ -228,11 +238,14 @@ def _validate_quality_run_manifest(
     for label, (actual, expected) in checks.items():
         if actual != expected:
             raise CampaignError(f"Product-output {product} run changed {label}")
+    if identity.frames == contract["frames"]:
+        verify_repeats([first_run, manifest], label=f"{product} campaign vs product-output")
 
 
 def _validate_product_output_report(
     path: Path,
     *,
+    first_round: dict[str, dict[str, Any]],
     contract: dict[str, Any],
     root: Path,
 ) -> dict[str, Any]:
@@ -277,6 +290,7 @@ def _validate_product_output_report(
         implementation="trtvideo",
         product="trtvideo",
         contract=contract,
+        first_run=first_round["trtvideo"],
     )
 
     comparisons = report.get("comparisons")
@@ -312,6 +326,7 @@ def _validate_product_output_report(
             implementation=campaign_implementation,
             product=implementation,
             contract=contract,
+            first_run=first_round[campaign_implementation],
         )
         metrics = comparison.get("metrics")
         if not isinstance(metrics, dict):
@@ -426,12 +441,17 @@ def aggregate_campaign(
         label="Canonical workload manifest",
         error=CampaignError,
     )
-    contract, results, publication_warnings = summarize_rounds(
-        rounds,
-        workload=workload,
-        idle_seconds=idle_seconds,
-        execution_profile=execution_profile,
-    )
+    try:
+        contract, results, publication_warnings = summarize_rounds(
+            rounds,
+            workload=workload,
+            idle_seconds=idle_seconds,
+            execution_profile=execution_profile,
+        )
+    except LumaMismatch as exc:
+        raise CampaignError(
+            investigate_luma_mismatch(exc, root=root, directory=campaign_dir)
+        ) from exc
     expected_revision = os.environ.get("TRTVIDEO_BUILD_REVISION")
     if (
         expected_revision
@@ -461,11 +481,17 @@ def aggregate_campaign(
         )
         publication_errors.remove(PREPROCESSING_DIAGNOSTIC_GAP)
     if product_output_report is not None:
-        quality["product_output"] = _validate_product_output_report(
-            product_output_report,
-            contract=contract,
-            root=root,
-        )
+        try:
+            quality["product_output"] = _validate_product_output_report(
+                product_output_report,
+                contract=contract,
+                first_round=rounds[0],
+                root=root,
+            )
+        except LumaMismatch as exc:
+            raise CampaignError(
+                investigate_luma_mismatch(exc, root=root, directory=campaign_dir)
+            ) from exc
         publication_errors.remove(PRODUCT_OUTPUT_GAP)
     publication_ready = results["status"] == "valid" and not publication_errors
     summary = {

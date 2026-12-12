@@ -273,18 +273,20 @@ def test_tuned_profile_records_explicit_scheduling_contract() -> None:
         execution_profile="tuned",
         requests="auto",
         num_streams=3,
+        gpu_id=2,
         vs_threads=6,
         cuda_graph=True,
     )
 
     plan, benchmark_manifest = build_vstrt_plan(args)
-    vspipe, _ = build_vstrt_command(
+    vspipe, ffmpeg = build_vstrt_command(
         args,
         benchmark_manifest,
         output_path=Path("/app/artefacts/output.mp4"),
         frames=1000,
     )
-
+    assert "gpu_id=2" in vspipe
+    assert ffmpeg[ffmpeg.index("-gpu") + 1] == "2"
     assert "--requests" not in vspipe
     assert "num_streams=3" in vspipe
     assert "vs_threads=6" in vspipe

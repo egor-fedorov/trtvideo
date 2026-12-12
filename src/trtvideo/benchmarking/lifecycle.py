@@ -34,6 +34,8 @@ class FrameLifecycleMarkers:
     instrumentation: str
     phase_completed_ns: dict[str, int] = field(default_factory=dict)
 
+    sdr_conversion: dict[str, str | None] | None = None
+
     def validate(self) -> None:
         if self.first_frame_completed_ns <= 0:
             raise LifecycleTimingError("First-frame timestamp must be positive")
@@ -70,6 +72,7 @@ class LifecycleRecorder:
         self._first_frame_completed_ns: int | None = None
         self._last_frame_completed_ns: int | None = None
         self._phase_completed_ns: dict[str, int] = {}
+        self.sdr_conversion: dict[str, str | None] | None = None
 
     @property
     def enabled(self) -> bool:
@@ -103,6 +106,7 @@ class LifecycleRecorder:
                 processed_frames=processed_frames,
                 instrumentation="trtvideo-frame-loop",
                 phase_completed_ns=dict(self._phase_completed_ns),
+                sdr_conversion=self.sdr_conversion,
             ),
         )
 

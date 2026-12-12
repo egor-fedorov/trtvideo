@@ -29,6 +29,13 @@ def execute(argv: Sequence[str], root: Path) -> int:
     return subprocess.run(argv, cwd=root, check=False).returncode
 
 
+def gpu_arguments(gpu_id: int) -> list[str]:
+    """Expose exactly one host device; all container clients use ordinal zero."""
+    if gpu_id < 0:
+        raise ValueError("GPU id must be non-negative")
+    return ["--gpus", f"device={gpu_id}", "-e", f"TRTVIDEO_BENCHMARK_HOST_GPU_ID={gpu_id}"]
+
+
 def container(
     root: Path,
     image: str,
@@ -36,7 +43,7 @@ def container(
     *,
     mounts: Sequence[str],
     read_only_files: Sequence[str] = (),
-    gpu: bool = False,
+    gpu_id: int | None = None,
     offline: bool = False,
     identity: bool = False,
     timeout: bool = False,
@@ -45,8 +52,8 @@ def container(
     cmd = ["docker", "run", "--rm"]
     if offline:
         cmd += ["--network", "none"]
-    if gpu:
-        cmd += ["--gpus", "all"]
+    if gpu_id is not None:
+        cmd += gpu_arguments(gpu_id)
     cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
     if timeout:
         cmd += ["-e", "TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS"]

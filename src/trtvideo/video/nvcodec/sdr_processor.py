@@ -33,6 +33,7 @@ def _dense_fp32(tensor: CudaBufferProvider, w: int, h: int) -> bool:
 
 class FusedSdrFrameProcessor:
     backend = "fused-bt709-fp32"
+    fallback_reason = None
 
     def __init__(self, runtime: CvcudaTensorRTRuntime, gpu: int) -> None:
         import cvcuda
@@ -53,6 +54,10 @@ class FusedSdrFrameProcessor:
             ct.c_int(h),
         )
         self.kernels = KernelModule(runtime.stream_handle, gpu, "sdr_bt709.cu", cubin=True)
+
+    @property
+    def nvrtc_version(self) -> str:
+        return self.kernels.nvrtc_version
 
     def wrap_surface(self, raw_frame: DecodedFrame) -> cvcuda.Tensor:
         check_nv12_frame(raw_frame, self._nv12, self.runtime.input_w, self.runtime.input_h)
@@ -96,22 +101,42 @@ def create_sdr_processor(
     limited_range: bool,
     try_fused: bool | None = None,
 ) -> FusedSdrFrameProcessor | NvcodecFrameProcessor:
-    if (
-        (FUSED_SDR_DEFAULT if try_fused is None else try_fused)
-        and limited_range
-        and color_spec_name.lower() == "bt709"
-        and all(
+    version = None
+    if not (FUSED_SDR_DEFAULT if try_fused is None else try_fused):
+        reason = "disabled"
+    elif not limited_range:
+        reason = "full-range"
+    elif color_spec_name.lower() != "bt709":
+        reason = "other-matrix"
+    elif not (
+        all(
             n > 0 and n % 2 == 0
             for n in (runtime.input_w, runtime.input_h, runtime.output_w, runtime.output_h)
         )
         and _dense_fp32(runtime.gpu_input, runtime.input_w, runtime.input_h)
         and _dense_fp32(runtime.gpu_output, runtime.output_w, runtime.output_h)
     ):
+        reason = "incompatible-layout-or-dtype"
+    else:
         try:
             return FusedSdrFrameProcessor(runtime, gpu)
         except CompilerUnavailable as exc:
             if getattr(exc, "__notes__", ()):
                 raise  # A cleanup failure is not an unsupported target.
-    return NvcodecFrameProcessor(
+            reason, version = exc.reason, exc.version
+    processor = NvcodecFrameProcessor(
         runtime, color_spec_name=color_spec_name, limited_range=limited_range
     )
+    processor.fallback_reason = reason
+    processor.nvrtc_version = version
+    return processor
+
+
+def sdr_conversion(
+    processor: FusedSdrFrameProcessor | NvcodecFrameProcessor,
+) -> dict[str, str | None]:
+    return {
+        "backend": processor.backend,
+        "nvrtc_version": processor.nvrtc_version,
+        "fallback_reason": processor.fallback_reason,
+    }

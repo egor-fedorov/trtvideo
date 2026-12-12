@@ -141,7 +141,14 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Benchmark output validation and lifecycle analysis now live in the repository
   harness, not the Python distributions. The harness counts frames in its full
   decode instead of decoding each output twice. The processing CLI emits the
-  same frame markers for measured runs.
+  selected SDR backend, NVRTC version and fallback reason for measured
+  runs. The tensor reference and campaign must agree on this conversion.
+- Benchmark GPU containers now expose only the selected host GPU. Repeated
+  video runs check every decoded luma frame within the same configuration.
+  Campaigns keep MP4s for comparison with the retained quality run. Differences
+  block publication and trigger per-frame and full-clip metrics when the
+  original files are available. Start new runs rather than reusing older
+  manifests without conversion or luma evidence.
 - Full-range SDR processing accepts FFmpeg's `yuvj420p` format without a
   preliminary transcode and omits the two GPU buffers needed only for
   limited-range conversion.
@@ -158,7 +165,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
   names for forks. A read-only report identifies old candidate-only versions
   for manual review without removing published images.
 - `make check-benchmark-abi` and its manual GPU workflow verify the current
-  lock on the pinned benchmark TensorRT base with a synthetic H.264 round trip.
+  lock on the pinned benchmark TensorRT base with full- and limited-range H.264 round trips.
 - `make check-dockerfiles` runs the same static checks as CI for the
   production, development and benchmark Dockerfiles without building GPU images.
 - Engine builds stop with an explicit error if TensorRT cannot create required

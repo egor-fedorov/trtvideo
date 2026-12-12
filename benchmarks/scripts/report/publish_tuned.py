@@ -15,6 +15,7 @@ from benchmarks.scripts.contracts.manifest import (
     clean_build_flag,
     validate_video_measurement,
 )
+from benchmarks.scripts.contracts.repeatability import verify_repeats
 from benchmarks.scripts.contracts.winner_quality import (
     WINNER_QUALITY_TYPES,
     validate_selection,
@@ -201,6 +202,10 @@ def _candidate_measurement(
         fps.append(rate)
         manifests.append(run)
         records.append({"path": source.canonical(path), "sha256": digests[index - 1]})
+    try:
+        verify_repeats(manifests, label=str(suite_path))
+    except ManifestContractError as exc:
+        raise PublicationError(str(exc)) from exc
     statistics = compute_suite_statistics(fps)
     if any(suite["statistics"].get(key) != val for key, val in statistics.items()) or any(
         value.get(key) != statistics[key] for key in ("median_fps", "relative_spread")
@@ -576,6 +581,7 @@ def _compact_result(
         "relative_to_trtvideo_percent": value["relative_to_trtvideo_percent"],
         "fps_median": statistics["median_fps"],
         "fps_runs": statistics["values_fps"],
+        "luma_murmur3_sequence_sha256": value["luma_murmur3_sequence_sha256"],
         "fps_spread": statistics["relative_spread"],
         "wall_sec": statistics["median_wall_time_sec"],
         "startup_sec": statistics["median_startup_sec"],
@@ -755,6 +761,7 @@ def _compact_workload(
                 workload_id=workload_id,
                 variant=variant,
                 tensor_version=campaign["parameters"].get("tensor_quality_contract_version"),
+                sdr_conversion=campaign["parameters"].get("sdr_conversion"),
             )
         except ManifestContractError as exc:
             raise PublicationError(f"{exc}: {path}") from exc

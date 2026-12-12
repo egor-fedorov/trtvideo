@@ -2,6 +2,8 @@
 
 from typing import Any
 
+SDR_CONVERSION = {"backend": "fused-bt709-fp32", "fallback_reason": None, "nvrtc_version": "13.2"}
+
 
 def stage(frames: int, *, bitrate: bool = False) -> dict[str, Any]:
     validation = {
@@ -15,6 +17,7 @@ def stage(frames: int, *, bitrate: bool = False) -> dict[str, Any]:
         },
         "observed": {
             "frame_count": frames,
+            "luma_murmur3": ["a" * 32] * frames,
             "packet_count": frames,
             "video_bitrate_bps": 60_000_000,
         },
