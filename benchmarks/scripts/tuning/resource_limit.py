@@ -15,7 +15,7 @@ from benchmarks.scripts.contracts.manifest import (
     load_json,
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number
-from benchmarks.scripts.runtime.nvml import BOUNDARY_ONLY_ERRORS
+from benchmarks.scripts.runtime.nvml import valid_sampling_window
 from benchmarks.scripts.tuning.contract import Candidate, MeasurementPolicy, TunedCandidate
 
 _CUDA_OOM_MARKERS = (
@@ -62,43 +62,54 @@ def _contains_cuda_oom(stderr: str) -> bool:
     )
 
 
-def _only_missed_sampling_tick(
-    measured: dict[str, Any], manifest: dict[str, Any], interval_ms: object, output_path: str
+def _isolated_failure(
+    manifest: dict[str, Any], stage: str, interval_ms: object, output_path: str
 ) -> bool:
-    metrics = measured.get("metrics", {})
-    nvml = metrics.get("nvml", {})
+    failed = manifest.get(stage)
+    if not isinstance(failed, dict) or failed.get("timeout_seconds") is not None:
+        return False
+    code = failed.get("returncode")
+    if type(code) is not int or code <= 0 or code == 124:
+        return False
+    if manifest.get("reproducibility", {}).get("errors"):
+        return False
+    if stage == "measured":
+        warmup = manifest.get("warmup", {})
+        if warmup.get("returncode") != 0 or warmup.get("validation", {}).get("valid") is not True:
+            return False
+    metrics = failed.get("metrics")
+    if not isinstance(metrics, dict):
+        return False
     wall = metrics.get("wall_time_sec")
-    # Never waive a benchmark failure other than the consequences of early exit.
-    expected_errors = {
-        *BOUNDARY_ONLY_ERRORS,
-        f"Measured process exited with code {measured.get('returncode')}",
-        "Measured output was not created",
-    }
-    validation = measured.get("validation")
-    output = measured.get("output")
-    if (
-        isinstance(validation, dict)
-        and validation.get("valid") is False
-        and validation.get("errors") == [INCOMPLETE_MP4]
+    nvml = metrics.get("nvml")
+    if not is_finite_number(wall) or wall <= 0 or not isinstance(nvml, dict):
+        return False
+    if not valid_sampling_window(nvml, interval_ms, oom_wall_sec=wall):
+        return False
+    label = stage.capitalize()
+    expected = {f"{label} process exited with code {code}", *nvml["errors"]}
+    validation = failed.get("validation")
+    output = failed.get("output")
+    missing = f"{label} output was not created"
+    if not isinstance(validation, dict) or validation.get("valid") is not False:
+        return False
+    if validation.get("errors") == [missing] and output is None:
+        expected.add(missing)
+    elif (
+        validation.get("errors") == [INCOMPLETE_MP4]
         and isinstance(output, dict)
         and output.get("kind") == "output"
         and output.get("path") == output_path
     ):
-        expected_errors.add(INCOMPLETE_MP4)
-    return (
-        nvml.get("valid") is False
-        and nvml.get("clean_boundaries_only") is True
-        and set(nvml.get("errors", [])) == BOUNDARY_ONLY_ERRORS
-        and is_finite_number(wall)
-        and is_finite_number(interval_ms)
-        and 0 < wall * 1000 < interval_ms
-        and manifest.get("status") == "invalid"
-        and not manifest.get("reproducibility", {}).get("errors")
-        and all(
-            err in expected_errors or err.startswith("Lifecycle timing:")
-            for err in manifest.get("errors", [])
-        )
-    )
+        expected.add(INCOMPLETE_MP4)
+    else:
+        return False
+    errors = manifest.get("errors")
+    if not isinstance(errors, list) or not all(isinstance(e, str) for e in errors):
+        return False
+    return {
+        e for e in errors if not (stage == "measured" and e.startswith("Lifecycle timing:"))
+    } == expected
 
 
 def detect_cuda_oom(
@@ -115,6 +126,7 @@ def detect_cuda_oom(
     runs = suite.get("runs")
     if not isinstance(runs, list):
         return None
+    interval = suite.get("parameters", {}).get("nvml_sample_interval_ms")
     evidence = None
     for index, run in enumerate(runs, 1):
         if not isinstance(run, dict):
@@ -127,26 +139,23 @@ def detect_cuda_oom(
         if manifest_path != resolved_suite.parent / f"run-{index:02d}/manifest.json":
             return None
         manifest = load_json(manifest_path)
-        errors = manifest.get("errors", [])
-        if any("throttle" in str(err).lower() or "thermal" in str(err).lower() for err in errors):
-            return None
-        measured = manifest.get("measured") or {}
-        if measured and measured.get("metrics", {}).get("nvml", {}).get("valid") is not True:
-            interval = suite.get("parameters", {}).get("nvml_sample_interval_ms")
-            output_path = (
-                manifest_path.with_name("output.mp4").relative_to(resolved_root).as_posix()
-            )
-            if not _only_missed_sampling_tick(measured, manifest, interval, output_path):
-                return None
         if manifest.get("status") == "valid":
+            nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml")
+            if manifest.get("errors") or not valid_sampling_window(nvml, interval):
+                return None
             continue
         if manifest.get("status") != "invalid" or evidence is not None:
             return None
-        artifact_name = "measured_stderr" if measured else "warmup_stderr"
-        if measured and (
-            type(measured.get("returncode")) is not int or measured["returncode"] == 0
+        stage = "measured" if "measured" in manifest else "warmup"
+        output_name = "output.mp4" if stage == "measured" else "warmup.mp4"
+        if not _isolated_failure(
+            manifest,
+            stage,
+            interval,
+            manifest_path.with_name(output_name).relative_to(resolved_root).as_posix(),
         ):
             return None
+        artifact_name = f"{stage}_stderr"
         artifacts = manifest.get("artifacts")
         if not isinstance(artifacts, dict):
             return None
@@ -154,7 +163,7 @@ def detect_cuda_oom(
         if not isinstance(value, str):
             return None
         stderr_path = artifact_path(resolved_root, value, label=f"resource-limit {artifact_name}")
-        expected_name = "measured.stderr.log" if measured else "warmup.stderr.log"
+        expected_name = f"{stage}.stderr.log"
         if stderr_path != manifest_path.parent / expected_name or not stderr_path.is_file():
             return None
         stderr = stderr_path.read_bytes()

@@ -12,6 +12,7 @@ from benchmarks.scripts.runtime.nvml import NvmlSample, summarize_samples
 from benchmarks.scripts.runtime.validation import OutputContract, validate_output
 from benchmarks.scripts.runtime.video_suite import asset_record
 from benchmarks.scripts.tuning.resource_limit import detect_cuda_oom
+from tests.unit.benchmarks.video_evidence import telemetry
 
 
 def _write_json(path: Path, value: dict) -> None:
@@ -29,6 +30,15 @@ def _invalid_suite(tmp_path: Path, stderr: str) -> tuple[Path, Path]:
         manifest_path,
         {
             "status": "invalid",
+            "errors": ["Warmup process exited with code 1", "Warmup output was not created"],
+            "warmup": {
+                "returncode": 1,
+                "validation": {"valid": False, "errors": ["Warmup output was not created"]},
+                "metrics": {
+                    "wall_time_sec": 1.0,
+                    "nvml": telemetry(),
+                },
+            },
             "artifacts": {
                 "warmup_stderr": stderr_path.relative_to(tmp_path).as_posix(),
             },
@@ -39,6 +49,7 @@ def _invalid_suite(tmp_path: Path, stderr: str) -> tuple[Path, Path]:
         suite_path,
         {
             "status": "invalid",
+            "parameters": {"nvml_sample_interval_ms": 100},
             "runs": [
                 {
                     "manifest": manifest_path.relative_to(tmp_path).as_posix(),
@@ -47,6 +58,46 @@ def _invalid_suite(tmp_path: Path, stderr: str) -> tuple[Path, Path]:
         },
     )
     return suite_path, stderr_path
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "timeout",
+        "timeout-field",
+        "color",
+        "thermal",
+        "accounting",
+        "missing",
+        "extra-error",
+        "successful",
+    ],
+)
+def test_warmup_oom_marker_cannot_mask_another_failure(tmp_path, fault):
+    suite_path, log = _invalid_suite(tmp_path, "cudaErrorMemoryAllocation")
+    path = log.with_name("manifest.json")
+    manifest = json.loads(path.read_text())
+    stage = manifest["warmup"]
+    if fault == "timeout":
+        stage["returncode"] = 124
+        manifest["errors"][0] = "Warmup process exited with code 124"
+    elif fault == "timeout-field":
+        stage["timeout_seconds"] = 120
+    elif fault == "color":
+        stage["validation"]["errors"] = ["Wrong color range"]
+        manifest["errors"][1] = "Wrong color range"
+    elif fault == "thermal":
+        stage["metrics"]["nvml"]["throttle_reasons"] = ["hw_slowdown"]
+    elif fault == "accounting":
+        stage["metrics"]["nvml"]["valid"] = False
+    elif fault == "missing":
+        del stage["metrics"]
+    elif fault == "extra-error":
+        manifest["errors"].append("Infrastructure failure")
+    else:
+        stage["returncode"] = 0
+    _write_json(path, manifest)
+    assert detect_cuda_oom(root=tmp_path, suite_path=suite_path) is None
 
 
 def test_detect_cuda_oom_returns_hashed_evidence(tmp_path: Path) -> None:
@@ -131,11 +182,12 @@ def test_cuda_oom_does_not_hide_concurrent_thermal_failure(tmp_path) -> None:
     ],
 )
 @pytest.mark.parametrize("output_exists", [False, True])
-def test_measured_cuda_oom_before_first_tick(tmp_path, fault, output_exists):
+@pytest.mark.parametrize("stage", ["warmup", "measured"])
+def test_cuda_oom_before_first_tick(tmp_path, fault, output_exists, stage):
     signature = "cudaErrorMemoryAllocation"
     suite_path, warmup_log = _invalid_suite(tmp_path, signature)
     run = warmup_log.parent
-    log = run / "measured.stderr.log"
+    log = run / f"{stage}.stderr.log"
     log.write_text("host allocator failed" if fault == "unrelated-stderr" else signature)
     baseline = NvmlSample(
         relative_sec=-0.01,
@@ -169,22 +221,25 @@ def test_measured_cuda_oom_before_first_tick(tmp_path, fault, output_exists):
     if fault == "driver-error":
         nvml["errors"].append("NVML driver error")
     manifest = json.loads((run / "manifest.json").read_text())
-    manifest["artifacts"]["measured_stderr"] = str(log.relative_to(tmp_path))
-    manifest["measured"] = {
+    manifest["artifacts"][f"{stage}_stderr"] = str(log.relative_to(tmp_path))
+    if stage == "measured":
+        manifest["warmup"] = {"returncode": 0, "validation": {"valid": True, "errors": []}}
+    manifest[stage] = {
         "returncode": 0 if fault == "successful-exit" else 1,
         "metrics": {"wall_time_sec": wall, "nvml": nvml},
     }
-    media_errors = ["Measured output was not created"]
+    media_errors = [f"{stage.capitalize()} output was not created"]
+    manifest[stage]["validation"] = {"valid": False, "errors": media_errors}
     if output_exists:
-        output = run / "output.mp4"
+        output = run / ("warmup.mp4" if stage == "warmup" else "output.mp4")
         output.touch()
         validation = validate_output(output, OutputContract(1280, 720, "24", 300))
         assert not validation["valid"] and validation["errors"] == [INCOMPLETE_MP4]
-        manifest["measured"]["validation"] = validation
-        manifest["measured"]["output"] = asset_record("output", output, tmp_path)
+        manifest[stage]["validation"] = validation
+        manifest[stage]["output"] = asset_record("output", output, tmp_path)
         media_errors = validation["errors"]
     manifest["errors"] = [
-        "Measured process exited with code 1",
+        f"{stage.capitalize()} process exited with code 1",
         *media_errors,
         *nvml["errors"],
     ]
@@ -192,7 +247,6 @@ def test_measured_cuda_oom_before_first_tick(tmp_path, fault, output_exists):
         manifest["errors"].append("Other infrastructure failure")
     _write_json(run / "manifest.json", manifest)
     suite = json.loads(suite_path.read_text())
-    suite["parameters"] = {"nvml_sample_interval_ms": 100}
     if fault == "other-run":
         other = run.parent / "run-02/manifest.json"
         _write_json(other, {"status": "invalid", "errors": ["NVML failed"]})
@@ -204,7 +258,7 @@ def test_measured_cuda_oom_before_first_tick(tmp_path, fault, output_exists):
         assert evidence.stderr_path == str(log.relative_to(tmp_path))
         assert evidence.stderr_sha256 == hashlib.sha256(log.read_bytes()).hexdigest()
         if output_exists:
-            manifest["measured"]["output"]["path"] = "run-02/output.mp4"
+            manifest[stage]["output"]["path"] = "run-02/output.mp4"
             _write_json(run / "manifest.json", manifest)
             assert detect_cuda_oom(root=tmp_path, suite_path=suite_path) is None
     else:

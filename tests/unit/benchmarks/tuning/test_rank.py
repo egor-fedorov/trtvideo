@@ -27,6 +27,8 @@ from benchmarks.scripts.tuning.rank import (
     rank_tuned_candidates,
 )
 from benchmarks.scripts.workloads.manifest import load_manifest
+from tests.unit.benchmarks.video_evidence import measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import stage as video_stage
 
 SHA = {
     "input": "1" * 64,
@@ -81,6 +83,7 @@ def _candidate_evidence(
             values_fps[-1] += median_fps * relative_spread / 2
         if relative_spread > policy.spread_threshold:
             values_fps.extend([median_fps] * policy.extra_runs_on_spread)
+    values_fps = [policy.measured_frames / (policy.measured_frames / fps) for fps in values_fps]
     statistics = compute_suite_statistics(values_fps)
     runs = []
     for run_index, fps in enumerate(values_fps, start=1):
@@ -97,6 +100,7 @@ def _candidate_evidence(
                 "parameters": {
                     **profile,
                     "frames": policy.measured_frames,
+                    "nvml_sample_interval_ms": 100,
                     "warmup_frames": policy.warmup_frames,
                     "bitrate_validation": policy.bitrate_validation,
                     "encoder": encoder,
@@ -120,14 +124,16 @@ def _candidate_evidence(
                         "source_dirty": "0",
                     },
                 },
-                "reproducibility": {"publishable": True},
+                "reproducibility": {"publishable": True, "errors": []},
+                "errors": [],
+                "warmup": video_stage(policy.warmup_frames),
                 "measured": {
-                    "validation": {"valid": True},
+                    **measured_stage(policy.measured_frames, bitrate=policy.bitrate_validation),
                     "metrics": {
                         "end_to_end_fps": fps,
                         "processed_frames": policy.measured_frames,
                         "wall_time_sec": policy.measured_frames / fps,
-                        "nvml": {"valid": True, "memory": {"peak_delta_mib": peak_vram_mib}},
+                        "nvml": {**telemetry(), "memory": {"peak_delta_mib": peak_vram_mib}},
                         "cpu": {"average_cores": cpu_cores},
                     },
                 },
@@ -195,6 +201,15 @@ def _cuda_oom_evidence(
         manifest_path,
         {
             "status": "invalid",
+            "errors": ["Warmup process exited with code 1", "Warmup output was not created"],
+            "warmup": {
+                "returncode": 1,
+                "validation": {"valid": False, "errors": ["Warmup output was not created"]},
+                "metrics": {
+                    "wall_time_sec": 1.0,
+                    "nvml": telemetry(),
+                },
+            },
             "artifacts": {
                 "warmup_stderr": stderr_path.relative_to(root).as_posix(),
             },
@@ -209,6 +224,7 @@ def _cuda_oom_evidence(
             "benchmark_contract_version": workload["benchmark"]["contract_version"],
             "variant": "1080p",
             "parameters": {
+                "nvml_sample_interval_ms": 100,
                 **candidate.execution_profile(),
                 "frames": policy.measured_frames,
                 "warmup_frames": policy.warmup_frames,

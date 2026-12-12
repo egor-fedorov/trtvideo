@@ -188,7 +188,10 @@ def test_invalid_warmup_does_not_execute_measured_process(tmp_path: Path) -> Non
     assert manifest["errors"] == [
         "Warmup process exited with code 1",
         "Warmup output was not created",
+        "NVML sampler produced no samples",
     ]
+    assert manifest["warmup"]["metrics"]["nvml"]["valid"] is False
+    assert (tmp_path / manifest["artifacts"]["warmup_nvml_samples"]).is_file()
     assert measured_called is False
 
 
