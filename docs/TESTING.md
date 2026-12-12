@@ -414,8 +414,12 @@ explicit `Any`, and returning `Any` from typed functions are errors. The builder
 keeps native imports lazy, so CLI help and pure-Python tests still work without
 TensorRT. The profiler's reusable event tuple and summary fields retain their types;
 quality capture keeps CUDA pointers, copy calls, and FP16/FP32 host arrays typed.
-`make figures-check` regenerates benchmark SVGs in a temporary directory and
-requires byte-for-byte equality with the committed figures.
+`make figures-check` first verifies the [publication indexes](../benchmarks/README.md)
+against both JSON files for every hardware directory, including diagnostics
+not used in the plots. Only then does it regenerate SVGs in a temporary
+directory and require byte-for-byte equality with the committed figures.
+An explicit `--results-dir` without `--check` or `--all` can still render
+a standalone `tuned.json` preview when no index exists.
 
 `make check` does not rebuild the development image automatically. After
 changes to dependencies in `pyproject.toml`/`uv.lock` or to

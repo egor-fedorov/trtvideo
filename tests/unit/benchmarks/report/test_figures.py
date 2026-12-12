@@ -1,4 +1,5 @@
 import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.path import Path as PlotPath
 
+from benchmarks.scripts.report import figures
 from benchmarks.scripts.report.figures import (
     TAS_IO_ORDER,
     THEMES,
@@ -93,7 +95,30 @@ def test_sweep_keeps_only_measured_eligible_points(tuned_path: Path) -> None:
 
 @pytest.mark.parametrize("tuned_path", TUNED_RESULTS, ids=lambda path: path.parent.name)
 def test_published_figures_remain_byte_identical(tuned_path: Path) -> None:
-    assert check_figures(tuned_path.parent, tuned_path.parent / "figures") == []
+    data = load_published_data(tuned_path.parent)
+    assert check_figures(data, tuned_path.parent / "figures") == []
+
+
+@pytest.mark.parametrize("filename", ["index.json", "tuned.json", "diagnostics.json"])
+@pytest.mark.parametrize("check", [True, False])
+def test_all_validates_every_publication_before_rendering(tmp_path, monkeypatch, filename, check):
+    first, last = tmp_path / "first", tmp_path / "last"
+    for directory in (first, last):
+        directory.mkdir()
+        for path in TUNED_RESULTS[0].parent.glob("*.json"):
+            shutil.copyfile(path, directory / path.name)
+    (last / filename).unlink()
+    monkeypatch.setattr(figures, "DEFAULT_RESULTS_DIR", first)
+    monkeypatch.setattr("sys.argv", ["figures", "--all"] + (["--check"] if check else []))
+    monkeypatch.setattr(figures, "generate_figures", lambda *_: pytest.fail("rendered too soon"))
+    with pytest.raises(SystemExit, match=f"last/{filename}"):
+        figures.main()
+
+
+def test_single_directory_check_requires_index_even_when_preview_works(tas_results, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["figures", "--results-dir", str(tas_results), "--check"])
+    with pytest.raises(SystemExit, match="index.json"):
+        figures.main()
 
 
 def tas_candidate(decode: str, writer: str, fps: float) -> dict[str, Any]:
@@ -162,7 +187,7 @@ def tas_results(tmp_path: Path) -> Path:
 
 
 def test_tas_grid_has_categories_not_streams(tas_results: Path) -> None:
-    data = load_published_data(tas_results)
+    data = load_published_data(tas_results, allow_preview=True)
     panel = data.panels[0]
     assert {point.implementation for point in panel.sweep} == {"vstrt"}
     assert [(point.decode_method, point.writer) for point in panel.tas_grid] == list(TAS_IO_ORDER)
@@ -198,7 +223,7 @@ def test_tas_grid_rejects_duplicate_profiles() -> None:
 
 @pytest.mark.parametrize("theme", THEMES.values(), ids=lambda theme: theme.name)
 def test_tiny_tas_bar_label_fits_inside_panel_above_the_bar(tas_results, theme, monkeypatch):
-    data = load_published_data(tas_results)
+    data = load_published_data(tas_results, allow_preview=True)
     panel = data.panels[0]
     tiny = replace(panel.tas_grid[0], fps=0.001)
     data = replace(
@@ -234,7 +259,8 @@ def test_tas_preflight_exclusions_render_without_a_measurement(status: str) -> N
 
 
 def test_tas_figures_render_both_themes_and_actual_external_names(tas_results: Path) -> None:
-    paths = generate_figures(tas_results, tas_results / "figures")
+    data = load_published_data(tas_results, allow_preview=True)
+    paths = generate_figures(data, tas_results / "figures")
     assert len(paths) == 8
     for path in paths:
         svg = path.read_text()
@@ -245,7 +271,7 @@ def test_tas_figures_render_both_themes_and_actual_external_names(tas_results: P
             assert "vs-mlrt TensorRT streams" in svg
             assert "ffmpeg" in svg and "nelux" in svg
             assert "Selected:" in svg and "CUDA Graph off" in svg
-    assert check_figures(tas_results, tas_results / "figures") == []
+    assert check_figures(data, tas_results / "figures") == []
 
 
 def test_unsupported_participant_is_rejected(tas_results):
@@ -254,11 +280,12 @@ def test_unsupported_participant_is_rejected(tas_results):
     document["workloads"][0]["final_campaign"]["results"][-1]["implementation"] = "other"
     path.write_text(json.dumps(document))
     with pytest.raises(FigureDataError, match="Unexpected implementations"):
-        load_published_data(tas_results)
+        load_published_data(tas_results, allow_preview=True)
 
 
 def test_resource_points_keep_stages_and_graph_profiles_separate(tas_results: Path) -> None:
-    points = load_published_data(tas_results).panels[0].candidate_resources
+    data = load_published_data(tas_results, allow_preview=True)
+    points = data.panels[0].candidate_resources
     tas = [point for point in points if point.candidate_id == "tas-nvdec-nelux"]
     assert [(p.stage, p.frames, p.runs, p.cpu_cores) for p in tas] == [
         ("reconnaissance", 300, 1, 2.0),
@@ -266,7 +293,7 @@ def test_resource_points_keep_stages_and_graph_profiles_separate(tas_results: Pa
     ]
     assert all(point.winner for point in tas)
     assert all(point.profile["cuda_graph"] is True for point in tas)
-    for path in generate_figures(tas_results, tas_results / "figures"):
+    for path in generate_figures(data, tas_results / "figures"):
         if path.name.startswith("tuning-resources"):
             svg = path.read_text()
             assert "above baseline (GiB)" in svg
@@ -309,4 +336,4 @@ def test_figure_data_rejects_duplicate_campaign_participants(tas_results: Path) 
     results.append(results[-1])
     path.write_text(json.dumps(document))
     with pytest.raises(FigureDataError, match="Unexpected implementations"):
-        load_published_data(tas_results)
+        load_published_data(tas_results, allow_preview=True)
