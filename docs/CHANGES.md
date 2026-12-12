@@ -97,7 +97,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   check tools. GPU runtime and model export upgrades remain manually qualified.
 - Added an opt-in full-dependency type audit (`make build-typecheck-runtime`
   and `make typecheck-runtime`) and CPU ONNX export integration tests
-  (`make test-export-integration`). Partial native API declarations cover the
+  (`make test-export-integration`). CI runs the real exporter tests with CPU
+  PyTorch. Partial native API declarations cover the
   production CUDA/TensorRT/CV-CUDA/NVCodec frame path and TensorRT engine builder.
   Core runtime, HDR driver calls, builder, and profiler modules enforce stricter
   typing; positive and negative type-contract tests run in both environments and
@@ -106,6 +107,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- `prepare-onnx` and `compatibility-check` preserve fixed axes of partially
+  dynamic graphs. Pass `--scale N` when shapes and metadata do not establish
+  the scale; preparation no longer assumes 2x. Inconsistent graphs fail
+  before publication, and TensorRT checks the prepared dimensions at build time.
 - Video output is restricted to single-file MP4, M4V, MOV and MKV containers.
   FFmpeg preflight uses a private directory and the same explicit muxer as
   the final output, so segmented formats cannot overwrite neighboring files.

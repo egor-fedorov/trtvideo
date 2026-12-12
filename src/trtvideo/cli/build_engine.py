@@ -448,6 +448,19 @@ def build_engine(
     progress(f"  Input:  {input_tensor.name} {input_tensor.shape} {input_tensor.dtype}")
     progress(f"  Output: {output_tensor.name} {output_tensor.shape} {output_tensor.dtype}")
 
+    if preparation is not None and (factor := preparation["scale"]) is not None:
+        width, height = preparation["width"], preparation["height"]
+        if tuple(input_tensor.shape) != (1, 3, height, width) or tuple(output_tensor.shape) != (
+            1,
+            3,
+            height * factor,
+            width * factor,
+        ):
+            raise OnnxBundleError(
+                f"TensorRT dimensions {tuple(input_tensor.shape)} -> {tuple(output_tensor.shape)} "
+                f"disagree with ONNX preparation ({width}x{height}, {factor}x)"
+            )
+
     profile_shapes = validate_profile_shapes(input_tensor, min_shape, opt_shape, max_shape)
 
     if shape_has_dynamic_dims(input_tensor.shape):

@@ -102,6 +102,16 @@ def run_build(native, *, dynamic=False, timing_cache=True, color_domains=()):
     )
 
 
+def test_builder_rejects_parsed_shape_disagreeing_with_preparation(native, monkeypatch):
+    monkeypatch.setattr(
+        build_engine, "read_preparation", lambda *_: {"scale": 1, "width": 8, "height": 8}
+    )
+    with pytest.raises(ValueError, match="TensorRT dimensions.*disagree"):
+        run_build(native)
+    native.builder.build_serialized_network.assert_not_called()
+    assert not native.engine_path.exists()
+
+
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_builder_writes_engine_cache_and_unchanged_manifest_contract(native, dynamic) -> None:
     assert run_build(native, dynamic=dynamic)

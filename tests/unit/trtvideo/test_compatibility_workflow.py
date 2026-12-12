@@ -59,7 +59,7 @@ def _options(tmp_path: Path, *, source_format: str = "checkpoint") -> Compatibil
 
 def _static_contract() -> OnnxContract:
     return OnnxContract(
-        dynamic=False,
+        output_name="output",
         input_name="input",
         input_shape=(1, 3, 480, 640),
         output_shape=(1, 3, 960, 1280),
@@ -69,7 +69,7 @@ def _static_contract() -> OnnxContract:
 
 def _dynamic_contract(scale: int | None = None) -> OnnxContract:
     return OnnxContract(
-        dynamic=True,
+        output_name="output",
         input_name="input",
         input_shape=(1, 3, None, None),
         output_shape=(1, 3, None, None),
