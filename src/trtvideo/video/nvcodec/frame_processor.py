@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
-from trtvideo.video.nvcodec.surface import nv12_nhwc_view, nv12_plane_views
+from trtvideo.video.nvcodec.surface import check_nv12_frame, nv12_nhwc_view, nv12_plane_views
 
 if TYPE_CHECKING:
     import cvcuda
@@ -123,8 +123,10 @@ class NvcodecFrameProcessor:
         limited_range: bool,
     ) -> None:
         import cvcuda
+        import PyNvVideoCodec as nvc
 
         self.runtime = runtime
+        self._nv12 = nvc.Pixel_Format.NV12
         # Retain callable signatures without storing an untyped ModuleType.
         self._as_tensor = cvcuda.as_tensor
         self._convertto_into = cvcuda.convertto_into
@@ -140,6 +142,7 @@ class NvcodecFrameProcessor:
 
     def wrap_surface(self, raw_frame: DecodedFrame) -> cvcuda.Tensor:
         """Wrap a pitch-padded decoder surface as visible NV12 without a copy."""
+        check_nv12_frame(raw_frame, self._nv12, self.runtime.input_w, self.runtime.input_h)
         source = self._as_tensor(raw_frame)
         view = nv12_nhwc_view(
             source,

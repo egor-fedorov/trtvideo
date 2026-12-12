@@ -6,10 +6,9 @@ import ctypes as ct
 from typing import TYPE_CHECKING
 
 from trtvideo.runtime.cleanup import release_after
-from trtvideo.video.color import ColorContractError
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
 from trtvideo.video.nvcodec.kernel_module import CompilerUnavailable, KernelModule
-from trtvideo.video.nvcodec.surface import surface_layout
+from trtvideo.video.nvcodec.surface import check_nv12_frame, surface_layout
 
 if TYPE_CHECKING:
     import cvcuda
@@ -56,8 +55,7 @@ class FusedSdrFrameProcessor:
         self.kernels = KernelModule(runtime.stream_handle, gpu, "sdr_bt709.cu", cubin=True)
 
     def wrap_surface(self, raw_frame: DecodedFrame) -> cvcuda.Tensor:
-        if raw_frame.format != self._nv12:
-            raise ColorContractError(f"Expected native NV12 from NVDEC, got {raw_frame.format}")
+        check_nv12_frame(raw_frame, self._nv12, self.runtime.input_w, self.runtime.input_h)
         self.kernels.wait_for_decoder(raw_frame.decoder_stream_event)
         return self._as_tensor(raw_frame)
 

@@ -628,6 +628,9 @@ be published atomically and are rejected before muxing.
 Provide exactly one video track, excluding attached cover art. For multi-angle
 input, remux the desired track first. Explicitly interlaced SDR must be
 deinterlaced before processing; an unknown field order alone is not rejected.
+Use a constant frame size and pixel format. For H.264 and HEVC the CLI scans
+compressed sequence headers before decoding, even with `--max-frames`. If the
+sequence parameters change, split the input into constant-format clips first.
 
 The pipeline replaces the source video with the enhanced stream and copies every
 source audio, subtitle, data, and attachment stream without transcoding. A cover

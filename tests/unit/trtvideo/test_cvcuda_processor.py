@@ -106,10 +106,13 @@ class FakeRuntime:
 def runtime(monkeypatch):
     runtime = FakeRuntime()
     monkeypatch.setitem(sys.modules, "cvcuda", runtime.cvcuda)
+    monkeypatch.setitem(
+        sys.modules, "PyNvVideoCodec", SimpleNamespace(Pixel_Format=SimpleNamespace(NV12="NV12"))
+    )
     return runtime
 
 
-@pytest.mark.parametrize("shape", [(4, 8), (4, 8, 1)])
+@pytest.mark.parametrize("shape", [(3, 8), (3, 8, 1)])
 def test_frame_processor_wraps_padded_surface_without_copying(runtime, shape) -> None:
     processor = NvcodecFrameProcessor(
         runtime,
@@ -117,13 +120,15 @@ def test_frame_processor_wraps_padded_surface_without_copying(runtime, shape) ->
         limited_range=True,
     )
     frame = SimpleNamespace(
+        format="NV12",
+        shape=(3, 4),
         __cuda_array_interface__={
             "version": 3,
             "shape": shape,
             "typestr": "|u1",
             "data": (16384, False),
             "strides": None,
-        }
+        },
     )
 
     wrapped = processor.wrap_surface(frame)
@@ -132,6 +137,14 @@ def test_frame_processor_wraps_padded_surface_without_copying(runtime, shape) ->
     assert wrapped.shape == (1, 3, 4, 1)
     assert wrapped.strides == (24, 8, 1, 1)
     assert wrapped.layout == "NHWC"
+    assert runtime.cvcuda.calls == []
+
+
+@pytest.mark.parametrize("shape,fmt", [((3, 8), "NV12"), ((6, 4), "NV12"), ((3, 4), "P016")])
+def test_changed_decoder_format_is_rejected_before_wrapping(runtime, shape, fmt):
+    processor = NvcodecFrameProcessor(runtime, color_spec_name="bt709", limited_range=True)
+    with pytest.raises(ValueError, match="NV12"):
+        processor.wrap_surface(SimpleNamespace(format=fmt, shape=shape))
     assert runtime.cvcuda.calls == []
 
 

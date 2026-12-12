@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from trtvideo.video.nvcodec.surface import nv12_nhwc_view, nv12_plane_views
+from trtvideo.video.nvcodec.surface import nv12_nhwc_view, nv12_plane_views, surface_layout
 
 
 class FakeCudaBuffer:
@@ -42,19 +42,31 @@ def test_nv12_view_crops_pitch_padding_without_copying() -> None:
     assert view.owner[0] is source
 
 
-def test_nv12_view_rejects_surface_smaller_than_visible_frame() -> None:
+@pytest.mark.parametrize(
+    "shape,strides",
+    [
+        ((100, 100), None),
+        ((1081, 1344), None),
+        ((1080, 1280), (1279, 1)),
+        ((1080, 1280), (2560, 2)),
+        ((1080, 1280), (1280,)),
+    ],
+)
+def test_nv12_paths_reject_ambiguous_uv_offsets_and_invalid_pitch(shape, strides) -> None:
     source = FakeTensor(
         {
             "version": 3,
-            "shape": (100, 100),
+            "shape": shape,
             "typestr": np.dtype(np.uint8).str,
             "data": (123456, False),
-            "strides": None,
+            "strides": strides,
         }
     )
 
-    with pytest.raises(ValueError, match="smaller than the visible frame"):
+    with pytest.raises(ValueError, match="native"):
         nv12_nhwc_view(source, height=720, width=1280)
+    with pytest.raises(ValueError, match="native"):
+        surface_layout(source, 1280, 720, 1)
 
 
 def test_nv12_view_accepts_single_channel_hwc_surface() -> None:

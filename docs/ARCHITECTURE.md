@@ -344,6 +344,14 @@ The pipeline uses one media-preservation contract:
   requires exactly one non-cover video stream. Attached pictures are skipped
   when probing source metadata, timestamps and HDR headers. Explicitly
   interlaced SDR is rejected because the pipeline does not deinterlace;
+- H.264 and HEVC require one stable sequence parameter set (SPS). FFmpeg
+  stream-copies and filters compressed headers across the input, without a
+  CPU frame decode. Identical repetitions are fine. This conservative check
+  also applies to frame-limited runs because the native worker reads ahead
+  and can abort or retain stale dimensions on reconfiguration. HDR uses the
+  same pass for SEI. Other codecs have no SPS guard. Both SDR processors check
+  NVDEC's reported format and shape, then require exactly `height * 3 / 2`
+  surface rows before deriving the UV offset. Row pitch may exceed width;
 - quarter-turn display rotation is attached to the replacement track; pixel
   aspect ratio is signalled in both the H.264/HEVC stream and the container.
   Non-default geometry is checked on the staged output before publication;

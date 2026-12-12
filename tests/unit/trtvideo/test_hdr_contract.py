@@ -10,9 +10,10 @@ import pytest
 
 from trtvideo.models.color_domain import require_model_domain
 from trtvideo.video.hdr import HLG, PQ, hdr_contract
-from trtvideo.video.hevc_hdr import StaticHdr, _headers, _record, _sei, with_static_sei
+from trtvideo.video.hevc_hdr import StaticHdr, _record, _sei, with_static_sei
 from trtvideo.video.metadata import VideoMetadata
 from trtvideo.video.output.hdr_track import write_hdr_packet
+from trtvideo.video.sequence import _headers
 
 INFO = VideoMetadata(
     320,

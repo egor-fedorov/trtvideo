@@ -57,6 +57,7 @@ from trtvideo.video.probe import (
     validate_decoded_start,
     validate_video_clock,
 )
+from trtvideo.video.sequence import check_sequence
 
 if TYPE_CHECKING:
     import cvcuda
@@ -113,6 +114,7 @@ class NvcodecPipeline:
         except (
             ColorContractError,
             MediaPreservationError,
+            OSError,
             ProcessReportingError,
             EngineError,
             VideoProbeError,
@@ -154,6 +156,8 @@ class NvcodecPipeline:
                 self.config.gpu_id, self.config.codec, ten_bit=self._hdr.mode == "preserve"
             )
             self._static_hdr = inspect_hdr(self.config.input_path, info.stream_side_data)
+        else:
+            check_sequence(self.config.input_path, info.codec_name)
         self._total_frames = self.config.max_frames if self.config.max_frames > 0 else None
         if self._total_frames is not None and info.nb_frames > 0:
             self._total_frames = min(self._total_frames, info.nb_frames)

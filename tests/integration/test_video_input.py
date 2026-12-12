@@ -17,6 +17,7 @@ from trtvideo.video.probe import (
     probe_video,
     validate_decoded_start,
 )
+from trtvideo.video.sequence import check_sequence
 
 pytestmark = pytest.mark.docker
 
@@ -68,6 +69,59 @@ def test_interlaced_sdr_rejected_before_inference(tmp_path):
     _assert_rejected(source, "Interlaced SDR")
 
 
+@pytest.mark.parametrize("codec", ["h264", "hevc"])
+@pytest.mark.parametrize("second", ["320x192", "448x256", "256x160"])
+def test_sdr_checks_repeated_sequence_headers_before_nvdec(tmp_path, codec, second):
+    source = tmp_path / "joined.mkv"
+    parts = [tmp_path / "first.ts", tmp_path / "second.ts"]
+    encoder = (
+        ["libx264"]
+        if codec == "h264"
+        else ["libx265", "-x265-params", "pools=none:frame-threads=1:log-level=error"]
+    )
+    for i, size in enumerate(("320x192", second)):
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc2=s={size}:r=25:d=0.4",
+                "-c:v",
+                *encoder,
+                "-bf",
+                "0",
+                "-muxdelay",
+                "0",
+                "-output_ts_offset",
+                str(i * 0.4),
+                parts[i],
+            ],
+            check=True,
+        )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            f"concat:{parts[0]}|{parts[1]}",
+            "-map",
+            "0:v",
+            "-c",
+            "copy",
+            source,
+        ],
+        check=True,
+    )
+    if second == "320x192":
+        check_sequence(source, codec)
+    else:
+        _assert_rejected(source, "Changing .* sequence parameters")
+
+
 def _assert_rejected(source: Path, reason: str) -> None:
     engine, output = source.with_suffix(".engine"), source.with_name("out.mp4")
     engine.touch()
@@ -98,6 +152,7 @@ def test_vfr_rate_control_uses_average_not_timestamp_grid(tmp_path):
 def test_truncated_mp4_does_not_stretch_last_decoded_frame(tmp_path):
     for path in make_truncated_clips(tmp_path):
         info = probe_video(path)
+        check_sequence(path, info.codec_name)
         assert info.nb_frames == 12
         step = Fraction(1, 24) / info.time_base
         assert step.denominator == 1

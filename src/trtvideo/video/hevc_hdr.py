@@ -7,13 +7,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from tempfile import TemporaryFile
-from typing import IO, Any
+from typing import Any
 
 from trtvideo.video.color import ColorContractError
+from trtvideo.video.sequence import START_CODE, check_sequence
 
-_START = re.compile(b"\x00\x00(?:\x00)?\x01")
-_MAX_HEADER = 8 * 1024 * 1024
 MDCV, CLL = 137, 144
 
 
@@ -30,20 +28,6 @@ class StaticHdr:
         if self.mastering:
             return min(10000.0, struct.unpack_from(">I", self.mastering, 16)[0] / 10000)
         return 1000.0
-
-
-def _headers(stream: IO[bytes]) -> Iterator[bytes]:
-    pending = b""
-    while chunk := stream.read(65536):
-        parts = _START.split(pending + chunk)
-        for part in parts[:-1]:
-            if nal := part.rstrip(b"\0"):
-                yield nal
-        pending = parts[-1]
-        if len(pending) > _MAX_HEADER:
-            raise ColorContractError("Unreasonably large HEVC header")
-    if nal := pending.rstrip(b"\0"):
-        yield nal
 
 
 def _sei(nal: bytes) -> Iterator[tuple[int, bytes]]:
@@ -143,61 +127,22 @@ def inspect_hdr(path: Path, side: tuple[dict[str, Any], ...] = ()) -> StaticHdr:
         int(value)
         for value in re.findall(rb"\btransfer_characteristics\s+[01]+\s+=\s+(\d+)", trace.stderr)
     }
-    sps = None
-    command = [
-        "ffmpeg",
-        "-nostdin",
-        "-v",
-        "error",
-        "-i",
-        str(path),
-        "-map",
-        "0:V:0",
-        "-c:v",
-        "copy",
-        "-bsf:v",
-        "hevc_mp4toannexb,filter_units=pass_types=33|39|40|62|63",
-        "-f",
-        "hevc",
-        "pipe:1",
-    ]
-    with (
-        TemporaryFile() as errors,
-        subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as p,
-    ):
-        assert p.stdout is not None
-        try:
-            for nal in _headers(p.stdout):
-                kind = (nal[0] >> 1) & 63
-                if kind == 33:
-                    if sps is not None and nal != sps:
-                        raise ColorContractError(
-                            "Changing HEVC sequence parameters are unsupported for HDR"
-                        )
-                    sps = nal
-                elif kind in (62, 63):
+
+    def inspect_metadata(kind: int, nal: bytes) -> None:
+        if kind in (62, 63):
+            raise ColorContractError("Dolby Vision or nonstandard HEVC metadata is unsupported")
+        if kind in (39, 40):
+            for payload_type, data in _sei(nal):
+                if payload_type in (MDCV, CLL):
+                    _record(records, payload_type, data)
+                elif payload_type == 4 and data.startswith(b"\xb5\x00\x3c\x00\x01\x04"):
+                    raise ColorContractError("Dynamic HDR10+ metadata is unsupported")
+                elif payload_type == 147 and (len(data) != 1 or transfer_codes != {data[0]}):
                     raise ColorContractError(
-                        "Dolby Vision or nonstandard HEVC metadata is unsupported"
+                        "Alternative transfer characteristics conflict with the HEVC SPS"
                     )
-                elif kind in (39, 40):
-                    for payload_type, data in _sei(nal):
-                        if payload_type in (MDCV, CLL):
-                            _record(records, payload_type, data)
-                        elif payload_type == 4 and data.startswith(b"\xb5\x00\x3c\x00\x01\x04"):
-                            raise ColorContractError("Dynamic HDR10+ metadata is unsupported")
-                        elif payload_type == 147 and (
-                            len(data) != 1 or transfer_codes != {data[0]}
-                        ):
-                            raise ColorContractError(
-                                "Alternative transfer characteristics conflict with the HEVC SPS"
-                            )
-        finally:
-            p.stdout.close()
-        if p.wait() or not sps:
-            errors.seek(0)
-            raise ColorContractError(
-                f"Cannot inspect HEVC headers: {errors.read(2048).decode(errors='replace')}"
-            )
+
+    check_sequence(path, "hevc", hdr_metadata=inspect_metadata)
     return StaticHdr(
         records.get(MDCV), struct.unpack(">HH", records[CLL]) if CLL in records else None
     )
@@ -224,7 +169,7 @@ def with_static_sei(packet: bytes, metadata: StaticHdr) -> bytes:
             zeroes = 0
         escaped.append(byte)
         zeroes = zeroes + 1 if byte == 0 else 0
-    for start in _START.finditer(packet):
+    for start in START_CODE.finditer(packet):
         if start.end() < len(packet) and ((packet[start.end()] >> 1) & 63) < 32:
             i = start.start()
             return packet[:i] + b"\x00\x00\x00\x01\x4e\x01" + escaped + packet[i:]

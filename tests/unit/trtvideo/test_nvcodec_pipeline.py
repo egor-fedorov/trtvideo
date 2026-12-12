@@ -32,6 +32,18 @@ def test_sdr_rejects_only_explicit_interlacing(tmp_path, order):
             pipeline._validate_video_input(info)
 
 
+def test_missing_ffmpeg_during_header_scan_is_a_pipeline_error(tmp_path, monkeypatch):
+    config = ProcessConfig(tmp_path / "engine", tmp_path / "input.mp4", tmp_path / "out.mp4")
+    config.input_path.touch()
+    config.engine_path.touch()
+    info = replace(INFO, codec_name="h264", start_pts=0)
+    monkeypatch.setattr(nvcodec, "probe_video", lambda path: info)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(PipelineError, match="ffmpeg"):
+        nvcodec.NvcodecPipeline(config).run()
+    assert not config.output_path.exists()
+
+
 def test_progress_not_replaced_on_missing_engine_or_late_input_alias(tmp_path):
     log = tmp_path / "progress.jsonl"
     log.write_bytes(b"previous")

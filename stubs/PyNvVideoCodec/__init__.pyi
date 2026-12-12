@@ -66,6 +66,7 @@ def GetDecoderCaps(*, gpuid: int, codec: cudaVideoCodec, bitdepth: int) -> dict[
 
 class DecodedFrame:
     format: Pixel_Format
+    shape: tuple[int, ...]
     decoder_stream_event: int
     def getPTS(self) -> int: ...
     def __dlpack__(self, stream: int | None = None) -> object: ...
