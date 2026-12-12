@@ -43,8 +43,8 @@ def test_static_engine_contract_checks_onnx_and_bindings(tmp_path: Path) -> None
         "model_sha256": hashlib.sha256(b"canonical onnx").hexdigest(),
         "io_precision": "fp32",
         "input_profile": None,
-        "input": {"shape": [1, 3, 1080, 1920]},
-        "output": {"shape": [1, 3, 2160, 3840]},
+        "input": {"shape": [1, 3, 1080, 1920], "dtype": "DataType.FLOAT"},
+        "output": {"shape": [1, 3, 2160, 3840], "dtype": "DataType.FLOAT"},
     }
 
     validate_static_engine_contract(sidecar, manifest(), "1080p", onnx_path)

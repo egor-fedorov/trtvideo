@@ -20,6 +20,9 @@ def _expectation() -> TensorReportExpectation:
         contract_version=3,
         input_sha256="input",
         onnx_sha256="onnx",
+        frame_indices=[0],
+        tensor_shapes={"input": [3, 1, 1], "output": [3, 2, 2]},
+        output_thresholds={},
         comparisons=(
             TensorComparisonExpectation(
                 implementation="vs-mlrt",
@@ -54,6 +57,7 @@ def _report(*, document_type: str, status: str, acceptance_gate: bool) -> dict[s
         "status": status,
         "publishable": True,
         "acceptance_gate": acceptance_gate,
+        "frame_indices": [0],
         "contract_version": 3,
         "workload_id": "workload-v1",
         "variant": "1080p",

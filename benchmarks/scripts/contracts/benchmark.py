@@ -9,6 +9,7 @@ from typing import Any
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_object
 
+BITRATE_TOLERANCE = 0.10
 INCOMPLETE_MP4 = "MP4 output was not completed"
 
 
@@ -109,7 +110,7 @@ def output_contract(
         "has_b_frames": 0,
         "gop_frames": _fps_numerator(manifest["clip"]["fps"]),
         "target_bitrate_mbps": output["bitrate_mbps"] if enforce_bitrate else None,
-        "bitrate_tolerance": 0.10,
+        "bitrate_tolerance": BITRATE_TOLERANCE,
         "require_monotonic_pts": True,
         "require_monotonic_dts": True,
     }

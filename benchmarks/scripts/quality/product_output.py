@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.environment import relative_artifact_path, sha256_file
 
 REPORT_SCHEMA_VERSION = 1
@@ -38,9 +39,39 @@ class ProductOutputThresholds:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ProductOutputError(f"Invalid product-output thresholds: {exc}") from exc
-        if thresholds.psnr_min_db <= 0 or not 0 < thresholds.ssim_min <= 1:
+        if (
+            not math.isfinite(thresholds.psnr_min_db)
+            or thresholds.psnr_min_db <= 0
+            or not 0 < thresholds.ssim_min <= 1
+        ):
             raise ProductOutputError("Invalid product-output threshold range")
         return thresholds
+
+    def evaluate(self, metrics: dict[str, Any], *, frames: int) -> list[str]:
+        """Distinguish malformed evidence from a genuine quality disqualification."""
+        for name in ("psnr", "ssim"):
+            metric = metrics.get(name)
+            if (
+                not isinstance(metric, dict)
+                or not is_integer(metric.get("frames"))
+                or metric["frames"] != frames
+            ):
+                raise ProductOutputError(f"Invalid {name} comparison frame count")
+        psnr = metrics["psnr"]
+        db = psnr.get("average_db")
+        ssim = metrics["ssim"].get("all")
+        if psnr.get("exact") is True and "average_db" in psnr and db is None and ssim == 1:
+            db = math.inf
+        elif psnr.get("exact") is not False or not is_finite_number(db):
+            raise ProductOutputError("Invalid PSNR or exact-match representation")
+        if not is_finite_number(ssim) or not -1 <= ssim <= 1:
+            raise ProductOutputError("Invalid SSIM")
+        errors = []
+        if db < self.psnr_min_db:
+            errors.append(f"PSNR must be >= {self.psnr_min_db:g} dB, got {db:g} dB")
+        if ssim < self.ssim_min:
+            errors.append(f"SSIM must be >= {self.ssim_min:g}, got {ssim:g}")
+        return errors
 
     def as_dict(self) -> dict[str, float]:
         return {
@@ -419,13 +450,7 @@ def compare_product_outputs(
             expected_frames=reference.frames,
             root=root,
         )
-        psnr, ssim = metrics["psnr"], metrics["ssim"]
-        errors = []
-        psnr_value = math.inf if psnr["exact"] else float(psnr["average_db"])
-        if psnr_value < thresholds.psnr_min_db:
-            errors.append(f"PSNR must be >= {thresholds.psnr_min_db:g} dB, got {psnr_value:g} dB")
-        if float(ssim["all"]) < thresholds.ssim_min:
-            errors.append(f"SSIM must be >= {thresholds.ssim_min:g}, got {ssim['all']:g}")
+        errors = thresholds.evaluate(metrics, frames=reference.frames)
         crop_artifacts[candidate.product] = generate_visual_crops(
             candidate,
             output_dir=output_dir / "crops" / candidate_key,

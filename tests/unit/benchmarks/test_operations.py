@@ -44,6 +44,8 @@ def test_measured_command(tmp_path, commands, who):
     assert ("--network" in cmd) == (who == "tas")
     assert "TRTVIDEO_IMAGE_ID=sha256:test" in cmd and "TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS" in cmd
     assert cmd[cmd.index("--engine") + 1] == "/app/" + job.model(who)
+    if who == "trtexec":
+        assert cmd[cmd.index("--onnx") + 1] == "/app/" + job.onnx
     assert cmd[cmd.index("--gpu-id") + 1] == "2"
     assert cmd[cmd.index("--frames") + 1 :] == ["120", *job.options(who)]
     assert f"benchmarks.scripts.runners.{who}" in cmd

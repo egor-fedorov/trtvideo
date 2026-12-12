@@ -11,6 +11,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
+
 
 class NvmlError(RuntimeError):
     """Raised when required NVML metrics are unavailable."""
@@ -80,17 +82,71 @@ def decode_throttle_reasons(nvml: ModuleType, mask: int | None) -> tuple[str, ..
     return tuple(sorted(reasons))
 
 
+MAX_GAP_INTERVALS = 5
+
+
+def valid_sampling_window(
+    nvml: Any, interval_ms: object, *, oom_wall_sec: float | None = None
+) -> bool:
+    """Recheck stored coverage. Only the OOM detector may accept a missed first tick."""
+    if not isinstance(nvml, dict) or not is_integer(interval_ms) or interval_ms <= 0:
+        return False
+    reasons = nvml.get("throttle_reasons")
+    gap = nvml.get("max_sample_gap_ms")
+    count = nvml.get("sample_count")
+    if (
+        not isinstance(reasons, list)
+        or any(not isinstance(v, str) or v in _INVALID_THROTTLE_REASONS for v in reasons)
+        or not is_finite_number(gap)
+        or not 0 < gap <= MAX_GAP_INTERVALS * interval_ms
+        or not is_integer(count)
+    ):
+        return False
+    errors = nvml.get("errors")
+    if nvml.get("valid") is True:
+        return count >= 3 and errors == [] and not nvml.get("clean_boundaries_only")
+    return (
+        oom_wall_sec is not None
+        and 0 < oom_wall_sec * 1000 < interval_ms
+        and nvml.get("valid") is False
+        and count == 2
+        and nvml.get("clean_boundaries_only") is True
+        and isinstance(errors, list)
+        and all(isinstance(e, str) for e in errors)
+        and set(errors) == BOUNDARY_ONLY_ERRORS
+    )
+
+
+def _complete_sample(sample: NvmlSample) -> bool:
+    return (
+        is_finite_number(sample.power_w)
+        and sample.power_w >= 0
+        and is_finite_number(sample.memory_used_mib)
+        and sample.memory_used_mib >= 0
+        and is_finite_number(sample.power_limit_w)
+        and sample.power_limit_w > 0
+        and is_integer(sample.gpu_utilization_percent)
+        and 0 <= sample.gpu_utilization_percent <= 100
+        and is_integer(sample.compute_process_count)
+        and sample.compute_process_count >= 0
+        and is_integer(sample.graphics_process_count)
+        and sample.graphics_process_count >= 0
+        and sample.throttle_reasons is not None
+    )
+
+
 def summarize_samples(
     samples: list[NvmlSample],
     *,
     wall_time_sec: float,
     frames: int,
+    sample_interval_ms: int = 100,
     max_compute_processes: int = 1,
     max_graphics_processes: int = 0,
 ) -> dict[str, Any]:
     """Integrate power and summarize external GPU state for one measured process."""
     errors: list[str] = []
-    if wall_time_sec <= 0:
+    if not is_finite_number(wall_time_sec) or wall_time_sec <= 0:
         errors.append("wall_time_sec must be greater than zero")
     if frames <= 0:
         errors.append("frames must be greater than zero")
@@ -100,38 +156,40 @@ def summarize_samples(
         errors.append("NVML sampler produced no samples")
         return {"valid": False, "errors": errors, "sample_count": 0}
 
-    ordered = sorted(samples, key=lambda sample: sample.relative_sec)
-    before_start = [sample for sample in ordered if sample.relative_sec <= 0]
-    after_end = [sample for sample in ordered if sample.relative_sec >= wall_time_sec]
-    interior = [sample for sample in ordered if 0 < sample.relative_sec < wall_time_sec]
+    if not is_integer(sample_interval_ms) or sample_interval_ms <= 0:
+        errors.append("Invalid NVML sampling interval")
+    if not all(is_finite_number(s.relative_sec) for s in samples):
+        errors.append("Invalid NVML timestamp")
+    if errors:
+        return {"valid": False, "errors": errors, "sample_count": len(samples)}
+
+    before_start = [s for s in samples if s.relative_sec <= 0]
+    after_end = [s for s in samples if s.relative_sec >= wall_time_sec]
+    interior = [s for s in samples if 0 < s.relative_sec < wall_time_sec]
     observed = before_start[-1:] + interior + after_end[:1]
-    observed_times = sorted({sample.relative_sec for sample in observed})
-    bounded = list(interior)
-    if before_start:
-        bounded.insert(0, replace(before_start[-1], relative_sec=0.0))
-    elif ordered:
-        bounded.insert(0, replace(ordered[0], relative_sec=0.0))
-    if after_end:
-        bounded.append(replace(after_end[0], relative_sec=wall_time_sec))
-    elif ordered:
-        bounded.append(replace(ordered[-1], relative_sec=wall_time_sec))
-    if not bounded:
-        bounded = [ordered[0]]
+    observed_times = sorted({s.relative_sec for s in observed})
+    if any(b.relative_sec <= a.relative_sec for a, b in zip(samples, samples[1:], strict=False)):
+        errors.append("NVML timestamps must be strictly increasing")
+    if not before_start or not after_end:
+        errors.append("NVML samples do not cover the measurement boundaries")
+    # Check actual timestamps before clipping integration endpoints to the process.
+    max_gap_ms = max(
+        (1000 * (b - a) for a, b in zip(observed_times, observed_times[1:], strict=False)),
+        default=None,
+    )
+    if max_gap_ms is not None and max_gap_ms > MAX_GAP_INTERVALS * sample_interval_ms:
+        errors.append(f"NVML sample gap exceeds {MAX_GAP_INTERVALS} sampling intervals")
+    if not all(_complete_sample(s) for s in observed):
+        errors.append("Incomplete or invalid NVML power, memory, utilization or isolation data")
+    covered = not errors and bool(interior)
+    bounded = [
+        replace(s, relative_sec=min(max(0.0, s.relative_sec), wall_time_sec)) for s in observed
+    ]
 
     power_samples = [sample for sample in bounded if sample.power_w is not None]
     memory_samples = [sample for sample in bounded if sample.memory_used_mib is not None]
-    sufficient_power = len({s.relative_sec for s in observed if s.power_w is not None}) >= 2
-    if not sufficient_power:
-        errors.append("NVML power sampling requires at least two distinct observed power samples")
     if not any(s.power_w is not None for s in interior):
         errors.append(_NO_INTERIOR_POWER)
-        sufficient_power = False
-    if bounded[0].power_w is None or bounded[-1].power_w is None:
-        errors.append("NVML power readings do not cover the measurement boundaries")
-        sufficient_power = False
-    if not memory_samples:
-        errors.append("NVML memory usage is unavailable")
-
     energy_j = 0.0
     for previous, current in zip(power_samples, power_samples[1:], strict=False):
         elapsed = current.relative_sec - previous.relative_sec
@@ -148,7 +206,7 @@ def summarize_samples(
             for sample in memory_samples
             if sample.memory_used_mib is not None
         )
-        if memory_samples
+        if covered and memory_samples
         else None
     )
     peak_delta = (
@@ -260,18 +318,17 @@ def summarize_samples(
         "valid": not errors,
         "errors": errors,
         "sample_count": len(observed),
+        "max_sample_gap_ms": max_gap_ms,
         "sample_interval_observed_ms": (
             1000 * (observed_times[-1] - observed_times[0]) / (len(observed_times) - 1)
             if len(observed_times) > 1
             else None
         ),
         "power": {
-            "average_w": energy_j / wall_time_sec
-            if sufficient_power and wall_time_sec > 0
-            else None,
+            "average_w": energy_j / wall_time_sec if covered else None,
             "peak_w": max(powers, default=None),
-            "energy_j": energy_j if sufficient_power else None,
-            "joules_per_frame": energy_j / frames if sufficient_power and frames > 0 else None,
+            "energy_j": energy_j if covered else None,
+            "joules_per_frame": energy_j / frames if covered else None,
             "power_cap_observed": "sw_power_cap" in throttle_reasons,
             "limit_w": power_limits[0] if len(power_limits) == 1 else None,
         },

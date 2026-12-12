@@ -243,6 +243,13 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Model manifests reject non-integer tensor dimensions, and media validation no
   longer treats fractional or boolean packet timestamps as integer ticks.
 - `build-engine` now explains before compiling a dynamic profile that video processing requires a static engine. Dynamic profiles remain available for other TensorRT consumers.
+- Benchmark aggregation rechecks process timing, media, NVML and quality
+  evidence instead of trusting reported status and FPS. New measurements
+  require complete NVML coverage with no gap over five sampling intervals.
+  Warmup OOM classification now requires independent telemetry and excludes
+  timeouts and unrelated validation failures. New `trtexec` diagnostics bind
+  each engine to the workload ONNX and retain the metadata for publication.
+  Previously published snapshots are unchanged.
 - Tuned confirmation excludes a candidate with verified excessive spread
   without aborting healthy alternatives. A proven OOM in the CUDA Graph
   probe or before the first in-process NVML sample is retained without an FPS

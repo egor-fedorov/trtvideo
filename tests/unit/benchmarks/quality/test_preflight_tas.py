@@ -70,8 +70,8 @@ def context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[argparse.N
             {
                 "engine_sha256": sha256_file(engine),
                 "model_sha256": sha256_file(onnx),
-                "input": {"shape": [1, 3, 2, 2]},
-                "output": {"shape": [1, 3, 4, 4]},
+                "input": {"shape": [1, 3, 2, 2], "dtype": "DataType.FLOAT"},
+                "output": {"shape": [1, 3, 4, 4], "dtype": "DataType.FLOAT"},
                 "io_precision": "fp32",
                 "input_profile": None,
                 "adapter_sha256": digest.hexdigest(),
@@ -346,6 +346,7 @@ def _gate_files(
                 stats = _file(product_dir / implementation / f"{name}.stats")
                 log = _file(product_dir / implementation / f"{name}.log")
                 metrics[name] = {
+                    "frames": 1000,
                     "stats_path": str(stats.relative_to(root)),
                     "stats_sha256": sha256_file(stats),
                     "ffmpeg_log": str(log.relative_to(root)),

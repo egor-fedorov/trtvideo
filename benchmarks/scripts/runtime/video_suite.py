@@ -21,7 +21,12 @@ from benchmarks.scripts.runtime.lifecycle import (
     median_detailed_phase_intervals,
     summarize_lifecycle,
 )
-from benchmarks.scripts.runtime.nvml import NvmlSampler, summarize_samples, write_samples
+from benchmarks.scripts.runtime.nvml import (
+    NvmlSample,
+    NvmlSampler,
+    summarize_samples,
+    write_samples,
+)
 from benchmarks.scripts.runtime.process import ProcessResult as ProcessResult
 from benchmarks.scripts.runtime.suite import (
     RunExecutor,
@@ -164,6 +169,30 @@ def _cleanup_output(path: Path, *, keep: bool) -> None:
         path.unlink()
 
 
+def _stage_telemetry(
+    spec: VideoRunSpec,
+    sampler: NvmlSampler,
+    result: ProcessResult,
+    samples: list[NvmlSample],
+    path: Path,
+    frames: int,
+) -> tuple[float, dict[str, Any]]:
+    wall = (result.process_finished_ns - result.process_started_ns) / 1e9
+    relative = sampler.samples_relative_to(samples, result.process_started_ns / 1e9)
+    write_samples(path, relative)
+    summary = summarize_samples(
+        relative,
+        wall_time_sec=wall,
+        frames=frames,
+        sample_interval_ms=spec.manifest_fields["parameters"].get("nvml_sample_interval_ms", 100),
+        max_compute_processes=spec.max_compute_processes,
+        max_graphics_processes=spec.max_graphics_processes,
+    )
+    if result.returncode and "power" in summary:
+        summary["power"]["joules_per_frame"] = None
+    return wall, summary
+
+
 def run_video_measurement(
     spec: VideoRunSpec,
     *,
@@ -187,7 +216,11 @@ def run_video_measurement(
         "errors": [],
     }
 
-    warmup_result = spec.warmup.execute(paths.warmup_stdout, paths.warmup_stderr)
+    sampler.start(time.perf_counter())
+    try:
+        warmup_result = spec.warmup.execute(paths.warmup_stdout, paths.warmup_stderr)
+    finally:
+        warmup_samples = sampler.stop()
     if warmup_result.timeout_seconds is not None:
         return _record_timeout(manifest, paths.manifest, "warmup", warmup_result)
     warmup_validation = _validate_existing_output(
@@ -205,6 +238,15 @@ def run_video_measurement(
     if not warmup_validation.get("valid"):
         manifest["errors"].extend(warmup_validation.get("errors", []))
     if manifest["errors"]:
+        path = paths.run_dir / "warmup.nvml.samples.jsonl"
+        wall, nvml = _stage_telemetry(
+            spec, sampler, warmup_result, warmup_samples, path, spec.warmup_frames
+        )
+        manifest["artifacts"]["warmup_nvml_samples"] = relative_artifact_path(path, root)
+        manifest["warmup"]["metrics"] = {"wall_time_sec": wall, "nvml": nvml}
+        if paths.warmup_output.is_file():
+            manifest["warmup"]["output"] = asset_record("output", paths.warmup_output, root)
+        manifest["errors"].extend(nvml["errors"])
         manifest["status"] = "invalid"
         write_json(paths.manifest, manifest)
         return manifest
@@ -220,28 +262,16 @@ def run_video_measurement(
     finally:
         cpu_after = snapshot_child_cpu()
         samples = sampler.stop()
-    wall_time_sec = (
-        measured_result.process_finished_ns - measured_result.process_started_ns
-    ) / 1_000_000_000
-    relative_samples = sampler.samples_relative_to(
-        samples,
-        measured_result.process_started_ns / 1_000_000_000,
+    wall_time_sec, nvml_summary = _stage_telemetry(
+        spec, sampler, measured_result, samples, paths.nvml_samples, spec.frames
     )
+    if measured_result.timeout_seconds is not None:
+        return _record_timeout(manifest, paths.manifest, "measured", measured_result)
     cpu_summary = summarize_child_cpu(
         cpu_before,
         cpu_after,
         wall_time_sec=wall_time_sec,
     ).as_dict()
-    write_samples(paths.nvml_samples, relative_samples)
-    if measured_result.timeout_seconds is not None:
-        return _record_timeout(manifest, paths.manifest, "measured", measured_result)
-    nvml_summary = summarize_samples(
-        relative_samples,
-        wall_time_sec=wall_time_sec,
-        frames=spec.frames,
-        max_compute_processes=spec.max_compute_processes,
-        max_graphics_processes=spec.max_graphics_processes,
-    )
     measured_validation = _validate_existing_output(
         paths.measured_output,
         spec.measured_contract,
@@ -269,8 +299,10 @@ def run_video_measurement(
         "returncode": measured_result.returncode,
         "metrics": {
             "wall_time_sec": wall_time_sec,
-            "end_to_end_fps": spec.frames / wall_time_sec if wall_time_sec > 0 else None,
-            "processed_frames": spec.frames,
+            "end_to_end_fps": spec.frames / wall_time_sec
+            if wall_time_sec > 0 and not measured_result.returncode
+            else None,
+            "processed_frames": spec.frames if not measured_result.returncode else None,
             "cpu": cpu_summary,
             "lifecycle": lifecycle_summary,
             "nvml": nvml_summary,

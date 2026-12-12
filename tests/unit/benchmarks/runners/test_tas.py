@@ -416,7 +416,9 @@ def test_tas_suite_uses_common_accounting_and_validates_runtime_outside_timing(
     assert summary["status"] == "valid"
     assert summary["statistics"]["median_fps"] == 1.0
     assert events == [
+        "start",
         "execute:warmup.mp4",
+        "stop",
         "validate:warmup.mp4",
         "start",
         "execute:output.mp4",
@@ -448,7 +450,7 @@ def test_tas_suite_rejects_successful_process_without_engine_reuse(
     assert summary["status"] == "invalid"
     assert any("engine_reused" in error for error in manifest["errors"])
     if invalid == "warmup.mp4":
-        assert events == ["execute:warmup.mp4", "validate:warmup.mp4"]
+        assert events == ["start", "execute:warmup.mp4", "stop", "validate:warmup.mp4"]
     else:
         assert (config.output_dir / "run-01/output.mp4").is_file()
 

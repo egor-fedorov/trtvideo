@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -28,7 +27,7 @@ from benchmarks.scripts.quality.model_space import (
     TensorThresholds,
     evaluate_metrics,
 )
-from benchmarks.scripts.quality.product_output import OutputEvidence
+from benchmarks.scripts.quality.product_output import OutputEvidence, ProductOutputThresholds
 from benchmarks.scripts.runtime.environment import probe_hardware_environment, sha256_file
 from benchmarks.scripts.workflow import operations
 from benchmarks.scripts.workloads.manifest import (
@@ -490,20 +489,9 @@ def _product_gate(
                 ("ffmpeg_log", "ffmpeg_log_sha256"),
             ):
                 _verify_record({"path": metric[path_key], "sha256": metric[hash_key]}, root)
-        psnr = (
-            math.inf
-            if metrics["psnr"].get("exact") is True
-            else float(metrics["psnr"]["average_db"])
+        errors = ProductOutputThresholds.from_dict(thresholds).evaluate(
+            metrics, frames=evidence.frames
         )
-        ssim = float(metrics["ssim"]["all"])
-        _require(
-            not math.isnan(psnr) and math.isfinite(ssim), "Product quality metrics are not finite"
-        )
-        errors = []
-        if psnr < thresholds["psnr_min_db"]:
-            errors.append(f"PSNR must be >= {thresholds['psnr_min_db']:g} dB, got {psnr:g} dB")
-        if ssim < thresholds["ssim_min"]:
-            errors.append(f"SSIM must be >= {thresholds['ssim_min']:g}, got {ssim:g}")
         _require(
             entry.get("errors") == errors
             and entry.get("status") == ("invalid" if errors else "valid"),

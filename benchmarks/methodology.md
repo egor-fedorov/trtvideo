@@ -206,7 +206,12 @@ and stderr SHA256 are retained in `search-state.json`; the selector independentl
 revalidates the profile, stage policy, artifact paths, and OOM signature. Valid
 stream counts before a directly encountered ceiling must be contiguous. When an
 early-stop sentinel reaches the ceiling, the preceding decline must still satisfy
-the declared patience rule. If the measured process exits before one sampling
+the declared patience rule. A CUDA error must come from the failing process,
+not a successful warmup or another stage. Both warmup and measurement are
+sampled separately. A failed warmup retains its own NVML trace and summary;
+successful warmup samples never enter the measurement. Timeouts, independent
+validation failures and unverified isolation are not memory ceilings.
+If either process exits before one sampling
 interval elapses, its own hashed CUDA OOM stderr can still establish a ceiling
 when complete, clean NVML readings bracket the process and only the in-process
 readings are missing. A missing output, an unfinished MP4, or a decodable prefix
@@ -486,7 +491,13 @@ quality. The campaign aggregator verifies all three reports against the
 measured workload, input, ONNX, and engine hashes, as well as exact image IDs,
 clean repository revision, and tensor-quality contract version. For
 product-output evidence it reloads the original run manifests rather than
-trusting only report metadata. A stable campaign becomes publishable only when
+trusting only report metadata. It rechecks both exit codes, media validation,
+the bitrate contract and GPU telemetry, and recomputes FPS from completed frames
+and process wall time. It checks the tensor stages, dimensions and element
+counts for each selected frame, applies the inference limits again and verifies
+both MP4 metrics over the full clip. Exact matches use `exact: true` and a JSON
+`null` PSNR, not a non-finite number. Preprocessing remains diagnostic only.
+A stable campaign becomes publishable only when
 inference and product-output gates are valid, preprocessing evidence is
 complete, and every referenced artifact is unchanged.
 
@@ -650,6 +661,11 @@ Comparative tables contain:
 
 `trtexec` QPS is published separately as an inference-only ceiling and is not
 combined with a product campaign from another revision or execution contract.
+The workflow supplies the canonical FP16 ONNX path. Before GPU initialization,
+the runner checks the engine and ONNX hashes, asset lock, static input and
+output dimensions and FP32 bindings. Keep the suite's `engine.json` and
+`assets.json` with its raw run manifests. Publication verifies these copies
+against the workload and recorded hashes without requiring model binaries.
 
 One representative run includes an Nsight Systems trace for checking H2D/D2H
 copies, stream gaps, CPU waits, PCIe traffic, and NVDEC/TensorRT/NVENC overlap.
@@ -695,9 +711,14 @@ session rather than reusing preflight or search results.
 
 ## Validity And Success
 
-Power integration requires at least two actual power readings at distinct
-times, including at least one strictly inside the measured process. Extending
-a reading to a process boundary does not create a sample. GPU utilization is
+Measurements require a sample at or before process start, one at or after exit,
+and at least one strictly inside the process. Every sample in this window must
+report power, power limit, VRAM, GPU utilization, both process counts and the
+throttle mask. Real timestamps must increase. A gap above five nominal intervals
+(500 ms at the default 100 ms cadence) invalidates the run. The maximum gap
+is recorded before clipping timestamps for integration. Missing coverage cannot
+establish energy or peak VRAM, even if the boundary readings agree.
+GPU utilization is
 the time-weighted trapezoidal mean of readings within the process lifetime,
 holding the nearest in-process value to each edge; post-exit idle readings
 are not utilization measurements for the process. Isolation and baseline VRAM

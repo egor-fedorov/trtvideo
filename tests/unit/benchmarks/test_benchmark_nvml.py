@@ -70,6 +70,44 @@ def test_summarize_samples_allows_fixed_power_cap() -> None:
     assert result["power"]["power_cap_observed"] is True
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "power_w",
+        "memory_used_mib",
+        "power_limit_w",
+        "gpu_utilization_percent",
+        "compute_process_count",
+        "graphics_process_count",
+        "throttle_reasons",
+    ],
+)
+def test_one_missing_interior_counter_invalidates_window(field):
+    readings = [
+        sample(0, 100, compute_processes=0),
+        sample(0.1, 200),
+        replace(sample(0.2, 200), **{field: None}),
+        sample(0.3, 100),
+    ]
+    result = summarize_samples(readings, wall_time_sec=0.3, frames=30)
+    assert not result["valid"]
+    assert result["power"]["energy_j"] is None
+    assert result["memory"]["peak_delta_mib"] is None
+
+
+@pytest.mark.parametrize(
+    "times", [(-0.01, 1, 60.01), (-1, 0.1, 0.2), (0, 0.1, 1), (0, 0.1, 0.1, 0.2)]
+)
+def test_sampling_requires_real_contiguous_boundaries(times):
+    wall = 60 if times[-1] > 1 else 0.2
+    result = summarize_samples(
+        [sample(t, 100, compute_processes=0) for t in times], wall_time_sec=wall, frames=30
+    )
+    assert not result["valid"]
+    assert result["power"]["energy_j"] is None
+    assert result["memory"]["peak_delta_mib"] is None
+
+
 def test_missing_throttle_mask_is_not_measured_zero(tmp_path):
     nvml = ModuleType("fake_nvml")
     missing = nvml_module.decode_throttle_reasons(nvml, None)
@@ -130,7 +168,7 @@ def test_utilization_is_time_weighted_with_no_out_of_window_idle():
         replace(sample(t, 100, compute_processes=0), gpu_utilization_percent=u)
         for t, u in [(-3, 0), (1, 20), (2, 80), (8, 80), (15, 100)]
     ]
-    result = summarize_samples(readings, wall_time_sec=10, frames=30)
+    result = summarize_samples(readings, wall_time_sec=10, frames=30, sample_interval_ms=2000)
     assert result["valid"]
     assert result["utilization"] == {"average_gpu_percent": 71, "peak_gpu_percent": 80}
 
