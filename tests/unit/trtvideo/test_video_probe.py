@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 import trtvideo.video.probe as video_probe
-from trtvideo.video.metadata import VideoMetadata
+from trtvideo.video.metadata import ContainerMetadata, VideoMetadata
 from trtvideo.video.probe import VideoProbeError
 
 
@@ -16,6 +16,25 @@ class FakeCompletedProcess:
     returncode: int
     stdout: str
     stderr: str = ""
+
+
+@pytest.mark.parametrize("duration", [None, 0, -1])
+def test_clip_requires_verifiable_subtitle_duration(monkeypatch, duration):
+    packet = {"stream_index": 1, "pts": 0, "duration": duration}
+    monkeypatch.setattr(video_probe, "_probe_timing", lambda *a, **kw: [packet])
+    container = ContainerMetadata(subtitle_clocks=((1, Fraction(1, 1000)),))
+    with pytest.raises(VideoProbeError, match="subtitle packet timing"):
+        video_probe.last_subtitle_end(Path("clip.mkv"), container)
+
+
+def test_subtitle_end_uses_each_tracks_own_clock(monkeypatch):
+    packets = [
+        {"stream_index": 2, "pts": 10, "duration": 8},
+        {"stream_index": 4, "pts": 150, "duration": 1},
+    ]
+    monkeypatch.setattr(video_probe, "_probe_timing", lambda *a, **kw: packets)
+    container = ContainerMetadata(subtitle_clocks=((2, Fraction(1, 100)), (4, Fraction(1, 1000))))
+    assert video_probe.last_subtitle_end(Path("clip.mkv"), container) == Fraction(18, 100)
 
 
 def _ffprobe_payload(*, stream_bit_rate: str | None, format_bit_rate: str | None) -> str:

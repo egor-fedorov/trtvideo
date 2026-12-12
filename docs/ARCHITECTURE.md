@@ -368,7 +368,11 @@ and handler names. MP4/MOV use one handler name and may mark the single video
 track as default. An absent language and `und` are equivalent, as are an
 absent handler name and the muxer's generic `VideoHandler`.
 When `--max-frames` is used, chapters are omitted because their original
-timestamps can exceed the shortened output.
+timestamps can exceed the shortened output. FFmpeg's `-to` does not shorten a
+subtitle cue crossing the cutoff. For a limited run with subtitles, ffprobe
+checks the end of every staged subtitle packet in its track's time base against
+the shifted clip boundary. Missing durations and overruns prevent publication.
+Full runs keep the original cues, including those longer than the video.
 
 The final container is built at a same-directory temporary path. A successful
 FFmpeg exit alone does not publish it: verification and pipeline cleanup must

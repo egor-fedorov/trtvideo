@@ -739,10 +739,11 @@ replaced only after the new document is complete. Progress starts a fresh
 file after input and container checks, then streams events as they occur.
 Shell redirection (`>`) opens its destination before the CLI can check it.
 
-With `--max-frames`, copied streams are cut at the end of the last selected
-video frame (audio packet granularity), not at a duration estimated from FPS.
-Chapters are omitted because their original timestamps may point
-beyond the shortened output.
+With `--max-frames`, the last selected video frame determines the cutoff, not
+an estimate from FPS. Audio is copied in whole packets. If a copied subtitle
+extends beyond the cutoff or its end cannot be verified, the command fails
+without replacing the output. Trim the subtitles first, choose another cutoff
+or process the full video. Chapters are omitted from shortened outputs.
 
 Select a specific CUDA device:
 

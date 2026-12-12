@@ -629,6 +629,7 @@ class NvcodecPipeline:
                 color_args=color_args,
                 geometry=self._video_info().geometry,
                 track_properties=self._video_info().track_properties,
+                source_container=self._video_info().container,
                 output_size=(self._runtime().output_w, self._runtime().output_h),
             )
             if expected is not None:

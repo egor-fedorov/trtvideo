@@ -8,7 +8,12 @@ from math import lcm
 from pathlib import Path
 
 from trtvideo.video.geometry import DEFAULT_GEOMETRY, DisplayGeometry
-from trtvideo.video.metadata import EMPTY_TRACK_PROPERTIES, VideoMetadata, VideoTrackProperties
+from trtvideo.video.metadata import (
+    EMPTY_TRACK_PROPERTIES,
+    ContainerMetadata,
+    VideoMetadata,
+    VideoTrackProperties,
+)
 from trtvideo.video.nvcodec.encoder import NvencPacket
 from trtvideo.video.output.preservation import (
     MediaPreservationError,
@@ -19,7 +24,7 @@ from trtvideo.video.output.preservation import (
     verify_video_track,
     video_track_args,
 )
-from trtvideo.video.probe import probe_video
+from trtvideo.video.probe import last_subtitle_end, probe_video
 
 
 class TimedVideoTrack:
@@ -80,6 +85,7 @@ def remux_track(
     geometry: DisplayGeometry = DEFAULT_GEOMETRY,
     output_size: tuple[int, int] | None = None,
     track_properties: VideoTrackProperties = EMPTY_TRACK_PROPERTIES,
+    source_container: ContainerMetadata | None = None,
 ) -> VideoMetadata:
     """Remux the track and return the metadata probed from the finished container."""
     # The video-only track starts at zero. Apply a common origin shift only
@@ -89,6 +95,9 @@ def remux_track(
     expected = muxed_track_properties(track_properties, output)
     if geometry != DEFAULT_GEOMETRY and output_size is None:
         raise MediaPreservationError("Output dimensions required to preserve display geometry")
+    muxer = output_muxer(output)
+    if source_container is None:
+        source_container = probe_video(source).container
     if geometry.sar != 1 and output_size is not None:
         dar = Fraction(*output_size) * geometry.sar
         geometry_out += ["-aspect:v:0", f"{dar.numerator}:{dar.denominator}"]
@@ -123,13 +132,21 @@ def remux_track(
         if scale > 2**31 - 1:
             scale = start.denominator
         command.extend(["-movflags", "+faststart", "-movie_timescale", str(scale)])
-    result = subprocess.run(
-        [*command, "-f", output_muxer(output), str(output)], capture_output=True, text=True
-    )
+    result = subprocess.run([*command, "-f", muxer, str(output)], capture_output=True, text=True)
     if result.returncode:
         raise MediaPreservationError(f"Cannot remux timestamped video: {result.stderr.strip()}")
     observed = probe_video(output)
     verify_video_track(expected, observed.track_properties, output)
+    if len(source_container.subtitle_clocks) != len(observed.container.subtitle_clocks):
+        raise MediaPreservationError("Output container did not preserve all subtitle tracks")
+    if end is not None and observed.container.subtitle_clocks:
+        subtitle_end = last_subtitle_end(output, observed.container)
+        if subtitle_end is not None and subtitle_end > end + shift:
+            raise MediaPreservationError(
+                f"Copied subtitle ends at {float(subtitle_end):.6f}s, beyond the "
+                f"--max-frames boundary ({float(end + shift):.6f}s). "
+                "Trim subtitles first, choose another cutoff or process the full video."
+            )
     if geometry != DEFAULT_GEOMETRY and (
         (observed.width, observed.height) != output_size or observed.geometry != geometry
     ):

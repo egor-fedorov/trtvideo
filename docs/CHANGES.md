@@ -160,7 +160,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   and runs limited by `--max-frames`. Final remux requires temporary disk space
   for one additional compressed video track beside the output. If processing
   fails, the temporary track is closed without a trailer error masking the
-  original failure or replacing an existing output.
+  original failure or replacing an existing output. A limited run rejects
+  copied subtitle cues that outlast the clip or lack a verifiable end.
 - Atomically published videos respect normal file creation permissions and
   retain the permission bits of an existing regular output on replacement.
 - Stage profiling reuses five CUDA events instead of retaining five per frame.

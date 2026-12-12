@@ -46,6 +46,13 @@ EMPTY_TRACK_PROPERTIES = VideoTrackProperties()
 
 
 @dataclass(frozen=True, slots=True)
+class ContainerMetadata:
+    """Source properties needed when copying streams into the final container."""
+
+    subtitle_clocks: tuple[tuple[int, Fraction], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class VideoMetadata:
     """Primary video-stream metadata required by the production pipeline."""
 
@@ -74,3 +81,4 @@ class VideoMetadata:
     stream_side_data: tuple[dict[str, Any], ...] = ()
     # Confirmed by the whole-container probe, never inferred from the video stream alone.
     mp4_copy_candidate: bool = False
+    container: ContainerMetadata = ContainerMetadata()
