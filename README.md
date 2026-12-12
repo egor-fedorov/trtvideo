@@ -632,8 +632,10 @@ deinterlaced before processing; an unknown field order alone is not rejected.
 The pipeline replaces the source video with the enhanced stream and copies every
 source audio, subtitle, data, and attachment stream without transcoding. A cover
 reported as a video stream with `attached_pic` is neither processed nor copied;
-an audio file with only cover art is not a video input. Global
-metadata and chapters are retained. Before TensorRT is initialized, a short
+an audio file with only cover art is not a video input. Full runs copy chapters.
+The final file must retain any nonempty global `title` and `comment`. Other
+global tags are copied on a best-effort basis: for example, MP4 can discard
+custom MKV fields. Before TensorRT is initialized, a short
 FFmpeg preflight verifies that all copied streams are supported by the selected
 output container. For example, an MP4 output is rejected when an SRT subtitle or
 attachment cannot be represented; choose an `.mkv` output in that case.
@@ -656,7 +658,9 @@ additional compressed video track while the final container is being written.
 
 Constant- and variable-frame-rate (VFR) video use the source presentation
 timestamps. Uneven frame intervals and the original audio/video offset are
-preserved; there is no FPS conversion. Missing or non-increasing timestamps
+preserved to the precision of the output container; there is no FPS conversion.
+MP4 and MOV use the audio clocks as well as video timing to avoid rounding
+track offsets to milliseconds. Missing or non-increasing video timestamps
 are an error, not a reason to guess a constant rate.
 NVENC rate control and keyframe spacing use the average video rate when
 available, falling back to the reported base rate. Neither replaces the

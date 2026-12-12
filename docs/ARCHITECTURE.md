@@ -348,7 +348,9 @@ The pipeline uses one media-preservation contract:
   aspect ratio is signalled in both the H.264/HEVC stream and the container.
   Non-default geometry is checked on the staged output before publication;
 - every source audio, subtitle, data, and attachment stream is stream-copied;
-- global metadata and chapters are retained. The replacement video carries
+- FFmpeg maps global metadata and chapters from the source. Nonempty global
+  `title` and `comment` must match the staged output (case-insensitive tag names,
+  exact values); other container-specific tags are best effort. The replacement video carries
   the source video stream's language, title, handler name and the dispositions
   `default`, `original`, `dub`, `comment`, `forced`, `hearing_impaired` and
   `visual_impaired`. Stale technical tags are not copied from that stream;
@@ -373,6 +375,12 @@ subtitle cue crossing the cutoff. For a limited run with subtitles, ffprobe
 checks the end of every staged subtitle packet in its track's time base against
 the shifted clip boundary. Missing durations and overruns prevent publication.
 Full runs keep the original cues, including those longer than the video.
+
+The MP4/MOV edit-list clock combines the video start, millisecond grid, clip
+end and each source audio track's time base and sample rate. The least common
+multiple grows only while it fits FFmpeg's signed 32-bit movie timescale.
+Incompatible additional clocks can still incur rounding. The initial input
+probe supplies these clocks and global tags without another source scan.
 
 The final container is built at a same-directory temporary path. A successful
 FFmpeg exit alone does not publish it: verification and pipeline cleanup must

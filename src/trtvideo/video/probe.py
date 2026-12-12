@@ -92,7 +92,7 @@ def _video_metadata(stream: dict[str, Any], container_bit_rate: int | None) -> V
         raise VideoProbeError(f"FFprobe returned invalid video metadata: {exc}") from exc
 
 
-def _container_metadata(streams: list[dict[str, Any]]) -> ContainerMetadata:
+def _container_metadata(streams: list[dict[str, Any]], tags: dict[str, str]) -> ContainerMetadata:
     try:
         subtitles = tuple(
             (int(s["index"]), Fraction(s["time_base"]))
@@ -101,7 +101,25 @@ def _container_metadata(streams: list[dict[str, Any]]) -> ContainerMetadata:
         )
     except (KeyError, ValueError, TypeError, ZeroDivisionError) as exc:
         raise VideoProbeError("Invalid subtitle time base") from exc
-    return ContainerMetadata(subtitle_clocks=subtitles)
+    audio_scales: set[int] = set()
+    for stream in streams:
+        if stream.get("codec_type") != "audio":
+            continue
+        if sample_rate := _parse_optional_int(stream.get("sample_rate")):
+            audio_scales.add(sample_rate)
+        try:
+            base = Fraction(str(stream.get("time_base")))
+        except (ValueError, ZeroDivisionError):
+            continue
+        if base > 0:
+            audio_scales.add(base.denominator)
+    normalized = {name.lower(): value for name, value in tags.items()}
+    return ContainerMetadata(
+        subtitle_clocks=subtitles,
+        audio_timescales=tuple(sorted(audio_scales)),
+        title=normalized.get("title") or None,
+        comment=normalized.get("comment") or None,
+    )
 
 
 def probe_video(input_path: str | Path) -> VideoMetadata:
@@ -147,20 +165,22 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
             f"Found {len(videos)} video streams; remux the input with exactly one video track"
         )
     stream = videos[0]
+    format_tags = format_payload.get("tags", {})
+    if not isinstance(format_tags, dict):
+        raise VideoProbeError("FFprobe format tags must be a JSON object")
     info = replace(
-        _video_metadata(stream, container_bit_rate), container=_container_metadata(streams)
+        _video_metadata(stream, container_bit_rate),
+        container=_container_metadata(streams, format_tags),
     )
     formats = str(format_payload.get("format_name", "")).split(",")
     if "matroska" in formats or "webm" in formats:
         # FFprobe may infer this field from a longer audio track. Use video packets at EOF.
         return replace(info, duration_ts=None)
-    format_tags = format_payload.get("tags", {})
     if (
         Path(input_path).suffix.lower() == ".mp4"
         and "mp4" in formats
         and len(streams) == 1
         and payload.get("chapters") == []
-        and isinstance(format_tags, dict)
         and format_tags.keys() <= _MP4_FORMAT_TAGS
         and _plain_h264_track(info, stream)
     ):

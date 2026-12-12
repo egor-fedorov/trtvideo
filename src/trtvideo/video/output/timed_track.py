@@ -74,6 +74,21 @@ class TimedVideoTrack:
             self._mux = None  # Release the AVFormatContext even if the trailer failed.
 
 
+def _movie_timescale(
+    start: Fraction, end: Fraction | None, audio_timescales: tuple[int, ...]
+) -> int:
+    # Edit lists use one signed 32-bit movie clock for every track. Keep
+    # video precision if an unusual extra clock cannot fit in the LCM.
+    scale = start.denominator
+    if scale >= 2**31:
+        raise MediaPreservationError("Video start time exceeds the MOV movie timescale limit")
+    for clock in (1000, end.denominator if end is not None else 1, *audio_timescales):
+        candidate = lcm(scale, clock)
+        if 0 < candidate < 2**31:
+            scale = candidate
+    return scale
+
+
 def remux_track(
     track: Path,
     source: Path,
@@ -125,18 +140,18 @@ def remux_track(
     ]
     if end is not None:
         command.extend(["-to", f"{float(end + shift):.9f}"])
-    if output.suffix.lower() in {".mp4", ".m4v", ".mov"}:
-        # The default 1 kHz movie edit-list clock rounds a nonzero video start
-        # to milliseconds even when the video track itself is more precise.
-        scale = lcm(1000, start.denominator, end.denominator if end is not None else 1)
-        if scale > 2**31 - 1:
-            scale = start.denominator
+    if muxer in {"mov", "mp4"}:
+        scale = _movie_timescale(start, end, source_container.audio_timescales)
         command.extend(["-movflags", "+faststart", "-movie_timescale", str(scale)])
     result = subprocess.run([*command, "-f", muxer, str(output)], capture_output=True, text=True)
     if result.returncode:
         raise MediaPreservationError(f"Cannot remux timestamped video: {result.stderr.strip()}")
     observed = probe_video(output)
     verify_video_track(expected, observed.track_properties, output)
+    for field in ("title", "comment"):
+        value = getattr(source_container, field)
+        if value is not None and getattr(observed.container, field) != value:
+            raise MediaPreservationError(f"Output container did not preserve global {field}")
     if len(source_container.subtitle_clocks) != len(observed.container.subtitle_clocks):
         raise MediaPreservationError("Output container did not preserve all subtitle tracks")
     if end is not None and observed.container.subtitle_clocks:

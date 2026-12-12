@@ -50,6 +50,9 @@ class ContainerMetadata:
     """Source properties needed when copying streams into the final container."""
 
     subtitle_clocks: tuple[tuple[int, Fraction], ...] = ()
+    audio_timescales: tuple[int, ...] = ()
+    title: str | None = None
+    comment: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
