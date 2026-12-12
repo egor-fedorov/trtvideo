@@ -142,10 +142,11 @@ def test_trtexec_command_explicitly_matches_cuda_graph_mode() -> None:
 
 
 def test_trtexec_plan_is_diagnostic() -> None:
-    args = common_args()
+    args = common_args(onnx="/app/models/model.onnx")
 
     plan, _ = build_trtexec_plan(args)
 
+    assert plan["assets"][1] == {"kind": "onnx", "path": args.onnx, "present": False}
     assert plan["implementation"]["role"] == "diagnostic"
     assert plan["benchmark_contract_version"] == 2
     assert "--iterations=1000" in plan["commands"]["measured"][0]

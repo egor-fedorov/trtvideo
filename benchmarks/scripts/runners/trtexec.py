@@ -20,13 +20,17 @@ from benchmarks.scripts.contracts.benchmark import (
     load_json,
     plan_document,
 )
-from benchmarks.scripts.contracts.engine import EngineContractError, load_engine_contract
+from benchmarks.scripts.contracts.engine import (
+    EngineContractError,
+    load_engine_contract,
+    locked_onnx_sha256,
+    validate_static_engine_contract,
+)
 from benchmarks.scripts.runtime.cpu import snapshot_child_cpu, summarize_child_cpu
 from benchmarks.scripts.runtime.environment import (
     collect_environment,
     environment_errors,
     relative_artifact_path,
-    sha256_file,
     write_json,
 )
 from benchmarks.scripts.runtime.io import write_json_target, write_summary_target
@@ -39,7 +43,8 @@ from benchmarks.scripts.runtime.suite import (
     report_publishability_errors,
     suite_publishability_errors,
 )
-from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
+from benchmarks.scripts.runtime.video_suite import asset_record
+from benchmarks.scripts.workloads.manifest import WorkloadError, find_model_variant
 
 NUMBER = r"([0-9]+(?:\.[0-9]+)?)"
 
@@ -140,6 +145,8 @@ def build_plan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]
         commands={"measured": [command]},
         assets=[
             asset_requirement(args.engine, "engine"),
+            asset_requirement(args.onnx, "onnx"),
+            asset_requirement(manifest["lock_path"], "asset_lock"),
             asset_requirement(args.manifest, "workload_manifest"),
         ],
         limitations=[
@@ -221,6 +228,7 @@ def _run_one(context: TrtexecRunContext, run_index: int) -> dict[str, Any]:
         samples,
         wall_time_sec=wall_time,
         frames=parameters["frames"],
+        sample_interval_ms=parameters["nvml_sample_interval_ms"],
         max_compute_processes=1,
         max_graphics_processes=0,
     )
@@ -283,6 +291,41 @@ def _power_limit(manifest: dict[str, Any]) -> float | None:
     return float(value)
 
 
+def _verified_assets(args: argparse.Namespace, manifest: dict[str, Any]) -> dict[str, Any]:
+    root = Path.cwd()
+    engine = Path(args.engine)
+    onnx = Path(args.onnx)
+    expected = find_model_variant(manifest, args.variant)["fp16_path"]
+    if onnx.resolve() != (root / expected).resolve():
+        raise EngineContractError("Expected the canonical ONNX path for this workload")
+    sidecar, _ = load_engine_contract(engine)
+    validate_static_engine_contract(sidecar, manifest, args.variant, onnx)
+    lock = load_json(root / manifest["lock_path"])
+    if locked_onnx_sha256(lock, manifest, args.variant) != sidecar["model_sha256"]:
+        raise EngineContractError("Engine ONNX SHA256 differs from the canonical asset lock")
+
+    # Retain small, independently verifiable records, not the engine or weights.
+    output = Path(args.output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    write_json(output / "engine.json", sidecar)
+    write_json(output / "assets.json", lock)
+    return {
+        "workload_manifest": asset_record("workload_manifest", Path(args.manifest), root),
+        "engine_manifest": asset_record("engine_manifest", output / "engine.json", root),
+        "asset_lock": asset_record("asset_lock", output / "assets.json", root),
+        "engine": {
+            "path": relative_artifact_path(engine, root),
+            "sha256": sidecar["engine_sha256"],
+            "size_bytes": engine.stat().st_size,
+        },
+        "onnx": {
+            "path": expected,
+            "sha256": sidecar["model_sha256"],
+            "size_bytes": onnx.stat().st_size,
+        },
+    }
+
+
 def _run_suite(
     args: argparse.Namespace,
     plan: dict[str, Any],
@@ -290,32 +333,10 @@ def _run_suite(
 ) -> tuple[dict[str, Any], int]:
     parameters = plan["parameters"]
     output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    engine = Path(args.engine)
-    sidecar, sidecar_path = load_engine_contract(engine)
-    variant = find_clip_variant(manifest, args.variant)
-    expected_output = variant["benchmark_output"]
-    if sidecar["output"]["shape"][2:] != [
-        expected_output["height"],
-        expected_output["width"],
-    ]:
-        raise CompetitorError("Engine output shape does not match workload variant")
-
+    assets = _verified_assets(args, manifest)
     sampler = NvmlSampler(args.gpu_id, parameters["nvml_sample_interval_ms"])
     gpu = sampler.initialize()
     environment = _implementation_environment(plan["implementation"], gpu)
-    assets = {
-        "engine": {
-            "path": relative_artifact_path(engine, Path.cwd()),
-            "sha256": sha256_file(engine),
-            "size_bytes": engine.stat().st_size,
-        },
-        "engine_manifest": {
-            "path": relative_artifact_path(sidecar_path, Path.cwd()),
-            "sha256": sha256_file(sidecar_path),
-            "size_bytes": sidecar_path.stat().st_size,
-        },
-    }
     root = Path.cwd()
     context = TrtexecRunContext(
         args=args,
@@ -403,6 +424,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--variant", choices=["720p", "1080p"], default="1080p")
     parser.add_argument("--engine", required=True)
+    parser.add_argument(
+        "--onnx", required=True, help="Canonical FP16 ONNX for the selected workload"
+    )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--json", default=None, help="Plan/summary JSON path or '-'")
     parser.add_argument("--gpu-id", type=int, default=0)

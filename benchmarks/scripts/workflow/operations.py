@@ -153,6 +153,8 @@ def _suite(root: Path, op: str, job: Job) -> int:
         mounts = ["artefacts", *(name if who == "trtvideo" else f"{name}:ro" for name in inputs)]
     if who not in {"nsight", "trtvideo"}:
         args += ["--implementations", "/app/benchmarks/implementations.json"]
+    if who == "trtexec":
+        args += ["--onnx", f"/app/{job.onnx}"]
     if who in {"tas", "vstrt"}:
         args += ["--execution-profile", job.profile]
     if who == "nsight":

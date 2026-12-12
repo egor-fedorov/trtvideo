@@ -52,6 +52,15 @@ def validate_static_engine_contract(
     onnx_path: Path,
 ) -> None:
     """Verify the tensor contract required by comparative benchmarks."""
+    if not onnx_path.is_file():
+        raise EngineContractError(f"Canonical ONNX not found: {onnx_path}")
+    validate_static_engine_metadata(sidecar, manifest, variant_name, sha256_file(onnx_path))
+
+
+def validate_static_engine_metadata(
+    sidecar: dict[str, Any], manifest: dict[str, Any], variant_name: str, onnx_sha256: str
+) -> None:
+    """Check the same model and bindings for local engines and archived sidecars."""
     model_variant = find_model_variant(manifest, variant_name)
     clip_variant = find_clip_variant(manifest, variant_name)
     output = clip_variant["benchmark_output"]
@@ -66,14 +75,35 @@ def validate_static_engine_contract(
         raise EngineContractError("Engine input shape does not match workload")
     if sidecar.get("output", {}).get("shape") != expected_output:
         raise EngineContractError("Engine output shape does not match workload")
-    if sidecar.get("io_precision") != "fp32":
+    if sidecar.get("io_precision") != "fp32" or any(
+        sidecar[name].get("dtype") not in ("DataType.FLOAT", "float32")
+        for name in ("input", "output")
+    ):
         raise EngineContractError("Benchmark engine must keep FP32 input/output bindings")
     if sidecar.get("input_profile") is not None:
         raise EngineContractError("Benchmark engine must use a static full-frame shape")
-    if not onnx_path.is_file():
-        raise EngineContractError(f"Canonical ONNX not found: {onnx_path}")
-    if sidecar.get("model_sha256") != sha256_file(onnx_path):
+    if sidecar.get("model_sha256") != onnx_sha256:
         raise EngineContractError("Engine was not built from the canonical ONNX")
+
+
+def locked_onnx_sha256(lock: dict[str, Any], manifest: dict[str, Any], variant: str) -> str:
+    """Find the unique FP16 graph for this workload, not just an equal-sized model."""
+    expected = find_model_variant(manifest, variant)["fp16_path"]
+    matches = [
+        asset
+        for asset in lock.get("assets", [])
+        if isinstance(asset, dict)
+        and asset.get("kind") == "onnx"
+        and asset.get("variant") == variant
+    ]
+    if (
+        lock.get("workload_id") != manifest["id"]
+        or len(matches) != 1
+        or matches[0].get("path") != expected
+        or not re.fullmatch(r"[a-f0-9]{64}", str(matches[0].get("sha256")))
+    ):
+        raise EngineContractError("Canonical ONNX identity is missing or ambiguous in asset lock")
+    return matches[0]["sha256"]
 
 
 def validate_tas_engine_contract(

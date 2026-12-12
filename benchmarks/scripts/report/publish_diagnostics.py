@@ -9,7 +9,15 @@ import sqlite3
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from benchmarks.scripts.contracts.engine import (
+    EngineContractError,
+    locked_onnx_sha256,
+    validate_static_engine_metadata,
+)
 from benchmarks.scripts.runtime.environment import sha256_file
+from benchmarks.scripts.runtime.io import read_verified_json
+from benchmarks.scripts.runtime.nvml import valid_sampling_window
+from benchmarks.scripts.workloads.manifest import WorkloadError, find_model_variant
 
 CANONICAL_ROOT = PurePosixPath("artefacts/benchmarks/diagnostics")
 DEFAULT_OUTPUT = Path("benchmarks/results/rtx-3090/diagnostics.json")
@@ -279,6 +287,49 @@ def _environment_contract(environment: dict[str, Any]) -> dict[str, Any]:
     return {key: environment[key] for key in ("cpu", "gpu", "image")}
 
 
+def _verify_trtexec_assets(
+    directory: Path, source: EvidenceSource, base: str, variant: str, assets: dict[str, Any]
+) -> None:
+    def verified(key: str, path: Path, expected: str) -> dict[str, Any]:
+        record = assets.get(key)
+        if not isinstance(record, dict) or record.get("path") != expected:
+            raise DiagnosticPublicationError(f"Wrong {key} path")
+        return read_verified_json(
+            path, sha256=record.get("sha256"), label=key, error=DiagnosticPublicationError
+        )
+
+    workload_path = f"benchmarks/workloads/{base}.json"
+    manifest = verified(
+        "workload_manifest", Path(__file__).resolve().parents[3] / workload_path, workload_path
+    )
+    archive = PurePosixPath(source.canonical(directory))
+    sidecar = verified(
+        "engine_manifest", source.resolve(archive / "engine.json"), str(archive / "engine.json")
+    )
+    lock = verified(
+        "asset_lock", source.resolve(archive / "assets.json"), str(archive / "assets.json")
+    )
+    try:
+        onnx_sha = locked_onnx_sha256(lock, manifest, variant)
+        validate_static_engine_metadata(sidecar, manifest, variant, onnx_sha)
+        expected = find_model_variant(manifest, variant)["fp16_path"]
+    except (EngineContractError, WorkloadError) as exc:
+        raise DiagnosticPublicationError(f"Invalid trtexec engine: {exc}") from exc
+    onnx = assets.get("onnx")
+    _require(
+        isinstance(onnx, dict) and onnx.get("path") == expected and onnx.get("sha256") == onnx_sha,
+        "trtexec ONNX identity changed",
+    )
+    engine = assets.get("engine")
+    _require(
+        isinstance(engine, dict)
+        and isinstance(engine.get("sha256"), str)
+        and len(engine["sha256"]) == 64
+        and engine["sha256"] == sidecar.get("engine_sha256"),
+        "trtexec engine identity changed",
+    )
+
+
 def _compact_trtexec(
     source: EvidenceSource,
     base: str,
@@ -322,12 +373,21 @@ def _compact_trtexec(
     _require(bool(manifests), f"trtexec suite has no runs: {suite_path}")
 
     environment = manifests[0]["environment"]
-    assets = manifests[0]["assets"]
+    assets = manifests[0].get("assets")
+    if not isinstance(assets, dict):
+        raise DiagnosticPublicationError("Missing trtexec model evidence")
+    _verify_trtexec_assets(suite_path.parent, source, base, variant, assets)
     for manifest, manifest_path in zip(manifests[1:], manifest_paths[1:], strict=True):
         _require(manifest["environment"] == environment, f"Run environment drift: {manifest_path}")
         _require(manifest["assets"] == assets, f"Run asset drift: {manifest_path}")
 
-    nvml = [manifest["metrics"]["nvml"] for manifest in manifests]
+    nvml = [manifest.get("metrics", {}).get("nvml") for manifest in manifests]
+    _require(
+        all(
+            valid_sampling_window(item, parameters.get("nvml_sample_interval_ms")) for item in nvml
+        ),
+        f"Invalid trtexec NVML coverage: {suite_path}",
+    )
     result = {
         "workload_id": workload_id,
         "workload": workload_name,
