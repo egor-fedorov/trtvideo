@@ -10,6 +10,7 @@ from types import TracebackType
 from typing import TextIO
 
 from trtvideo.artifacts import open_fresh_text, write_atomic_text
+from trtvideo.diagnostics.timing import FrameTimings
 from trtvideo.pipelines.config import ProcessConfig
 from trtvideo.video.metadata import VideoMetadata
 
@@ -123,42 +124,22 @@ def build_progress_event(
 
 
 def summarize_process_timing(
-    frame_times: list[float],
+    frame_times: FrameTimings,
     *,
-    warmup_frames: int,
     frame_loop_sec: float,
     active_pipeline_sec: float,
     pipeline_wall_sec: float,
 ) -> ProcessTimingSummary:
     """Summarize frame-loop and wider pipeline timing scopes."""
-    processed_frames = len(frame_times)
-    if not frame_times:
-        return ProcessTimingSummary(
-            processed_frames=0,
-            warmup_frames_excluded=0,
-            average_frame_processing_sec=0.0,
-            min_frame_processing_sec=0.0,
-            max_frame_processing_sec=0.0,
-            post_warmup_average_frame_processing_sec=0.0,
-            frame_loop_sec=frame_loop_sec,
-            frame_loop_fps=0.0,
-            active_pipeline_sec=active_pipeline_sec,
-            active_pipeline_fps=0.0,
-            pipeline_wall_sec=pipeline_wall_sec,
-            pipeline_wall_fps=0.0,
-        )
-
-    excluded = warmup_frames if processed_frames > warmup_frames else 0
-    measured = frame_times[excluded:]
-    average = sum(frame_times) / processed_frames
-    measured_average = sum(measured) / len(measured)
+    frames = frame_times.all_frames
+    processed_frames = frames.count
     return ProcessTimingSummary(
         processed_frames=processed_frames,
-        warmup_frames_excluded=excluded,
-        average_frame_processing_sec=average,
-        min_frame_processing_sec=min(frame_times),
-        max_frame_processing_sec=max(frame_times),
-        post_warmup_average_frame_processing_sec=measured_average,
+        warmup_frames_excluded=frame_times.excluded,
+        average_frame_processing_sec=frames.average,
+        min_frame_processing_sec=frames.minimum,
+        max_frame_processing_sec=frames.maximum,
+        post_warmup_average_frame_processing_sec=frame_times.measured.average,
         frame_loop_sec=frame_loop_sec,
         frame_loop_fps=processed_frames / frame_loop_sec if frame_loop_sec > 0 else 0.0,
         active_pipeline_sec=active_pipeline_sec,

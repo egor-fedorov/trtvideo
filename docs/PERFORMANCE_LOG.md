@@ -15,6 +15,20 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-12 - Bound frame timing storage
+
+The frame loop and stage profiler now accumulate durations rather than storing
+one float per frame. In a CPython 3.12.13 `tracemalloc` check, the old list
+and summary slice peaked at **84.3 MiB** for 2,160,000 synthetic frame times
+(10 hours at 60 FPS). The streaming accumulator retained 320 bytes at 10,000
+frames and 344 bytes at the end; its peak including the JSON-ready summary
+was **1,048 bytes**. The post-warmup mean differed by less than 1e-15 seconds.
+
+The test generated `(i % 31 + 1) / 1000` seconds per iteration from index zero,
+excluded one warmup frame and restarted tracing between implementations.
+These are traced Python allocations for timing only, not process RSS, VRAM,
+or a measurement of video throughput.
+
 ## 2026-12-09 - Enable fused limited-range BT.709 on RTX 4060 Ti evidence
 
 On a dedicated RTX 4060 Ti (165 W), four alternating 1,000-frame SPAN Madrid
@@ -24,11 +38,19 @@ Median sampled peak process VRAM fell from **1238 to 1152 MiB**. Four separate
 17-frame pairs with fresh CUDA caches added a median **10.8 ms** wall time.
 Output MP4s matched byte-for-byte at both lengths.
 
-This passes the predeclared gates (at least 1% median gain, three positive
-pairs, lower peak memory, at most 100 ms median cold overhead). Enable fusion
-for limited-range BT.709 with dense FP32 bindings; keep CV-CUDA for the other
-SDR cases. This within-host check does not replace the comparative benchmarks.
-[Timings, output hashes and acceptance criteria](measurements/2026-12-09-integrated-sdr-ab.json).
+The [timings, hashes and thresholds](measurements/2026-12-09-integrated-sdr-ab.json)
+were published together. Git does not show the exact cutoffs before the
+run. The evidence applies to this GPU and software stack (TensorRT
+11.5.0.63), with limited-range BT.709, dense FP32 bindings and 12 Mbps H.264.
+Four wins are useful engineering evidence, not significance at 5%: with
+independent, equally likely signs the one-sided probability is 1/16.
+
+The fused path was slower in three short pairs. Excluding the first pair
+changes the median overhead from 10.768 to 12.969 ms. This measures the
+entire process, not NVRTC compilation alone. The original data lacks the
+raw NVML series needed to verify gaps and masks retrospectively.
+Use the [versioned A/B procedure](TESTING.md#within-host-sdr-ab) for future
+checks; these results do not replace the comparative benchmarks.
 
 ## 2026-12-08 - Integrated SDR candidate on RTX 4060 Ti
 
@@ -51,8 +73,9 @@ pairs, plus the FPS change within each pair in execution order.
 | SPAN, 1000 frames | 1.143 / 0.352 | 94.52 / 94.21 | -2.41%, -0.26%, -0.32% |
 | RealESRGAN x2plus, 120 frames | 1.092 / 0.401 | 8.238 / 8.186 | -0.93%, -0.24%, -0.63% |
 
-In a separate SPAN experiment, fusing the two SDR conversion stages raised
-median throughput from **94.08 to 96.33 FPS**. All four pairs favored fusion:
+The SPAN fusion experiment used a **prototype with precompiled PTX**, not
+the integrated runtime. Timing included module loading but not compilation.
+Median throughput rose from **94.08 to 96.33 FPS**. Fusion won all four pairs;
 the median paired gain was **2.29%** (range 2.14% to 2.79%). The median sampled
 peak for the compute process fell from 1817 to 1736 MiB; individual reductions
 were 82, 82, 14 and 80 MiB. A separate 65-frame Nsight trace found **10 to 2**

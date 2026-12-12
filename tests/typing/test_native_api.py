@@ -23,6 +23,7 @@ from trtvideo.cli.build_engine import load_timing_cache
 from trtvideo.runtime.build_device import BuildDevice
 from trtvideo.video.nvcodec.encoder import NvencPacket
 from trtvideo.diagnostics.profiling import ProfileCollector, ProfileSummary
+from trtvideo.diagnostics.timing import FrameTimings
 from benchmarks.scripts.quality.capture_trtvideo import _copy_gpu_tensor_to_host
 from numpy.typing import NDArray
 import numpy as np
@@ -94,7 +95,7 @@ VALID = """\
     with collector.capture(runtime.create_timing_event):
         assert_type(collector.events, tuple[CudaEvent, ...])
         collector.commit()
-    assert_type(collector.summary([]), ProfileSummary)
+    assert_type(collector.summary(FrameTimings(1)), ProfileSummary)
     assert_type(_copy_gpu_tensor_to_host(tensor), NDArray[np.float16 | np.float32])
 """
 # Representative boundaries, not an exhaustive test of each SDK argument.
