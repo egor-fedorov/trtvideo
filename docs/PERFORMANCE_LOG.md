@@ -15,6 +15,20 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-12 - Bound frame timing storage
+
+The frame loop and stage profiler now accumulate durations rather than storing
+one float per frame. In a CPython 3.12.13 `tracemalloc` check, the old list
+and summary slice peaked at **84.3 MiB** for 2,160,000 synthetic frame times
+(10 hours at 60 FPS). The streaming accumulator retained 320 bytes at 10,000
+frames and 344 bytes at the end; its peak including the JSON-ready summary
+was **1,048 bytes**. The post-warmup mean differed by less than 1e-15 seconds.
+
+The test generated `(i % 31 + 1) / 1000` seconds per iteration from index zero,
+excluded one warmup frame and restarted tracing between implementations.
+These are traced Python allocations for timing only, not process RSS, VRAM,
+or a measurement of video throughput.
+
 ## 2026-12-09 - Enable fused limited-range BT.709 on RTX 4060 Ti evidence
 
 On a dedicated RTX 4060 Ti (165 W), four alternating 1,000-frame SPAN Madrid

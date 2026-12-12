@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from trtvideo.diagnostics.profiling import ProfileCollector, write_profile_report
+from trtvideo.diagnostics.timing import FrameTimings
 from trtvideo.video.metadata import VideoMetadata
 
 
@@ -24,7 +25,7 @@ class FakeEvent:
         self.closed = True
 
 
-def test_many_profiled_frames_reuse_five_events_and_keep_individual_timings() -> None:
+def test_many_profiled_frames_reuse_five_events_and_average_after_warmup() -> None:
     synchronizations = 0
     allocated = []
 
@@ -44,34 +45,38 @@ def test_many_profiled_frames_reuse_five_events_and_keep_individual_timings() ->
         synchronize=synchronize,
         skip_warmup=1,
     )
+    frame_times = FrameTimings(1)
     with collector.capture(create_event):
         for i in range(1, 1001):
             for event, stamp in zip(allocated, [0, i, i + 2, i + 5, i + 9], strict=True):
                 event.timestamp_ms = stamp
+            frame_times.record(0.010 if i == 1 else 0.020)
             collector.record_wall_time("cpu", (2 if i == 1 else 1) / 1000)
             collector.commit()
     assert len(allocated) == 5 and all(event.closed for event in allocated)
     assert collector.events == ()
     assert collector.committed_count == 1000
-    frame_times = [0.010] + [0.020] * 999
     summary = collector.summary(frame_times)
     assert summary["warmup_frames"] == 1 and summary["frames"] == 999
     assert summary["stage_ms"] == pytest.approx(
         {"pre": 501, "infer": 2, "post": 3, "encode": 4, "cpu": 1}
     )
     assert summary["processing_fps"] == pytest.approx(50.0)
-    assert collector.summary(frame_times) is summary
+    assert summary["min_frame_ms"] == summary["max_frame_ms"] == 20.0
+    assert collector.summary(frame_times) == summary
     assert synchronizations == 1000
 
 
 @pytest.mark.parametrize(("frames", "warmup"), [(0, 0), (1, 1), (2, 3)])
 def test_short_profiles_do_not_discard_all_their_frames(frames, warmup):
     collector = ProfileCollector(["gpu"], ["gpu"], lambda: None, skip_warmup=warmup)
+    frame_times = FrameTimings(warmup)
     times = iter([FakeEvent(1), FakeEvent(3)])
     with collector.capture(lambda: next(times)):
         for _ in range(frames):
             collector.commit()
-    summary = collector.summary([0.01] * frames)
+            frame_times.record(0.01)
+    summary = collector.summary(frame_times)
     assert (summary["frames"], summary["warmup_frames"]) == (frames, 0)
     assert summary["stage_ms"] == ({"gpu": 2} if frames else {})
 
@@ -126,7 +131,7 @@ def test_cleanup_error_does_not_hide_frame_error():
     assert "close failed" in error.value.__notes__[0]
 
 
-def single_frame_collector() -> ProfileCollector:
+def single_frame_collector() -> tuple[ProfileCollector, FrameTimings]:
     collector = ProfileCollector(
         ["TRT inference"],
         gpu_stages=["TRT inference"],
@@ -136,11 +141,13 @@ def single_frame_collector() -> ProfileCollector:
     events = iter([FakeEvent(1.0), FakeEvent(3.0)])
     with collector.capture(lambda: next(events)):
         collector.commit()
-    return collector
+    frame_times = FrameTimings(0)
+    frame_times.record(0.01)
+    return collector, frame_times
 
 
 def test_profile_report_normalizes_stage_names(tmp_path: Path) -> None:
-    collector = single_frame_collector()
+    collector, frame_times = single_frame_collector()
     output_path = tmp_path / "profile.json"
 
     write_profile_report(
@@ -152,7 +159,7 @@ def test_profile_report_normalizes_stage_names(tmp_path: Path) -> None:
         engine_path=Path("model.engine"),
         input_path=Path("input.mp4"),
         media_output_path=Path("output.mp4"),
-        frame_times=[0.01],
+        frame_times=frame_times,
         wall_total_sec=0.02,
         stage_key_map={"TRT inference": "trt"},
     )
@@ -164,10 +171,10 @@ def test_profile_report_normalizes_stage_names(tmp_path: Path) -> None:
 
 
 def test_profile_table_uses_the_requested_human_output_stream() -> None:
-    collector = single_frame_collector()
+    collector, frame_times = single_frame_collector()
     output = io.StringIO()
 
-    collector.print_table(1280, 720, 2560, 1440, [0.01], output=output)
+    collector.print_table(1280, 720, 2560, 1440, frame_times, output=output)
 
     assert "Profiling: 1 frames" in output.getvalue()
     assert "TRT inference" in output.getvalue()

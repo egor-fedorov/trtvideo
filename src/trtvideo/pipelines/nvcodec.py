@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, TextIO
 from trtvideo.benchmarking.lifecycle import LifecycleRecorder
 from trtvideo.diagnostics.nvtx import NvtxAnnotator
 from trtvideo.diagnostics.profiling import ProfileCollector, write_profile_report
+from trtvideo.diagnostics.timing import FrameTimings
 from trtvideo.models.color_domain import require_model_domain
 from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.pipelines.reporting import (
@@ -168,7 +169,7 @@ class NvcodecPipeline:
         if self._total_frames is None and info.nb_frames > 0:
             self._total_frames = info.nb_frames
 
-        frame_times: list[float] = []
+        frame_times = FrameTimings(self.config.warmup_frames)
         transaction = AtomicOutputTransaction(
             str(self.config.input_path),
             str(self.config.output_path),
@@ -198,11 +199,10 @@ class NvcodecPipeline:
 
         pipeline_wall_sec = time.perf_counter() - pipeline_started
         self._lifecycle.mark_phase("reporting_started")
-        self._lifecycle.write(len(frame_times))
+        self._lifecycle.write(frame_times.all_frames.count)
         self._report_profile(frame_times, active_pipeline_sec)
         summary = summarize_process_timing(
             frame_times,
-            warmup_frames=self.config.warmup_frames,
             frame_loop_sec=frame_loop_sec,
             active_pipeline_sec=active_pipeline_sec,
             pipeline_wall_sec=pipeline_wall_sec,
@@ -221,7 +221,7 @@ class NvcodecPipeline:
             )
 
     def _execute_pipeline(
-        self, frame_times: list[float], engine_digest: str | None
+        self, frame_times: FrameTimings, engine_digest: str | None
     ) -> tuple[float, float]:
         from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 
@@ -460,11 +460,12 @@ class NvcodecPipeline:
     def _run_frame_loop(
         self,
         frames: Iterator[DecodedFrame],
-        frame_times: list[float],
+        frame_times: FrameTimings,
         *,
         frame_loop_started: float,
     ) -> None:
         frame_index = 0
+        frame_time = 0.0
         last_reported_frame = 0
         last_reported_at = frame_loop_started
         progress_enabled = not self.config.quiet or (
@@ -485,8 +486,8 @@ class NvcodecPipeline:
             self._lifecycle.mark_frame_completed()
 
             frame_time = completed - started
-            frame_times.append(frame_time)
-            frame_index += 1
+            frame_times.record(frame_time)
+            frame_index = frame_times.all_frames.count
             if progress_enabled and (
                 frame_index % self.config.log_interval == 0
                 or frame_index == 1
@@ -496,7 +497,7 @@ class NvcodecPipeline:
                 self._report_progress(
                     frame_index=frame_index,
                     frame_loop_elapsed_sec=reported_at - frame_loop_started,
-                    last_frame_processing_sec=frame_times[-1],
+                    last_frame_processing_sec=frame_time,
                     window_frames=frame_index - last_reported_frame,
                     window_elapsed_sec=reported_at - last_reported_at,
                 )
@@ -518,7 +519,7 @@ class NvcodecPipeline:
             self._report_progress(
                 frame_index=frame_index,
                 frame_loop_elapsed_sec=reported_at - frame_loop_started,
-                last_frame_processing_sec=frame_times[-1],
+                last_frame_processing_sec=frame_time,
                 window_frames=frame_index - last_reported_frame,
                 window_elapsed_sec=reported_at - last_reported_at,
             )
@@ -700,7 +701,7 @@ class NvcodecPipeline:
             self._close_track()
         self._lifecycle.mark_phase("cleanup_completed")
 
-    def _report_profile(self, frame_times: list[float], wall_total: float) -> None:
+    def _report_profile(self, frame_times: FrameTimings, wall_total: float) -> None:
         profiler = self._profiler
         if profiler is None:
             return

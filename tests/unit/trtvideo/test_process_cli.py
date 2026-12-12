@@ -113,7 +113,7 @@ def execute(self, times, engine_digest):
     print("python warning")
     self._runtime_engine = Mock(output_w=640, output_h=384, gpu_name="GPU")
     self._working_output().write_bytes(b"output")
-    times.append(0.1)
+    times.record(0.1)
     self._progress_writer.write(nvcodec.build_progress_event(
         processed_frames=1, total_frames=1, frame_loop_elapsed_sec=0.1,
         last_frame_processing_sec=0.1, window_frames=1, window_elapsed_sec=0.1,

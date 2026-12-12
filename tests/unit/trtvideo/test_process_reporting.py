@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from trtvideo.benchmarking.lifecycle import FrameLifecycleMarkers, write_frame_markers
+from trtvideo.diagnostics.timing import FrameTimings
 from trtvideo.pipelines.reporting import (
     PROCESS_RESULT_DOCUMENT_TYPE,
     PROCESS_RESULT_SCHEMA_VERSION,
@@ -57,9 +58,11 @@ def test_progress_event_supports_unknown_total() -> None:
 
 
 def test_process_summary_uses_configured_warmup_and_distinct_wall_scopes() -> None:
+    times = FrameTimings(2)
+    for value in (2.0, 1.0, 1.0, 1.0):
+        times.record(value)
     summary = summarize_process_timing(
-        [2.0, 1.0, 1.0, 1.0],
-        warmup_frames=2,
+        times,
         frame_loop_sec=4.0,
         active_pipeline_sec=5.0,
         pipeline_wall_sec=6.0,
@@ -86,17 +89,29 @@ def test_process_summary_uses_configured_warmup_and_distinct_wall_scopes() -> No
     }
 
 
-def test_process_summary_keeps_all_frames_when_warmup_would_remove_everything() -> None:
+@pytest.mark.parametrize(
+    ("frames", "warmup"), [(0, 0), (1, 1), (2, 5), (7, 0), (31, 3), (1000, 999)]
+)
+def test_streaming_summary_matches_frame_list(frames: int, warmup: int) -> None:
+    samples = [(i % 7 + 1) / 123 for i in range(frames)]
+    times = FrameTimings(warmup)
+    for sample in samples:
+        times.record(sample)
     summary = summarize_process_timing(
-        [0.5],
-        warmup_frames=1,
-        frame_loop_sec=0.5,
-        active_pipeline_sec=0.6,
-        pipeline_wall_sec=0.7,
+        times, frame_loop_sec=0.5, active_pipeline_sec=0.6, pipeline_wall_sec=0.7
     )
-
-    assert summary.warmup_frames_excluded == 0
-    assert summary.post_warmup_average_frame_processing_sec == 0.5
+    skip = warmup if warmup < frames else 0
+    measured = samples[skip:]
+    assert summary.processed_frames == frames
+    assert summary.as_json()["frame_processing"] == pytest.approx(
+        {
+            "average_sec": sum(samples) / frames if frames else 0.0,
+            "min_sec": min(samples, default=0.0),
+            "max_sec": max(samples, default=0.0),
+            "post_warmup_average_sec": sum(measured) / len(measured) if measured else 0.0,
+            "warmup_frames_excluded": skip,
+        }
+    )
 
 
 def test_json_document_can_use_stdout_without_human_text() -> None:
