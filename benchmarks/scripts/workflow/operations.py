@@ -313,7 +313,7 @@ def _campaign(root: Path, job: Job) -> int:
             replace(
                 job,
                 output_dir=dest,
-                args=("--runs", "1", "--extra-runs", "0", "--idle-seconds", "0"),
+                args=("--runs", "1", "--extra-runs", "0", "--idle-seconds", "0", "--keep-outputs"),
             ),
         )
 

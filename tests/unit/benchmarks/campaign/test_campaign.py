@@ -692,6 +692,9 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
         ("measured.validation.valid", False),
         ("measured.validation.checks.bitrate", False),
         ("measured.validation.observed.video_bitrate_bps", 1),
+        ("measured.validation.observed.luma_murmur3", None),
+        ("measured.validation.observed.luma_murmur3", ["a" * 32] * 999),
+        ("measured.validation.observed.luma_murmur3", ["z" * 32] * 1000),
         ("measured.validation.observed.packet_count", 1),
         ("measured.validation.observed.frame_count", 1),
         ("measured.output.sha256", None),
@@ -738,6 +741,44 @@ def test_campaign_rechecks_mp4_metrics(tmp_path, name, changes):
     _write_json(path, report)
     with pytest.raises(CampaignError):
         aggregate_campaign(campaign, root=tmp_path, idle_seconds=10, product_output_report=path)
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_campaign_rejects_luma_drift_even_with_valid_timing_and_quality(tmp_path, retained):
+    campaign = _campaign(tmp_path, {name: [10] * 3 for name in IMPLEMENTATIONS})
+    report_path = _product_output_report(tmp_path)
+    report = json.loads(report_path.read_text())
+    record = report["comparisons"][1]
+    path = (
+        tmp_path / record["run_manifest"]
+        if retained
+        else campaign / "tas/round-02/run-01/manifest.json"
+    )
+    manifest = json.loads(path.read_text())
+    manifest["measured"]["validation"]["observed"]["luma_murmur3"][2] = "b" * 32
+    _write_json(path, manifest)
+    if retained:
+        record["run_manifest_sha256"] = sha256_file(path)
+        _write_json(report_path, report)
+    with pytest.raises(
+        CampaignError, match="decoded luma differs on 1/1000 frames; first zero-based index 2"
+    ):
+        aggregate_campaign(
+            campaign, root=tmp_path, idle_seconds=10, product_output_report=report_path
+        )
+
+
+def test_different_implementations_do_not_have_to_match_luma(tmp_path):
+    campaign = _campaign(tmp_path, {name: [10] * 3 for name in IMPLEMENTATIONS})
+    for path in (campaign / "tas").glob("round-*/run-01/manifest.json"):
+        manifest = json.loads(path.read_text())
+        manifest["measured"]["validation"]["observed"]["luma_murmur3"][2] = "b" * 32
+        _write_json(path, manifest)
+    runs = aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)["implementations"]
+    assert (
+        runs["tas"]["luma_murmur3_sequence_sha256"]
+        != runs["trtvideo"]["luma_murmur3_sequence_sha256"]
+    )
 
 
 def test_campaign_accepts_exact_product_output(tmp_path):

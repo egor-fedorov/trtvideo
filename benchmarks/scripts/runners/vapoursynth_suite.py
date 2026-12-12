@@ -290,6 +290,8 @@ def run_vapoursynth_suite(
 
     return run_video_suite(
         VideoSuiteSpec(
+            root=root,
+            keep_outputs=config.keep_outputs,
             output_dir=workload.output_dir,
             policy=config.policy,
             label=implementation.product,

@@ -18,6 +18,7 @@ from benchmarks.scripts.contracts.manifest import (
     validate_run_manifest,
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number
+from benchmarks.scripts.contracts.repeatability import verify_repeats
 from benchmarks.scripts.runtime.lifecycle import median_detailed_phase_intervals
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
@@ -488,6 +489,9 @@ def summarize_rounds(
         )
         implementation_results[name] = {
             "product": product,
+            "luma_murmur3_sequence_sha256": verify_repeats(
+                [row[name] for row in rounds], label=f"{name} campaign"
+            ),
             "image_id": contract["image_ids"][name],
             "engine_sha256": contract["engine_hashes"][name],
             "statistics": statistics_report,

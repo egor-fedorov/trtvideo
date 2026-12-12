@@ -17,6 +17,7 @@ from benchmarks.scripts.contracts.manifest import (
     validate_run_manifest,
     validate_video_measurement,
 )
+from benchmarks.scripts.contracts.repeatability import verify_repeats
 from benchmarks.scripts.quality.preflight_tas import PreflightError, load_preflight_report
 from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json
 from benchmarks.scripts.runtime.suite import compute_suite_statistics, should_extend_suite
@@ -377,6 +378,7 @@ def _validate_suite(
             if run.get("end_to_end_fps") != fps:
                 raise TuningEvidenceError("Performance suite run FPS differs from its raw manifest")
             values.append(fps)
+        verify_repeats(manifests, label="Performance suite")
         computed_statistics = compute_suite_statistics(values)
         changed_statistics = [
             key for key, expected in computed_statistics.items() if statistics.get(key) != expected

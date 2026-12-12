@@ -6,14 +6,16 @@ from pathlib import Path
 import pytest
 
 from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
+from benchmarks.scripts.contracts.repeatability import LumaMismatch, verify_repeats
 from benchmarks.scripts.quality.product_output import (
     ProductOutputError,
     compare_product_outputs,
+    investigate_luma_mismatch,
     parse_metric_log,
     run_metrics,
 )
 from benchmarks.scripts.runtime.environment import sha256_file
-from benchmarks.scripts.runtime.validation import OutputContract, validate_output
+from benchmarks.scripts.runtime.validation import OutputContract, probe_output, validate_output
 
 pytestmark = pytest.mark.docker
 
@@ -39,6 +41,58 @@ def reference(tmp_path: Path) -> Path:
         check=True,
     )
     return path
+
+
+def test_luma_check_locates_one_changed_frame_and_preserves_metrics(reference, tmp_path):
+    changed = tmp_path / "changed.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(reference),
+            "-vf",
+            "drawbox=color=black:t=fill:enable='eq(n,2)'",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            "-threads",
+            "1",
+            str(changed),
+        ],
+        check=True,
+    )
+
+    def run(path):
+        probe, _, error = probe_output(path)
+        assert error is None and probe["decoded_video_frames"] == 12
+        return {
+            "parameters": {"frames": 12},
+            "measured": {
+                "validation": {"observed": probe},
+                "output": {"path": path.name, "sha256": sha256_file(path)},
+            },
+        }
+
+    with pytest.raises(LumaMismatch) as caught:
+        verify_repeats([run(reference), run(changed)], label="test")
+    assert caught.value.differences == [2]
+    result = investigate_luma_mismatch(caught.value, root=tmp_path, directory=tmp_path)
+    assert "comparison.json" in result
+    report_path = next(tmp_path.glob("luma-mismatch-*/comparison.json"))
+    report = json.loads(report_path.read_text())
+    assert report["different_frame_indices"] == [2]
+    for metric in report["metrics"].values():
+        assert metric["frames"] == 12
+        assert len((tmp_path / metric["stats_path"]).read_text().splitlines()) == 12
+
+    changed.write_bytes(b"replaced")
+    assert "changed measured MP4" in investigate_luma_mismatch(
+        caught.value, root=tmp_path, directory=tmp_path
+    )
+    assert json.loads(report_path.read_text()) == report
 
 
 def test_unfinalized_mp4_is_reported_as_incomplete(reference):

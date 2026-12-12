@@ -17,6 +17,7 @@ def stage(frames: int, *, bitrate: bool = False) -> dict[str, Any]:
         },
         "observed": {
             "frame_count": frames,
+            "luma_murmur3": ["a" * 32] * frames,
             "packet_count": frames,
             "video_bitrate_bps": 60_000_000,
         },

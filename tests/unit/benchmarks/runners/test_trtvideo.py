@@ -75,7 +75,13 @@ def test_extended_suite_probes_input_once_and_validates_each_output(tmp_path, mo
     benchmark = replace(config(tmp_path), idle_seconds=0)
     sidecar = {"input": {"shape": [1, 3, 2, 4]}, "output": {"shape": [1, 3, 4, 8]}}
     probe = Mock(return_value=VideoMetadata(4, 2, 24.0, "24/1", 1200))
-    validate = Mock(return_value={"valid": True, "errors": []})
+    validate = Mock(
+        return_value={
+            "valid": True,
+            "errors": [],
+            "observed": {"luma_murmur3": ["0" * 32] * benchmark.frames},
+        }
+    )
     sampler = Mock()
     sampler.samples_relative_to.return_value = []
     monkeypatch.setattr(trtvideo_suite, "probe_video", probe)
@@ -111,6 +117,7 @@ def test_extended_suite_probes_input_once_and_validates_each_output(tmp_path, mo
     monkeypatch.setattr(trtvideo_suite, "run_child", run_child)
     summary, _ = trtvideo_suite.run_suite(benchmark, tmp_path)
 
+    assert summary["status"] == "unstable"
     assert len(summary["runs"]) == 5
     probe.assert_called_once_with(str(benchmark.input_path))
     assert [

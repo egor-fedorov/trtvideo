@@ -8,10 +8,14 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any
 
+from benchmarks.scripts.contracts.manifest import ManifestContractError, artifact_path
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
+from benchmarks.scripts.contracts.repeatability import LumaMismatch
 from benchmarks.scripts.runtime.environment import relative_artifact_path, sha256_file
+from benchmarks.scripts.runtime.io import write_json
 
 REPORT_SCHEMA_VERSION = 1
 _CANDIDATE_DIRECTORIES = {"vs-mlrt": "vstrt", "TheAnimeScripter": "tas"}
@@ -277,6 +281,34 @@ def run_metrics(
             "ffmpeg_log_sha256": log_sha256,
         }
     return metrics
+
+
+def investigate_luma_mismatch(error: LumaMismatch, *, root: Path, directory: Path) -> str:
+    """Diagnose a failed comparison outside the timer; metrics never waive the failure."""
+    try:
+        paths = []
+        for record in error.outputs:
+            path = artifact_path(root.resolve(), record.get("path"), label="Measured MP4")
+            if not path.is_file() or sha256_file(path) != record.get("sha256"):
+                raise ProductOutputError(f"Missing or changed measured MP4: {path}")
+            paths.append(path)
+        # Repeated aggregation must not overwrite an earlier observation.
+        output_dir = Path(mkdtemp(prefix="luma-mismatch-", dir=directory))
+        metrics = run_metrics(
+            paths[0], paths[1], output_dir=output_dir, expected_frames=error.frames, root=root
+        )
+        report = output_dir / "comparison.json"
+        write_json(
+            report,
+            {
+                "outputs": error.outputs,
+                "different_frame_indices": error.differences,
+                "metrics": metrics,
+            },
+        )
+        return f"{error}; full and per-frame metrics: {relative_artifact_path(report, root)}"
+    except (ManifestContractError, ProductOutputError, OSError) as exc:
+        return f"{error}; cannot recheck retained outputs: {exc}"
 
 
 def crop_geometry(
