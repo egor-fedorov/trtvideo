@@ -34,7 +34,6 @@ def graph(path, width, *, fp16, weight=1.0):
 def cache(tmp_path, monkeypatch):
     converter = dict(policy_version=1, onnx="1.23", onnxconverter_common="1.16", keep_io_types=True)
     monkeypatch.setattr(onnx_preparation, "current_fp16_converter", lambda: converter)
-    monkeypatch.setattr(prepare, "current_fp16_converter", lambda: converter)
     variants = [
         dict(
             name=str(w),

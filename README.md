@@ -396,7 +396,8 @@ current GPU, runs the `nvcodec` pipeline, and fully validates the 1440p output.
 The browser-friendly MP4 uses high-bitrate AAC to avoid audible degradation
 when transcoding the source Opus track.
 
-Verified assets are cached under the ignored `.demo/` directory. The final
+Verified assets are cached under the ignored `.demo/` directory. Git and
+Docker also ignore the native quick start's `.demo-native/` directory. The final
 video and machine-readable validation report are:
 
 ```text
@@ -409,6 +410,9 @@ Use `trtvideo demo --root DIR` to keep the cache and output elsewhere,
 assets. Keep the root on a mounted host directory so it survives `--rm`;
 use a separate root for each GPU if switching between cards. Two demos cannot
 write to the same root concurrently; choose another `--root` or wait for the first.
+Demo checks the FP16 graph against the FP32 export, conversion settings and
+tool versions. A missing or stale preparation receipt triggers reconversion.
+The output video and report replace the previous pair only after validation.
 Demo reuses an engine only when the model, engine bytes, GPU UUID, CUDA
 runtime and TensorRT version match. Moving the same card to another visible
 index does not invalidate it. A processing error is reported as-is; it never

@@ -8,6 +8,7 @@
 # Artefacts
 artefacts/
 .demo/
+.demo-native/
 
 # Test outputs
 tests/.tmp/

@@ -88,8 +88,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads
   discard their temporary files and leave previously cached assets untouched.
+  Cached FP16 graphs must match the current FP32 export and converter.
   Cached engines must match the GPU and runtime; unrelated processing errors
-  do not trigger an engine rebuild.
+  do not trigger an engine rebuild. A failed validation preserves the last
+  successful video and report together.
 - Added ty alongside mypy as a required Docker and CI type-checking gate for
   application and benchmark code. `make typecheck` runs both checkers;
   `make typecheck-mypy` and `make typecheck-ty` run them individually.

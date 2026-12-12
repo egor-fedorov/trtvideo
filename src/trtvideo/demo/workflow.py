@@ -11,7 +11,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from trtvideo.artifacts import locked_directory, sha256_file, staged_outputs, write_atomic_text
+from trtvideo.artifacts import (
+    locked_directory,
+    sha256_file,
+    staged_outputs,
+    validate_destinations,
+    write_atomic_text,
+)
 from trtvideo.cli.export_onnx import (
     PIXEL_UNSHUFFLE_EXPORT_METADATA_KEY,
     PIXEL_UNSHUFFLE_EXPORT_METADATA_VALUE,
@@ -58,6 +64,8 @@ from trtvideo.models.export_conformance import (
     export_tool_versions,
     validate_conformance_report,
 )
+from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle, parse_onnx_identity
+from trtvideo.models.onnx_preparation import verified_fp16_preparation
 from trtvideo.pinned_assets import download_verified, matches_pin
 from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
 
@@ -176,6 +184,7 @@ def _valid_export_conformance(paths: DemoPaths) -> bool:
         report = json.loads(paths.export_conformance.read_text(encoding="utf-8"))
         if not isinstance(report, dict):
             return False
+        source = inspect_onnx_bundle(paths.fp32_onnx).identity()
         validate_conformance_report(
             report,
             model_name="realesrgan_x2plus",
@@ -183,14 +192,30 @@ def _valid_export_conformance(paths: DemoPaths) -> bool:
             source_size_bytes=MODEL_SIZE_BYTES,
             exported_files={
                 paths.fp32_onnx.name: (
-                    sha256_file(paths.fp32_onnx),
-                    paths.fp32_onnx.stat().st_size,
+                    source["graph_sha256"],
+                    source["graph_size_bytes"],
                 )
             },
             tool_versions=export_tool_versions(),
             expected_scale=MODEL_SCALE,
         )
-    except (ExportConformanceError, OSError, json.JSONDecodeError):
+        return parse_onnx_identity(report["exports"][0].get("onnx_bundle")) == source
+    except (ExportConformanceError, OnnxBundleError, OSError, UnicodeError, json.JSONDecodeError):
+        return False
+
+
+def _valid_fp16_cache(paths: DemoPaths) -> bool:
+    if not _valid_onnx(paths.fp16_onnx, fp16=True):
+        return False
+    try:
+        verified_fp16_preparation(
+            paths.fp16_onnx,
+            source=inspect_onnx_bundle(paths.fp32_onnx).identity(),
+            width=DEMO_INPUT_WIDTH,
+            height=DEMO_INPUT_HEIGHT,
+            scale=MODEL_SCALE,
+        )
+    except (OnnxBundleError, OSError):
         return False
     return True
 
@@ -308,7 +333,7 @@ def _prepare_model(paths: DemoPaths, *, force: bool) -> None:
     )
     _ensure_cached(
         paths.fp16_onnx,
-        lambda: _valid_onnx(paths.fp16_onnx, fp16=True),
+        lambda: _valid_fp16_cache(paths),
         [
             sys.executable,
             "-m",
@@ -382,13 +407,15 @@ def _run_process(paths: DemoPaths, *, gpu_id: int) -> None:
 def _write_report(
     paths: DemoPaths,
     *,
+    output_video: Path,
+    destination: Path,
     input_observed: dict[str, Any],
     output_observed: dict[str, Any],
     color_preservation: dict[str, float],
 ) -> None:
-    def asset(path: Path) -> dict[str, Any]:
+    def asset(path: Path, *, canonical: Path | None = None) -> dict[str, Any]:
         return {
-            "path": path.relative_to(paths.root).as_posix(),
+            "path": (canonical or path).relative_to(paths.root).as_posix(),
             "sha256": sha256_file(path),
             "size_bytes": path.stat().st_size,
         }
@@ -425,13 +452,13 @@ def _write_report(
             "engine": asset(paths.engine),
             "input": asset(paths.input_video),
             "input_manifest": asset(paths.input_manifest),
-            "output": asset(paths.output_video),
+            "output": asset(output_video, canonical=paths.output_video),
         },
         "input": input_observed,
         "output": output_observed,
         "color_preservation": color_preservation,
     }
-    write_atomic_text(paths.report, json.dumps(report, indent=2, sort_keys=True) + "\n")
+    destination.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def run_demo(root: Path, *, gpu_id: int, force: bool) -> DemoPaths:
@@ -453,19 +480,23 @@ def _run_demo(paths: DemoPaths, *, gpu_id: int, force: bool) -> DemoPaths:
     input_observed = _prepare_input(paths, force=force)
     _prepare_model(paths, force=force)
     _build_engine(paths, gpu_id=gpu_id, force=force)
-    _run_process(paths, gpu_id=gpu_id)
-    output_observed = validate_demo_video(
-        paths.output_video,
-        DemoVideoContract(DEMO_OUTPUT_WIDTH, DEMO_OUTPUT_HEIGHT),
-    )
-    color_preservation = validate_demo_color_preservation(
-        input_observed["chroma"],
-        output_observed["chroma"],
-    )
-    _write_report(
-        paths,
-        input_observed=input_observed,
-        output_observed=output_observed,
-        color_preservation=color_preservation,
-    )
+    outputs = (paths.output_video, paths.report)
+    validate_destinations(outputs, [paths.input_video, paths.engine])
+    with staged_outputs(outputs) as staged:
+        video = staged[paths.output_video]
+        _run_process(replace(paths, output_video=video), gpu_id=gpu_id)
+        output_observed = validate_demo_video(
+            video, DemoVideoContract(DEMO_OUTPUT_WIDTH, DEMO_OUTPUT_HEIGHT)
+        )
+        color_preservation = validate_demo_color_preservation(
+            input_observed["chroma"], output_observed["chroma"]
+        )
+        _write_report(
+            paths,
+            output_video=video,
+            destination=staged[paths.report],
+            input_observed=input_observed,
+            output_observed=output_observed,
+            color_preservation=color_preservation,
+        )
     return paths

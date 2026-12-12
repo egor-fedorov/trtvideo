@@ -37,9 +37,8 @@ from trtvideo.models.onnx_bundle import (
     parse_onnx_identity,
 )
 from trtvideo.models.onnx_preparation import (
-    current_fp16_converter,
     preparation_path,
-    read_preparation,
+    verified_fp16_preparation,
 )
 
 DOWNLOAD_CHUNK_SIZE = 8 * 1024 * 1024
@@ -491,20 +490,10 @@ def verified_variant(
     anchor = next(item["onnx_bundle"] for item in conformance["exports"] if item["path"] == source)
     width, height, scale = variant["input_width"], variant["input_height"], model["scale"]
     try:
-        identity = inspect_onnx_bundle(output).identity()
-        # Downstream engine locks identify canonical prepared ONNX by its graph hash.
-        if identity["external_file_count"]:
-            raise OnnxBundleError("canonical FP16 must be a self-contained ONNX")
-        receipt = read_preparation(output, identity)
-        if receipt is None or receipt["source"] != anchor:
-            raise OnnxBundleError("missing or mismatched FP32 source evidence")
-        if (receipt["width"], receipt["height"], receipt["scale"], receipt["precision"]) != (
-            width,
-            height,
-            scale,
-            "fp16",
-        ) or receipt.get("converter") != current_fp16_converter():
-            raise OnnxBundleError("stale FP16 conversion parameters or tool versions")
+        receipt = verified_fp16_preparation(
+            output, source=anchor, width=width, height=height, scale=scale
+        )
+        identity = receipt["output"]
         contract = verify_onnx(output, width=width, height=height, scale=scale)
         return {
             "sha256": identity["graph_sha256"],
