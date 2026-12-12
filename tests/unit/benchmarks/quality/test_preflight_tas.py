@@ -24,6 +24,7 @@ from benchmarks.scripts.runtime.environment import sha256_file
 from benchmarks.scripts.tuning import workflow
 from benchmarks.scripts.tuning.contract import load_tuning_contract
 from benchmarks.scripts.tuning.rank import TuningEvidenceError, load_tas_preflight
+from tests.unit.benchmarks.video_evidence import SDR_CONVERSION
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -188,7 +189,10 @@ def _gate_files(
                     "repository_revision": identity["repository_revision"],
                     "source_dirty": "0",
                 },
-                execution_profile=preflight._expected_profile(implementation, profile),
+                execution_profile={
+                    **preflight._expected_profile(implementation, profile),
+                    **({"sdr_conversion": SDR_CONVERSION} if implementation == "trtvideo" else {}),
+                },
                 artifacts=artifacts,
                 canonical_input_manifest_sha256=sha256_file(reference)
                 if stage == "inference"
@@ -264,6 +268,7 @@ def _gate_files(
                 "variant": identity["variant"],
                 "frame_indices": [0],
                 "reference": {
+                    "execution_profile": reference_value["execution_profile"],
                     "capture_manifest_sha256": sha256_file(reference),
                     "engine_sha256": reference_value["assets"]["engine_sha256"],
                 },
@@ -326,6 +331,8 @@ def _gate_files(
                 "metrics": {"nvml": {"valid": True, "errors": []}},
             },
         }
+        if implementation == "trtvideo":
+            manifest["measured"]["metrics"]["lifecycle"] = {"sdr_conversion": SDR_CONVERSION}
         if base == product_dir:
             _json(path, manifest)
         else:
@@ -852,6 +859,29 @@ def test_tas_capture_must_bind_clean_image_and_revision(
     with pytest.raises(RuntimeError, match=match):
         preflight.run_preflight(args)
     assert not _report_path(args).exists()
+
+
+def test_preflight_rejects_sdr_backend_drift_before_sweep(context, monkeypatch):
+    args, _ = context
+    original = _gate_files
+
+    def changed(directory, *arguments):
+        code = original(directory, *arguments)
+        path = directory / "product-output/trtvideo/run-01/manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["measured"]["metrics"]["lifecycle"]["sdr_conversion"] = {
+            "backend": "cvcuda",
+            "nvrtc_version": None,
+            "fallback_reason": "nvrtc-unavailable",
+        }
+        _json(path, manifest)
+        return code
+
+    monkeypatch.setitem(globals(), "_gate_files", changed)
+    calls = _runner(monkeypatch, context)
+    with pytest.raises(preflight.PreflightError, match="SDR conversion differs"):
+        preflight.run_preflight(args)
+    assert len(calls) == 1 and not _report_path(args).exists()
 
 
 def test_nvml_failure_is_fatal_even_when_manifest_status_says_valid(

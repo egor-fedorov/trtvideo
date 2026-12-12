@@ -329,8 +329,13 @@ def extract_run_identity(
 
 def sdr_conversion(manifest: dict[str, Any]) -> dict[str, str | None]:
     """Read the selected trtvideo conversion, never infer it from the input tags."""
-    lifecycle = manifest["measured"]["metrics"].get("lifecycle")
-    value = lifecycle.get("sdr_conversion") if isinstance(lifecycle, dict) else None
+    lifecycle = manifest.get("measured", {}).get("metrics", {}).get("lifecycle")
+    return validate_sdr_conversion(
+        lifecycle.get("sdr_conversion") if isinstance(lifecycle, dict) else None
+    )
+
+
+def validate_sdr_conversion(value: object) -> dict[str, str | None]:
     if not isinstance(value, dict) or set(value) != {"backend", "fallback_reason", "nvrtc_version"}:
         raise ManifestContractError("Missing or incomplete SDR conversion evidence")
     version = value["nvrtc_version"]
