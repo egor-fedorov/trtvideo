@@ -197,6 +197,9 @@ and averages output chroma over each 2×2 block before quantization. It checks
 rounded 8-bit codes within two levels for BT.601, BT.709 and BT.2020 NCL, full
 and limited range, with both FP16 and FP32 bindings. It does not measure codec
 loss or claim a bound for values outside the tested input range.
+A vertical edge checks nearest-neighbor expansion for left and center siting
+and distinguishes centered downsampling from a left-pixel sample. H.264 and
+HEVC outputs are probed both in their containers and as elementary streams.
 A separate full-range H.264 round trip checks native luma levels (0, 16, 128,
 235 and 255) after encoding, alongside the output tags and packet timestamps.
 

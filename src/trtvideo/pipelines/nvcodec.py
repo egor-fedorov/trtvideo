@@ -596,14 +596,12 @@ class NvcodecPipeline:
             base = self._video_info().time_base
             assert base is not None and timeline.first is not None and timeline.end is not None
             track = self._track_path
-            color_args = (
-                self._color_contract().ffmpeg_args()
-                + self._color_contract().bitstream_args(
-                    self.config.codec, sar=self._video_info().geometry.sar
-                )
-            )
+            # Both SDR processors average chroma over a 2x2 block. HDR uses
+            # a different, position-aware resampler, including for tonemapping.
+            chroma = "center"
             expected: StaticHdr | None = None
             if self._hdr and self._hdr.mode == "preserve":
+                chroma = self._hdr.chroma
                 expected = self._static_hdr
                 if expected.light is not None:
                     processor = self._processor()
@@ -619,23 +617,27 @@ class NvcodecPipeline:
                         Fraction(self._video_info().fps_str),
                         timeline.written,
                     )
-                color_args[-1] += (
-                    f":chroma_sample_loc_type={2 if self._hdr.chroma == 'topleft' else 0}"
-                )
             elif self._hdr:
-                color_args[-1] += ":chroma_sample_loc_type=0"
+                chroma = "left"
             observed = remux_track(
                 track,
                 self.config.input_path,
                 self._working_output(),
                 start=timeline.first * base,
                 end=timeline.end * base if self.config.max_frames else None,
-                color_args=color_args,
+                color_args=self._color_contract().remux_args(
+                    self.config.codec, sar=self._video_info().geometry.sar, chroma=chroma
+                ),
                 geometry=self._video_info().geometry,
                 track_properties=self._video_info().track_properties,
                 source_container=self._video_info().container,
                 output_size=(self._runtime().output_w, self._runtime().output_h),
             )
+            if observed.chroma_location != chroma:
+                raise PipelineError(
+                    f"Final mux reported chroma_location={observed.chroma_location!r}, "
+                    f"expected {chroma!r}"
+                )
             if expected is not None:
                 contract = hdr_contract(
                     observed, "preserve", self.config.codec, self._working_output()

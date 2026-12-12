@@ -985,11 +985,13 @@ def test_timed_remux_display_geometry(tmp_path, codec, encoder, ext, angle):
         out,
         start=Fraction(0),
         end=None,
-        color_args=color.ffmpeg_args() + color.bitstream_args(codec, sar=geometry.sar),
+        color_args=color.remux_args(codec, sar=geometry.sar, chroma="center"),
         geometry=geometry,
         output_size=(128, 72),
     )
-    assert probe_video(out).geometry == geometry
+    observed = probe_video(out)
+    assert observed.geometry == geometry
+    assert observed.chroma_location == "center"
 
     def pixel_hash(path):
         return _run(

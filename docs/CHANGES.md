@@ -112,6 +112,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - H.264 and HEVC inputs with changing sequence parameters are rejected before
   threaded decoding, including for `--max-frames`. SDR rejects unexpected NV12
   geometry instead of guessing the UV plane offset.
+- SDR output now signals centered chroma to match the existing 2×2 averaging
+  filter. SDR input accepts left, center or unspecified chroma positions.
 - Limited-range BT.709 SDR with dense FP32 model inputs and outputs now uses
   fused GPU color conversion when NVRTC supports the device. Other SDR modes
   continue to use CV-CUDA. No new dependency or command-line flag is required.

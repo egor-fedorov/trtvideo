@@ -335,6 +335,14 @@ NV12 before NVENC. Full-range input bypasses those range transforms. The output
 receives populated `color_range`, `color_space`, `color_transfer`, and
 `color_primaries` fields.
 
+The two SDR paths use the same chroma filter. For left-sited input a luma
+pixel equidistant from two chroma samples uses the left one. This produces
+the same 2×2 nearest-neighbor expansion as centered input, not a phase-aware
+linear interpolation. Unspecified siting takes the same path. Other explicit
+positions are rejected. The output box filter is centered between two rows
+and columns: signal `center` in the muxer and H.264/HEVC VUI, then check the
+staged file. HDR preservation and tone mapping use their own filters.
+
 With `--max-frames`, one more decoded PTS (without inference) supplies the
 clip boundary when available. The copied streams use the same timeline.
 

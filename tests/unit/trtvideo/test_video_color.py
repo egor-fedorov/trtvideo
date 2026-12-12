@@ -1,3 +1,5 @@
+from fractions import Fraction
+
 import pytest
 
 from trtvideo.video.color import ColorContractError, SdrColorContract
@@ -25,6 +27,21 @@ def test_sdr_contract_normalizes_unknown_hd_metadata() -> None:
     assert contract.color_primaries == "bt709"
     assert contract.cvcuda_spec_name == "bt709"
     assert contract.limited_range
+
+
+@pytest.mark.parametrize("location", [None, "unknown", "unspecified", "left", "center"])
+def test_sdr_chroma_is_signalled_for_the_output_filter(location):
+    color = SdrColorContract.from_video_info(_video_info(chroma_location=location))
+    for codec in ("h264", "hevc"):
+        args = color.remux_args(codec, sar=Fraction(1), chroma="center")
+        assert args[args.index("-chroma_sample_location:v:0") + 1] == "center"
+        assert "chroma_sample_loc_type=1" in args[args.index("-bsf:v") + 1]
+
+
+@pytest.mark.parametrize("location", ["top", "topleft", "bottom", "bottomleft"])
+def test_sdr_does_not_silently_assume_unsupported_siting(location):
+    with pytest.raises(ColorContractError, match="SDR chroma_location"):
+        SdrColorContract.from_video_info(_video_info(chroma_location=location))
 
 
 def test_sdr_contract_maps_sd_and_full_range() -> None:

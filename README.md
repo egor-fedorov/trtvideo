@@ -898,6 +898,12 @@ matrix and range, and the output receives explicit color tags. For limited-range
 BT.709 with dense FP32 model bindings, trtvideo automatically uses fused CUDA
 kernels when supported; other SDR conversions continue to use CV-CUDA.
 
+For SDR, `left` and `center` input chroma positions are supported. Both use
+nearest-neighbor expansion of each 4:2:0 sample to a 2×2 block, also used
+when the position is unspecified. Explicitly different positions need
+resampling first. Output chroma is averaged over each block and signalled
+as `center`. This does not change HDR preservation or tone mapping.
+
 For HDR, choose `--hdr-mode preserve` or `--hdr-mode tonemap` explicitly.
 Input must be progressive HEVC
 Main10, 4:2:0, with explicit BT.2020 non-constant-luminance matrix, PQ or HLG,
