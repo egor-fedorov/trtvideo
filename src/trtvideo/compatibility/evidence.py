@@ -93,6 +93,25 @@ def _require_sha256(value: Any, label: str) -> str:
     return value
 
 
+def check_image_reference(reference: str) -> None:
+    """Reject implicit latest and known moving aliases; a digest takes precedence."""
+    name, separator, digest = reference.partition("@")
+    if separator:
+        if not name or not digest.startswith("sha256:"):
+            raise CompatibilityEvidenceError("Image reference requires a SHA256 digest")
+        _require_sha256(digest.removeprefix("sha256:"), "Image digest")
+        return
+    repository, _, tag = name.rsplit("/", 1)[-1].rpartition(":")
+    if (
+        not repository
+        or tag.lower() in {"latest", "main", "master", "edge", "nightly", "rolling"}
+        or not re.fullmatch(r"[\w][\w.-]{0,127}", tag, re.ASCII)
+    ):
+        raise CompatibilityEvidenceError(
+            "Image reference requires an explicit version tag or digest, not a floating tag"
+        )
+
+
 def _shape(value: Any, label: str) -> tuple[int, ...]:
     if (
         not isinstance(value, list)

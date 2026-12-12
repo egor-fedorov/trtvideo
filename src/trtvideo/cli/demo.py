@@ -48,7 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         paths = run_demo(args.root, gpu_id=args.gpu_id, force=args.force)
-    except (DemoError, OSError) as exc:
+    except (DemoError, OSError, ValueError) as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
         return 1
 

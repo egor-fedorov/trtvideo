@@ -3,8 +3,10 @@
 import importlib.util
 import sys
 from enum import IntEnum
+from hashlib import sha256
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -112,17 +114,13 @@ def test_failed_event_creation_does_not_destroy_an_uninitialized_event(
     assert destroyed == []
 
 
-@pytest.mark.parametrize("missing", ["engine", "context"])
-def test_tensorrt_creation_failures_stop_before_tensor_allocation(
-    monkeypatch,
-    tmp_path: Path,
-    missing: str,
-) -> None:
-    engine = None if missing == "engine" else SimpleNamespace(create_execution_context=lambda: None)
+@pytest.fixture
+def runtime_loader(monkeypatch):
+    deserialize = Mock(return_value=None)
     fake_trt = SimpleNamespace(
         __version__="test",
         ILogger=object,
-        Runtime=lambda logger: SimpleNamespace(deserialize_cuda_engine=lambda data: engine),
+        Runtime=lambda logger: SimpleNamespace(deserialize_cuda_engine=deserialize),
     )
 
     monkeypatch.setitem(sys.modules, "tensorrt", fake_trt)
@@ -136,9 +134,43 @@ def test_tensorrt_creation_failures_stop_before_tensor_allocation(
             set_device=lambda device: None,
         ),
     )
-    module = load_source("src/trtvideo/runtime/cvcuda_tensorrt.py")
+    return load_source("src/trtvideo/runtime/cvcuda_tensorrt.py"), deserialize
+
+
+@pytest.mark.parametrize("missing", ["engine", "context"])
+def test_tensorrt_creation_failures_stop_before_tensor_allocation(
+    runtime_loader,
+    tmp_path: Path,
+    missing: str,
+) -> None:
+    module, deserialize = runtime_loader
+    if missing == "context":
+        deserialize.return_value = SimpleNamespace(create_execution_context=lambda: None)
     path = tmp_path / "model.engine"
     path.write_bytes(b"fake engine")
     message = "Failed to load engine" if missing == "engine" else "Cannot create execution context"
     with pytest.raises(module.EngineLoadError, match=message):
         module.CvcudaTensorRTRuntime(str(path))
+
+
+def test_runtime_only_deserializes_the_verified_buffer(runtime_loader, tmp_path, monkeypatch):
+    module, deserialize = runtime_loader
+    path = tmp_path / "model.engine"
+    original = b"first version"
+    path.write_bytes(original)
+    expected = sha256(original).hexdigest()
+
+    def replace_after_hash(data):
+        digest = sha256(data)
+        path.write_bytes(b"second version")
+        return digest
+
+    monkeypatch.setattr(module, "sha256", replace_after_hash)
+    with pytest.raises(module.EngineLoadError, match="Failed to load engine"):
+        module.CvcudaTensorRTRuntime(str(path), expected_sha256=expected)
+    deserialize.assert_called_once_with(original)
+
+    deserialize.reset_mock()
+    with pytest.raises(module.EngineContractError, match="SHA-256"):
+        module.CvcudaTensorRTRuntime(str(path), expected_sha256=expected)
+    deserialize.assert_not_called()

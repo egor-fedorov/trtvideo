@@ -39,7 +39,9 @@ def current_fp16_converter() -> Converter:
             keep_io_types=KEEP_IO_TYPES_FOR_FP16,
         )
     except PackageNotFoundError as exc:
-        raise OnnxBundleError("FP16 preparation requires trtvideo[export] or the model-tools image") from exc
+        raise OnnxBundleError(
+            "FP16 preparation requires trtvideo[export] or the model-tools image"
+        ) from exc
 
 
 def _read_converter(value: object) -> Converter:
@@ -124,6 +126,28 @@ def read_preparation(model: Path, output: OnnxIdentity) -> Preparation | None:
     return validate_preparation(value, output)
 
 
+def verified_fp16_preparation(
+    model: Path, *, source: OnnxIdentity, width: int, height: int, scale: int
+) -> Preparation:
+    """Validate a cached demo or benchmark conversion against its verified FP32 export."""
+    identity = inspect_onnx_bundle(model).identity()
+    # Both engine caches identify the canonical prepared model by graph hash.
+    if identity["external_file_count"]:
+        raise OnnxBundleError("canonical FP16 must be a self-contained ONNX")
+    receipt = read_preparation(model, identity)
+    if receipt is None or receipt["source"] != source:
+        raise OnnxBundleError("missing or mismatched FP32 source evidence")
+    if (
+        receipt["width"] != width
+        or receipt["height"] != height
+        or receipt["scale"] != scale
+        or receipt["precision"] != "fp16"
+        or receipt.get("converter") != current_fp16_converter()
+    ):
+        raise OnnxBundleError("stale FP16 conversion parameters or tool versions")
+    return receipt
+
+
 @contextmanager
 def record_preparation(
     source: Path,
@@ -143,15 +167,22 @@ def record_preparation(
         yield graph
         generated = inspect_onnx_bundle(graph)
         record = Preparation(
-            schema_version=1, source=before, output=generated.identity(),
-            width=width, height=height, scale=scale, precision=precision,
+            schema_version=1,
+            source=before,
+            output=generated.identity(),
+            width=width,
+            height=height,
+            scale=scale,
+            precision=precision,
         )
         if converter is not None:
             record["converter"] = converter
         with locked_directory(output.parent):
             original = inspect_onnx_bundle(source)
             if original.identity() != before:
-                raise OnnxBundleError("Source ONNX graph or external weights changed during preparation")
+                raise OnnxBundleError(
+                    "Source ONNX graph or external weights changed during preparation"
+                )
             inputs = [source, *(source.parent / f.location for f in original.external_files)]
             with stage_onnx_publication(
                 {graph: generated},
@@ -159,4 +190,6 @@ def record_preparation(
                 report=preparation_path(output),
                 inputs=inputs,
             ) as receipt:
-                receipt.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                receipt.write_text(
+                    json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+                )

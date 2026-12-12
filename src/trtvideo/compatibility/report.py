@@ -14,6 +14,7 @@ from trtvideo import package_version
 from trtvideo.artifacts import write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
+    check_image_reference,
     command_evidence,
     conformance_evidence,
     engine_evidence,
@@ -27,6 +28,7 @@ from trtvideo.compatibility.media import (
     inspect_media,
     validate_media,
 )
+from trtvideo.compatibility.workflow import verify_smoke_journal
 from trtvideo.diagnostics.doctor import DoctorReport, run_doctor
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
 
@@ -54,6 +56,7 @@ class CompatibilityRequest:
     gpu_id: int
     output_dir: Path
     input_manifest: Path | None = None
+    workflow_state: Path | None = None
 
 
 def _doctor_evidence(report: DoctorReport) -> dict[str, Any]:
@@ -94,6 +97,11 @@ def _image_evidence(reference: str) -> tuple[dict[str, str], list[str]]:
             errors.append(str(exc))
     if image["reference"] in {"", "unknown"}:
         errors.append("Image reference is required")
+    else:
+        try:
+            check_image_reference(image["reference"])
+        except CompatibilityEvidenceError as exc:
+            errors.append(str(exc))
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", image["repository_revision"]) is None:
         errors.append("Container image has no repository revision")
     if image["source_dirty"] != "0":
@@ -204,6 +212,7 @@ def render_issue_markdown(report: dict[str, Any]) -> str:
             "",
             _json_block(
                 {
+                    "smoke_evidence": report["smoke_evidence"],
                     "input_preparation": report["input_preparation"],
                     "media": report["media"],
                 }
@@ -317,8 +326,11 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         if not doctor.ready:
             errors.append("Static runtime doctor did not pass")
 
+    smoke_evidence = "manual" if request.workflow_state is None else "unverified"
     if model_spec is not None and request.expected_frames > 0:
         try:
+            if request.input_video.samefile(request.output_video):
+                raise CompatibilityMediaError("Input and processed output must be different files")
             input_inspection = inspect_media(
                 request.input_video,
                 collect_packets=False,
@@ -335,10 +347,27 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
                 model=model_spec,
                 expected_frames=request.expected_frames,
             )
+            if input_inspection.identity["sha256"] == output_inspection.identity["sha256"]:
+                warnings.append(
+                    "Input and output have identical SHA256 hashes. Review the smoke-test "
+                    "commands and the output before submitting."
+                )
+            if request.workflow_state is not None:
+                verify_smoke_journal(
+                    request.workflow_state,
+                    {
+                        "input": (request.input_video, input_inspection.identity),
+                        "engine": (request.engine, engine["engine"]),
+                        "smoke": (request.output_video, output_inspection.identity),
+                    },
+                )
+                smoke_evidence = "compatibility-check"
+        except OSError:
+            media = {"valid": False, "errors": ["Cannot identify input or output video"]}
         except (CompatibilityEvidenceError, CompatibilityMediaError) as exc:
             media = {"valid": False, "errors": [str(exc)]}
         if not media["valid"]:
-            errors.append("Smoke-test output validation did not pass")
+            errors.append(f"Smoke-test output validation did not pass: {media['errors'][0]}")
 
     if request.input_manifest is not None:
         try:
@@ -372,6 +401,7 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
             "doctor": doctor_data,
         },
         "media": media,
+        "smoke_evidence": smoke_evidence,
         "input_preparation": input_preparation,
         "request": {
             "expected_frames": request.expected_frames,

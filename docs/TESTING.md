@@ -84,7 +84,13 @@ make test-export-integration
 and through the registered PyTorch ONNX exporter. Channel-distinct inputs must
 match PyTorch exactly, and the exported graph must not use the incompatible
 `SpaceToDepth` lowering. No GPU, model weights, or TensorRT engines are needed.
-The exporter tests are not part of `make check`; the ONNX metadata tests are.
+`make check` includes the export metadata round trip, shape specialization
+and failed-publication tests in `tests/integration/`. CI additionally runs the
+real exporter tests with the CPU-only export extra. To run that step natively:
+
+```bash
+uv run --python 3.12 --frozen --extra export python -m pytest tests/model_tools
+```
 
 ### CLI/Docker Smoke
 

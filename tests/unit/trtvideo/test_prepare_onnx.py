@@ -20,7 +20,6 @@ from trtvideo.cli.export_onnx import (
 from trtvideo.cli.prepare_onnx import (
     ONNXPrecision,
     convert_to_mixed_precision,
-    is_dynamic,
     output_path_for_variant,
     parse_size,
 )
@@ -314,19 +313,6 @@ def test_parse_size(value: str, expected: dict[str, int | str]) -> None:
 def test_parse_size_exits_for_invalid_values(value: str) -> None:
     with pytest.raises(SystemExit):
         parse_size(value)
-
-
-@pytest.mark.parametrize(
-    ("dims", "expected"),
-    [
-        ([1, 3, 720, 1280], False),
-        ([1, 3, "height", 1280], True),
-        ([1, 3, -1, 1280], True),
-        ([1, 3, 0, 1280], True),
-    ],
-)
-def test_is_dynamic(dims: list[int | str], expected: bool) -> None:
-    assert is_dynamic(dims) is expected
 
 
 @pytest.mark.parametrize(

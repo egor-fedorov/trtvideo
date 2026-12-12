@@ -134,7 +134,8 @@ def test_run_preserves_processing_error_and_existing_output_if_cleanup_fails(tmp
     track.close.side_effect = OSError("track trailer failed")
     failure = EngineError("inference failed")
 
-    def fail_during_processing(frame_times):
+    def fail_during_processing(frame_times, engine_digest):
+        assert engine_digest is None
         pipeline._track = track
         pipeline._working_output().write_bytes(b"unfinished")
         raise failure

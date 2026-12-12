@@ -171,12 +171,15 @@ a fresh directory.
 For an existing ONNX graph, replace `--checkpoint` with `--onnx`. A fully static
 graph supplies its own input resolution and is passed directly to
 `build-engine`, and this route works in the narrower production image. A dynamic
-graph is prepared as mixed FP16 in model-tools. Pass `--scale N` if it lacks
-scale metadata. The checker reads the exporter's `trtvideo.scale` property and
+graph is prepared as mixed FP16 in model-tools, including graphs with a
+dynamic batch or output only. Each fixed spatial dimension is preserved;
+the default 1280x720 clip fills only unconstrained axes. Pass `--scale N`
+when neither corresponding input/output dimensions nor scale metadata
+establish a uniform positive integer scale. The checker reads `trtvideo.scale` and
 also accepts the older `trtvideo.upscale_scale` spelling. If both are present,
 they must agree. A custom `--input` must be SDR BT.709, is
-normalized to the media contract at its native resolution, and must match a
-static ONNX input shape. HDR and non-BT.709 inputs are rejected rather than
+normalized to the media contract at its native resolution, and must match
+every fixed dimension, even in `--dry-run`. HDR and non-BT.709 inputs are rejected rather than
 silently relabeled.
 
 The production image rejects checkpoint and dynamic-ONNX compatibility checks
@@ -286,8 +289,8 @@ or model weights.
 ### Start From Existing ONNX
 
 An existing ONNX file can skip `export-onnx`. It must already represent the RGB
-contract above. `prepare-onnx` cannot infer scale from symbolic output shapes,
-so pass it explicitly for a dynamic graph. For example, prepare a dynamic 2x
+contract above. `prepare-onnx` uses the same shape and scale rules as
+`compatibility-check`. There is no implicit 2x scale. For example, prepare a dynamic 2x
 graph as follows:
 
 ```bash
@@ -309,8 +312,10 @@ directly to `build-engine`.
 When preparation produces an ONNX file, keep the accompanying
 `<output>.onnx.prepare.json` beside it until the engine is built. It records
 the input and output bundle identities, resolution, scale and precision.
-Preparation verifies the staged graph and replaces the previous graph and
-receipt only after conversion succeeds. Use separate output directories to
+Preparation runs the full ONNX checker before replacing the previous graph
+and receipt. Inference cannot prove all custom operator shapes. The builder
+also checks the TensorRT network dimensions against the preparation receipt
+before compiling. Use separate output directories to
 keep both variants when preparing different models with the same filename.
 When rebuilding, the engine, requested timing cache and optional manifest
 are staged before replacing the previous files. A cache serialization or
@@ -462,7 +467,20 @@ docker run --rm --gpus all \
 ```
 
 Replace `vX.Y.Z` with a published immutable release tag or use the published
-image digest. Do not use `latest` for compatibility evidence.
+image digest. Untagged references and moving aliases such as `latest` and
+`main` are rejected. Only a digest pins the image contents.
+
+Use distinct input and processed output files, even for 1x restoration.
+Hard links and symlinks to the input do not count as separate files. If
+distinct files have identical hashes, review the commands and the output
+before submitting; the report includes a warning.
+
+`smoke_evidence: manual` means the reporter inspected existing files, not
+that it ran inference. `compatibility-check` passes its journal via
+`--workflow-state` and the reporter matches the input, engine and output
+against the completed steps before recording `smoke_evidence: compatibility-check`.
+This is a local consistency check, not an independent attestation. Do not
+upload the journal: it contains private paths and device details.
 
 For an existing ONNX model, use `--source-format onnx` and omit
 `--export-conformance`. The report records that source-checkpoint equivalence is

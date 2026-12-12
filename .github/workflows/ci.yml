@@ -27,6 +27,8 @@ jobs:
           enable-cache: false
       - name: Build and test the lightweight Python distributions
         run: bash .github/scripts/build-python-dist.sh "$RUNNER_TEMP/dist"
+      - name: Check CPU ONNX export against PyTorch
+        run: uv run --python 3.12 --frozen --extra export python -m pytest tests/model_tools
 
   checks:
     runs-on: ubuntu-24.04

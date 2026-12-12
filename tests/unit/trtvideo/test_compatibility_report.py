@@ -18,6 +18,7 @@ from trtvideo.compatibility.evidence import (
 from trtvideo.compatibility.input import FIXTURE_CONTRACT_VERSION
 from trtvideo.compatibility.media import MediaInspection, validate_media
 from trtvideo.compatibility.report import CompatibilityRequest, generate_compatibility_report
+from trtvideo.compatibility.workflow import WorkflowState, WorkflowStep
 from trtvideo.diagnostics.doctor import CheckResult, DoctorReport
 from trtvideo.models.export_conformance import EXPORT_PROBE_SHA256
 from trtvideo.models.onnx_bundle import inspect_onnx_bundle
@@ -381,6 +382,8 @@ def checkpoint_request(
         codec="h264",
         packets=True,
     )
+    input_inspection.identity.update(sha256=_sha(b"input"), size_bytes=5)
+    output_inspection.identity.update(sha256=_sha(b"output"), size_bytes=6)
     monkeypatch.setattr(
         report_module,
         "inspect_media",
@@ -425,6 +428,7 @@ def checkpoint_request(
 def test_generate_report_writes_sanitized_json_and_markdown(tmp_path, checkpoint_request):
     report = generate_compatibility_report(checkpoint_request)
     assert report["status"] == "valid"
+    assert report["smoke_evidence"] == "manual"
     assert report["source_engine_binding"] == {"build": "direct", "matched_export": "selected.onnx"}
     json_text = report["written_files"]["json"].read_text(encoding="utf-8")
     markdown = report["written_files"]["markdown"].read_text(encoding="utf-8")
@@ -433,6 +437,69 @@ def test_generate_report_writes_sanitized_json_and_markdown(tmp_path, checkpoint
     assert "2xExample" in markdown
     assert "community-reported" in markdown
     assert report["input_preparation"]["prepared_input"]["sha256"] == _sha(b"input")
+
+
+@pytest.mark.parametrize("kind", ["direct", "hardlink", "symlink"])
+def test_1x_report_requires_distinct_files(checkpoint_request, tmp_path, kind):
+    source = checkpoint_request.input_video
+    alias = tmp_path / "alias.mp4"
+    if kind == "direct":
+        alias = source
+    elif kind == "hardlink":
+        alias.hardlink_to(source)
+    else:
+        alias.symlink_to(source)
+    result = generate_compatibility_report(replace(checkpoint_request, output_video=alias))
+    assert result["status"] == "invalid"
+    assert "different files" in result["media"]["errors"][0]
+    assert result["written_files"]["markdown"].is_file()
+
+
+def test_identical_1x_files_are_flagged_for_review(checkpoint_request):
+    checkpoint_request.output_video.write_bytes(checkpoint_request.input_video.read_bytes())
+    output = report_module.inspect_media(checkpoint_request.output_video)
+    output.identity.update(sha256=_sha(b"input"), size_bytes=5)
+    report = generate_compatibility_report(checkpoint_request)
+    assert report["status"] == "valid"
+    assert "identical SHA256" in report["written_files"]["markdown"].read_text()
+
+
+@pytest.mark.parametrize(
+    "image",
+    ["trtvideo", "trtvideo:latest", "host:5000/org/name", "org/name:main", "img@sha256:bad"],
+)
+def test_floating_or_invalid_image_reference_cannot_qualify(checkpoint_request, image):
+    report = generate_compatibility_report(replace(checkpoint_request, image_reference=image))
+    assert report["status"] == "invalid"
+    assert any("Image" in error for error in report["errors"])
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_workflow_smoke_evidence_requires_corresponding_journal_artifacts(
+    checkpoint_request, tmp_path, index
+):
+    request = replace(
+        checkpoint_request,
+        image_reference="host:5000/org/name@sha256:" + "1" * 64,
+        workflow_state=tmp_path / "compatibility.state.json",
+    )
+    state = WorkflowState(request.workflow_state, {}, [])
+    for key, path in (
+        ("input", request.input_video),
+        ("engine", request.engine),
+        ("smoke", request.output_video),
+    ):
+        state.complete(WorkflowStep(key, key, (key,), outputs=(path,)), tmp_path)
+    result = generate_compatibility_report(request)
+    assert result["status"] == "valid"
+    assert result["smoke_evidence"] == "compatibility-check"
+    assert str(tmp_path) not in result["written_files"]["markdown"].read_text()
+    journal = json.loads(request.workflow_state.read_text())
+    journal["completed_steps"][index]["artifacts"][0]["sha256"] = "0" * 64
+    request.workflow_state.write_text(json.dumps(journal))
+    result = generate_compatibility_report(request)
+    assert result["status"] == "invalid"
+    assert result["smoke_evidence"] == "unverified"
 
 
 def test_same_shape_onnx_with_wrong_engine_is_invalid_even_in_legacy_report(

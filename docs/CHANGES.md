@@ -71,6 +71,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
   metadata without a second video-track rewrite; `--hdr-mode tonemap`
   converts to 100-nit SDR BT.709 before inference with an SDR model. Compatibility
   reports accept declared SDR-capable engines but do not validate HDR domains.
+  The runtime checks the declared hash against the exact engine bytes it loads.
   The final container probe verifies HDR color. `trtvideo doctor --hdr [preserve|tonemap]`
   checks the driver bindings, NVRTC, Main10 decode and the selected mode's
   encoder on the requested GPU without making them SDR requirements.
@@ -88,8 +89,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads
   discard their temporary files and leave previously cached assets untouched.
+  Cached FP16 graphs must match the current FP32 export and converter.
   Cached engines must match the GPU and runtime; unrelated processing errors
-  do not trigger an engine rebuild.
+  do not trigger an engine rebuild. A failed validation preserves the last
+  successful video and report together.
 - Added ty alongside mypy as a required Docker and CI type-checking gate for
   application and benchmark code. `make typecheck` runs both checkers;
   `make typecheck-mypy` and `make typecheck-ty` run them individually.
@@ -97,7 +100,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   check tools. GPU runtime and model export upgrades remain manually qualified.
 - Added an opt-in full-dependency type audit (`make build-typecheck-runtime`
   and `make typecheck-runtime`) and CPU ONNX export integration tests
-  (`make test-export-integration`). Partial native API declarations cover the
+  (`make test-export-integration`). CI runs the real exporter tests with CPU
+  PyTorch. Partial native API declarations cover the
   production CUDA/TensorRT/CV-CUDA/NVCodec frame path and TensorRT engine builder.
   Core runtime, HDR driver calls, builder, and profiler modules enforce stricter
   typing; positive and negative type-contract tests run in both environments and
@@ -106,6 +110,13 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Compatibility reports distinguish manual evidence from a matching
+  `compatibility-check` journal, reject known floating image references
+  and input/output aliases, and flag identical video hashes for review.
+- `prepare-onnx` and `compatibility-check` preserve fixed axes of partially
+  dynamic graphs. Pass `--scale N` when shapes and metadata do not establish
+  the scale; preparation no longer assumes 2x. Inconsistent graphs fail
+  before publication, and TensorRT checks the prepared dimensions at build time.
 - Video output is restricted to single-file MP4, M4V, MOV and MKV containers.
   FFmpeg preflight uses a private directory and the same explicit muxer as
   the final output, so segmented formats cannot overwrite neighboring files.

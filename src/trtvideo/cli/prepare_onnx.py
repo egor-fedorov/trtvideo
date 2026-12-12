@@ -18,8 +18,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
-from trtvideo.models.export_conformance import ExportConformanceError, infer_upscale_scale
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
+from trtvideo.models.onnx_contract import read_onnx_contract
 from trtvideo.models.onnx_preparation import KEEP_IO_TYPES_FOR_FP16, record_preparation
 
 
@@ -63,46 +63,6 @@ def parse_size(size: str) -> TargetSpec:
         name = "1080p"
 
     return {"name": name, "h": h, "w": w}
-
-
-def dim_to_value(dim: Any) -> int | str:
-    """Return a readable ONNX dim value or symbolic name."""
-    if dim.dim_param:
-        return dim.dim_param
-    return dim.dim_value
-
-
-def get_dims(model: Any) -> tuple[str, list[int | str], str, list[int | str]]:
-    """Return names and dimensions of input/output tensors.
-
-    Args:
-        model: Loaded ONNX model.
-
-    Returns:
-        Tuple (inp_name, inp_dims, out_name, out_dims).
-    """
-    inp = model.graph.input[0]
-    out = model.graph.output[0]
-    inp_dims = [dim_to_value(d) for d in inp.type.tensor_type.shape.dim]
-    out_dims = [dim_to_value(d) for d in out.type.tensor_type.shape.dim]
-    return inp.name, inp_dims, out.name, out_dims
-
-
-def is_dynamic(dims: list[int | str]) -> bool:
-    """Check for dynamic axes.
-
-    Args:
-        dims: List of tensor dimensions.
-
-    Returns:
-        True if there are dynamic axes.
-    """
-    for dim in dims:
-        if isinstance(dim, str) and dim:
-            return True
-        if isinstance(dim, int) and dim <= 0:
-            return True
-    return False
 
 
 def output_path_for_variant(
@@ -183,7 +143,11 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> No
     parser.add_argument(
         "--output-dir", "--output_dir", default="./models/onnx", help="Output directory"
     )
-    parser.add_argument("--scale", type=int, default=2, help="Model scale factor (default: 2)")
+    parser.add_argument(
+        "--scale",
+        type=int,
+        help="Positive integer scale; required if ONNX shapes and metadata do not establish it",
+    )
     parser.add_argument(
         "--precision",
         choices=["fp32", "fp16"],
@@ -209,6 +173,23 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> No
         sys.exit(f"ERROR: {exc}")
 
 
+def _check_graph(path: Path) -> None:
+    import onnx
+
+    try:
+        # A structural check alone accepts e.g. an Identity declared as a 2x upscaler.
+        onnx.checker.check_model(str(path), full_check=True)
+    except (onnx.checker.ValidationError, onnx.shape_inference.InferenceError) as exc:
+        raise OnnxBundleError(f"ONNX validation failed for {path.name}: {exc}") from exc
+    model = onnx.load(path, load_external_data=False)
+    if any(op.domain not in ("", "ai.onnx") for op in model.opset_import):
+        print(
+            "WARNING: ONNX cannot verify all custom operator shapes; "
+            "build-engine will check the TensorRT dimensions.",
+            file=sys.stderr,
+        )
+
+
 def _prepare(args: argparse.Namespace) -> None:
     if not os.path.exists(args.onnx_path):
         print(f"ERROR: File not found: {args.onnx_path}", file=sys.stderr)
@@ -218,6 +199,8 @@ def _prepare(args: argparse.Namespace) -> None:
         if not args.quiet:
             print(*a, **kw)
 
+    if args.scale is not None and args.scale <= 0:
+        raise OnnxBundleError("--scale must be a positive integer")
     if args.precision == "fp16":
         _fp16_converter()  # Fail before reading weights or creating any output.
     import onnx
@@ -225,87 +208,63 @@ def _prepare(args: argparse.Namespace) -> None:
 
     source = Path(args.onnx_path)
     before = inspect_onnx_bundle(source).identity()
-    inp_name, inp_dims, out_name, out_dims = get_dims(onnx.load(source, load_external_data=False))
-    basename = os.path.splitext(os.path.basename(args.onnx_path))[0]
-    targets = [parse_size(size) for size in args.size] or TARGETS
-
-    log(f"File:   {args.onnx_path}")
-    log(f"Input:  {inp_name} {inp_dims}")
-    log(f"Output: {out_name} {out_dims}")
+    contract = read_onnx_contract(source)
+    log(f"File:   {source}")
+    log(f"Input:  {contract.input_name} {contract.input_shape}")
+    log(f"Output: {contract.output_name} {contract.output_shape}")
     log(f"Precision: {args.precision}")
 
-    if not is_dynamic(inp_dims):
-        h, w = inp_dims[2], inp_dims[3]
-        if args.precision == "fp32":
-            log(f"\nDimensions are already static ({w}x{h}). Ready for build-engine.")
-            log(f"Copy the file to {args.output_dir}/ if not already there.")
-            return
+    # Resolve all requested sizes before publishing any variants. A fixed H/W pair
+    # (e.g. dynamic batch only) collapses the default presets into one target.
+    requested = [parse_size(size) for size in args.size]
+    variants = dict.fromkeys(
+        contract.resolve(
+            scale=args.scale,
+            size=(target["w"], target["h"]) if requested else None,
+            defaults=(target["w"], target["h"]),
+        )
+        for target in requested or TARGETS
+    )
+    if not contract.dynamic and args.precision == "fp32":
+        _check_graph(source)
+        log("\nDimensions are already static. Ready for build-engine.")
+        return
 
-        os.makedirs(args.output_dir, exist_ok=True)
-        out_path = output_path_for_variant(args.output_dir, basename, None, args.precision)
-        # Static conversion does not use --scale; record what the graph actually declares.
-        try:
-            scale = infer_upscale_scale(tuple(map(int, inp_dims)), tuple(map(int, out_dims)))
-        except (ValueError, ExportConformanceError):
-            scale = None
+    for width, height, scale in variants:
+        name = parse_size(f"{width}x{height}")["name"] if contract.dynamic else None
+        output = Path(output_path_for_variant(args.output_dir, source.stem, name, args.precision))
         with record_preparation(
             source,
             before,
-            Path(out_path),
-            width=int(w),
-            height=int(h),
+            output,
+            width=width,
+            height=height,
             scale=scale,
             precision=args.precision,
         ) as staged:
-            convert_to_mixed_precision(args.onnx_path, str(staged))
-        size_mb = os.path.getsize(out_path) / (1024 * 1024)
-        log(
-            "\nStatic FP16 mixed-precision variant created "
-            f"(FP32 I/O kept): [{size_mb:.1f} MB] {out_path}"
-        )
-        return
-
-    log(f"\nDynamic axes detected. Creating static variants (scale={args.scale}x)...")
-    os.makedirs(args.output_dir, exist_ok=True)
-
-    for target in targets:
-        h_in, w_in = target["h"], target["w"]
-        h_out, w_out = h_in * args.scale, w_in * args.scale
-        out_path = output_path_for_variant(
-            args.output_dir,
-            basename,
-            str(target["name"]),
-            args.precision,
-        )
-        with record_preparation(
-            source,
-            before,
-            Path(out_path),
-            width=w_in,
-            height=h_in,
-            scale=args.scale,
-            precision=args.precision,
-        ) as staged:
-            static_path = staged.with_suffix(".fp32.onnx") if args.precision == "fp16" else staged
-            save_static_variant(
-                onnx_module=onnx,
-                update_model_dims_module=update_model_dims,
-                source_path=args.onnx_path,
-                output_path=str(static_path),
-                inp_name=inp_name,
-                out_name=out_name,
-                input_h=h_in,
-                input_w=w_in,
-                scale=args.scale,
-            )
+            static = source
+            if contract.dynamic:
+                static = staged.with_suffix(".fp32.onnx") if args.precision == "fp16" else staged
+                save_static_variant(
+                    onnx_module=onnx,
+                    update_model_dims_module=update_model_dims,
+                    source_path=str(source),
+                    output_path=str(static),
+                    inp_name=contract.input_name,
+                    out_name=contract.output_name,
+                    input_h=height,
+                    input_w=width,
+                    scale=scale,
+                )
+            _check_graph(static)
             if args.precision == "fp16":
-                convert_to_mixed_precision(str(static_path), str(staged))
+                convert_to_mixed_precision(str(static), str(staged))
+                _check_graph(staged)
 
-        size_mb = os.path.getsize(out_path) / (1024 * 1024)
-        io_note = " | FP32 I/O kept" if args.precision == "fp16" else ""
+        size_mb = output.stat().st_size / (1024 * 1024)
         log(
-            f"  {target['name']}: {w_in}x{h_in} -> {w_out}x{h_out} "
-            f"| {args.precision}{io_note}  [{size_mb:.1f} MB]  {out_path}"
+            f"  {width}x{height} -> {width * scale}x{height * scale} "
+            f"| {args.precision}  [{size_mb:.1f} MB]  {output}"
         )
 
     log(f"\nDone. Next step: build-engine {args.output_dir}/<model>.onnx")

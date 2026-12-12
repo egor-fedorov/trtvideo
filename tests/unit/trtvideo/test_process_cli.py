@@ -106,7 +106,8 @@ from trtvideo.cli.process import main
 from trtvideo.pipelines import nvcodec
 from trtvideo.video.metadata import VideoMetadata
 
-def execute(self, times):
+def execute(self, times, engine_digest):
+    assert engine_digest is None
     os.write(1, b"native warning\\n")
     ctypes.CDLL(None).puts(b"buffered warning")
     print("python warning")

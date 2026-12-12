@@ -1,6 +1,7 @@
 /models/
 /videos/
 .demo/
+.demo-native/
 artefacts/
 venv/
 .venv/

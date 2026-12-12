@@ -37,6 +37,117 @@ def test_corrupt_cached_onnx_is_a_cache_miss(tmp_path):
     assert not demo_workflow._valid_onnx(graph, fp16=False)
 
 
+@pytest.mark.parametrize("change", ["source", "receipt", "output", "converter"])
+def test_demo_converts_only_stale_fp16_without_force(tmp_path, monkeypatch, change):
+    import onnx
+    from onnx import TensorProto, helper
+
+    from trtvideo.models import onnx_preparation
+    from trtvideo.models.onnx_bundle import inspect_onnx_bundle
+
+    paths = DemoPaths.under(tmp_path)
+    paths.onnx_dir.mkdir(parents=True)
+
+    def graph(path, *, fp16=False, value=1.0):
+        x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, 720, 1280])
+        y = helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 3, 1440, 2560])
+        dtype = TensorProto.FLOAT16 if fp16 else TensorProto.FLOAT
+        scale = helper.make_tensor("scale", TensorProto.FLOAT, [4], [1, 1, 2, 2])
+        unused = helper.make_tensor("unused", dtype, [1], [value])
+        resize = helper.make_node("Resize", ["x", "", "scale"], ["y"], mode="nearest")
+        model = helper.make_model(helper.make_graph([resize], "test", [x], [y], [scale, unused]))
+        contract = demo_workflow.EXPORT_CONTRACT_METADATA_VALUE
+        layout = demo_workflow.PIXEL_UNSHUFFLE_EXPORT_METADATA_VALUE
+        helper.set_model_props(
+            model,
+            {
+                demo_workflow.EXPORT_CONTRACT_METADATA_KEY: contract,
+                demo_workflow.EXPORT_SCALE_METADATA_KEY: "2",
+                demo_workflow.PIXEL_UNSHUFFLE_EXPORT_METADATA_KEY: layout,
+            },
+        )
+        onnx.save(model, path)
+
+    graph(paths.fp32_onnx)
+    converter = dict(policy_version=1, onnx="1", onnxconverter_common="1", keep_io_types=True)
+    monkeypatch.setattr(onnx_preparation, "current_fp16_converter", lambda: converter)
+    monkeypatch.setattr(demo_workflow, "_valid_export_conformance", lambda _: True)
+    conversions = []
+
+    def convert(command):
+        assert command[2] == "trtvideo.cli.prepare_onnx"
+        identity = inspect_onnx_bundle(paths.fp32_onnx).identity()
+        conversions.append(identity)
+        with onnx_preparation.record_preparation(
+            paths.fp32_onnx,
+            identity,
+            paths.fp16_onnx,
+            width=1280,
+            height=720,
+            scale=2,
+            precision="fp16",
+        ) as staged:
+            graph(staged, fp16=True)
+
+    monkeypatch.setattr(demo_workflow, "_run", convert)
+    demo_workflow._prepare_model(paths, force=False)
+    demo_workflow._prepare_model(paths, force=False)
+    assert len(conversions) == 1
+    if change == "source":
+        graph(paths.fp32_onnx, value=0.25)
+    elif change == "receipt":
+        onnx_preparation.preparation_path(paths.fp16_onnx).unlink()
+    elif change == "output":
+        graph(paths.fp16_onnx, fp16=True, value=0.25)
+    else:
+        converter["policy_version"] = 2
+    demo_workflow._prepare_model(paths, force=False)
+    assert len(conversions) == 2
+    assert (conversions[0] != conversions[1]) is (change == "source")
+
+
+def test_demo_publishes_only_validated_output_and_matching_report(tmp_path, monkeypatch):
+    paths = DemoPaths.under(tmp_path)
+    for path in (
+        paths.weights,
+        paths.source_video,
+        paths.fp16_onnx,
+        paths.export_conformance,
+        paths.engine,
+        paths.input_video,
+        paths.input_manifest,
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+    for fn in ("download_weights", "download_video", "_prepare_model", "_build_engine"):
+        monkeypatch.setattr(demo_workflow, fn, lambda *args, **kwargs: None)
+    observation = {"chroma": {}}
+    monkeypatch.setattr(demo_workflow, "_prepare_input", lambda *a, **k: observation)
+    monkeypatch.setattr(demo_workflow, "validate_demo_video", lambda *a: observation)
+    monkeypatch.setattr(demo_workflow, "validate_demo_color_preservation", lambda *a: {})
+    data = b"valid"
+    monkeypatch.setattr(
+        demo_workflow, "_run_process", lambda p, **kw: p.output_video.write_bytes(data)
+    )
+    demo_workflow.run_demo(tmp_path, gpu_id=0, force=False)
+    previous = paths.report.read_bytes()
+    assert json.loads(previous)["assets"]["output"] == {
+        "sha256": sha256_file(paths.output_video),
+        "path": "output/demo_1440p.mp4",
+        "size_bytes": len(data),
+    }
+
+    def reject(*args):
+        raise DemoError("color mismatch")
+
+    data = b"invalid"
+    monkeypatch.setattr(demo_workflow, "validate_demo_color_preservation", reject)
+    with pytest.raises(DemoError, match="color mismatch"):
+        demo_workflow.run_demo(tmp_path, gpu_id=0, force=False)
+    assert paths.output_video.read_bytes() == b"valid"
+    assert paths.report.read_bytes() == previous
+
+
 def test_concurrent_demo_fails_before_touching_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(demo_workflow, "_run_demo", lambda *a, **k: pytest.fail("touched cache"))
     with locked_directory(tmp_path), pytest.raises(BlockingIOError, match="Another process"):

@@ -12,14 +12,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from trtvideo import package_version
 from trtvideo.artifacts import sha256_file, staged_outputs, write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
+    check_image_reference,
     file_identity,
+    load_json_object,
     public_value,
     validate_command_log,
 )
@@ -34,9 +36,8 @@ from trtvideo.compatibility.input import (
     probe_video_size,
 )
 from trtvideo.diagnostics.doctor import DoctorReport, run_doctor
-from trtvideo.models.export_conformance import EXPORT_SCALE_METADATA_KEY
-from trtvideo.models.manifest import static_upscale_scale
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
+from trtvideo.models.onnx_contract import OnnxContract, read_onnx_contract
 from trtvideo.models.onnx_preparation import preparation_path
 from trtvideo.runtime.build_device import inspect_build_device
 
@@ -44,7 +45,6 @@ WORKFLOW_SCHEMA_VERSION = 3
 HEARTBEAT_INTERVAL_SEC = 30.0
 MODEL_TOOLS_IMAGE = "ghcr.io/egor-fedorov/trtvideo-model-tools"
 SourceFormat = Literal["checkpoint", "onnx"]
-_SUPPORTED_ONNX_IO_TYPES = {1, 10}  # TensorProto.FLOAT and TensorProto.FLOAT16.
 
 
 class CompatibilityWorkflowError(RuntimeError):
@@ -67,17 +67,6 @@ class CompatibilityOptions:
     resume: bool = False
     dry_run: bool = False
     verbose: bool = False
-
-
-@dataclass(frozen=True)
-class OnnxContract:
-    """Planning-relevant ONNX tensor shape facts."""
-
-    dynamic: bool
-    input_name: str
-    input_shape: tuple[int | None, ...]
-    output_shape: tuple[int | None, ...]
-    scale: int | None
 
 
 @dataclass(frozen=True)
@@ -171,101 +160,11 @@ def _variant_name(width: int, height: int) -> str:
     return f"{width}x{height}"
 
 
-def _onnx_dimension(dimension: Any) -> int | None:
-    if getattr(dimension, "dim_param", ""):
-        return None
-    value = int(getattr(dimension, "dim_value", 0))
-    return value if value > 0 else None
-
-
-def _static_spatial(shape: tuple[int | None, ...]) -> tuple[int, int]:
-    height, width = shape[2], shape[3]
-    if height is None or width is None:
-        raise CompatibilityWorkflowError("Expected a static ONNX spatial shape")
-    return height, width
-
-
-def _onnx_metadata_scale(metadata: dict[str, str]) -> int | None:
-    scale: int | None = None
-    for key in (EXPORT_SCALE_METADATA_KEY, "trtvideo.upscale_scale"):
-        if key not in metadata:
-            continue
-        try:
-            value = int(metadata[key])
-        except ValueError as exc:
-            raise CompatibilityWorkflowError(f"ONNX {key} metadata is invalid") from exc
-        if value <= 0:
-            raise CompatibilityWorkflowError(f"ONNX {key} metadata must be positive")
-        if scale is not None and value != scale:
-            raise CompatibilityWorkflowError(
-                f"ONNX scale metadata keys disagree: "
-                f"{EXPORT_SCALE_METADATA_KEY}={scale}, {key}={value}"
-            )
-        scale = value
-    return scale
-
-
 def inspect_onnx_contract(path: Path) -> OnnxContract:
-    """Inspect one ONNX graph without initializing TensorRT or a GPU."""
-    if not path.is_file():
-        raise CompatibilityWorkflowError(f"ONNX source does not exist: {path}")
     try:
-        import onnx
-    except ImportError as exc:
-        raise CompatibilityWorkflowError(
-            "ONNX inspection requires a published trtvideo image"
-        ) from exc
-    try:
-        model = onnx.load(path, load_external_data=False)
-    except Exception as exc:
-        raise CompatibilityWorkflowError(f"Cannot load ONNX source: {path.name}") from exc
-    if len(model.graph.input) != 1 or len(model.graph.output) != 1:
-        raise CompatibilityWorkflowError("ONNX must contain exactly one input and one output")
-    input_tensor = model.graph.input[0]
-    output_tensor = model.graph.output[0]
-    for label, tensor in (("input", input_tensor), ("output", output_tensor)):
-        tensor_type = getattr(getattr(tensor, "type", None), "tensor_type", None)
-        element_type = int(getattr(tensor_type, "elem_type", 0))
-        if element_type not in _SUPPORTED_ONNX_IO_TYPES:
-            raise CompatibilityWorkflowError(
-                f"ONNX {label} must use FP32 or FP16 bindings, got element type {element_type}"
-            )
-    input_shape = tuple(
-        _onnx_dimension(dimension) for dimension in input_tensor.type.tensor_type.shape.dim
-    )
-    output_shape = tuple(
-        _onnx_dimension(dimension) for dimension in output_tensor.type.tensor_type.shape.dim
-    )
-    if len(input_shape) != 4 or len(output_shape) != 4:
-        raise CompatibilityWorkflowError("ONNX input and output must both be rank-4 NCHW tensors")
-    for label, shape in (("input", input_shape), ("output", output_shape)):
-        if shape[0] not in {None, 1} or shape[1] not in {None, 3}:
-            raise CompatibilityWorkflowError(
-                f"ONNX {label} must use batch 1 and three RGB channels, got {shape}"
-            )
-    fully_static = all(dimension is not None for dimension in (*input_shape, *output_shape))
-    metadata_scale = _onnx_metadata_scale({item.key: item.value for item in model.metadata_props})
-    inferred_scale = metadata_scale
-    if fully_static:
-        try:
-            inferred_scale = static_upscale_scale(
-                cast(tuple[int, ...], input_shape), cast(tuple[int, ...], output_shape)
-            )
-        except ValueError as exc:
-            raise CompatibilityWorkflowError(str(exc)) from exc
-        if metadata_scale is not None and metadata_scale != inferred_scale:
-            raise CompatibilityWorkflowError("ONNX shape and scale metadata disagree")
-    elif all(dimension is not None for dimension in input_shape):
-        raise CompatibilityWorkflowError(
-            "Partially dynamic ONNX output is unsupported; use a consistently dynamic graph"
-        )
-    return OnnxContract(
-        dynamic=not fully_static,
-        input_name=input_tensor.name,
-        input_shape=input_shape,
-        output_shape=output_shape,
-        scale=inferred_scale,
-    )
+        return read_onnx_contract(path)
+    except OnnxBundleError as exc:
+        raise CompatibilityWorkflowError(str(exc)) from exc
 
 
 def _append_verbose(command: list[str], enabled: bool) -> tuple[str, ...]:
@@ -288,29 +187,14 @@ def _resolve_dimensions_and_scale(
         width, height = custom_size or (DEFAULT_INPUT_WIDTH, DEFAULT_INPUT_HEIGHT)
         return width, height, None
     assert contract is not None
-    scale = contract.scale
-    if options.scale is not None:
-        if options.scale <= 0:
-            raise CompatibilityWorkflowError("--scale must be a positive integer")
-        if scale is not None and options.scale != scale:
-            raise CompatibilityWorkflowError(
-                f"--scale {options.scale} conflicts with the ONNX contract ({scale}x)"
-            )
-        scale = options.scale
-    if contract.dynamic:
-        if scale is None:
-            raise CompatibilityWorkflowError(
-                "Dynamic ONNX scale cannot be inferred; pass --scale explicitly"
-            )
-        width, height = custom_size or (DEFAULT_INPUT_WIDTH, DEFAULT_INPUT_HEIGHT)
-        return width, height, scale
-    height, width = _static_spatial(contract.input_shape)
-    if custom_size is not None and custom_size != (width, height):
-        raise CompatibilityWorkflowError(
-            "Custom input resolution does not match static ONNX input: "
-            f"video={custom_size[0]}x{custom_size[1]}, ONNX={width}x{height}"
+    try:
+        return contract.resolve(
+            scale=options.scale,
+            size=custom_size,
+            defaults=(DEFAULT_INPUT_WIDTH, DEFAULT_INPUT_HEIGHT),
         )
-    return width, height, scale
+    except OnnxBundleError as exc:
+        raise CompatibilityWorkflowError(str(exc)) from exc
 
 
 def build_plan(
@@ -539,6 +423,8 @@ def _resolved_plan(
         str(DEFAULT_INPUT_FRAMES),
         "--commands-file",
         str(paths.commands),
+        "--workflow-state",
+        str(paths.state),
         "--image-reference",
         os.environ.get("TRTVIDEO_IMAGE_REF", "unknown"),
         "--gpu-id",
@@ -767,6 +653,26 @@ class WorkflowState:
         self._write()
 
 
+def verify_smoke_journal(state: Path, evidence: dict[str, tuple[Path, dict[str, Any]]]) -> None:
+    """Match the report's input, engine and output to completed workflow steps."""
+    journal = load_json_object(state, "Compatibility workflow state")
+    steps = journal.get("completed_steps")
+    if journal.get("schema_version") != WORKFLOW_SCHEMA_VERSION or not isinstance(steps, list):
+        raise CompatibilityEvidenceError("Invalid compatibility workflow state")
+    for key, (path, identity) in evidence.items():
+        records = [s for s in steps if isinstance(s, dict) and s.get("key") == key]
+        artifacts = records[0].get("artifacts") if len(records) == 1 else None
+        if not path.is_relative_to(state.parent) or not isinstance(artifacts, list):
+            raise CompatibilityEvidenceError(f"Missing workflow evidence for {key}")
+        expected = {
+            "path": path.relative_to(state.parent).as_posix(),
+            "size_bytes": identity["size_bytes"],
+            "sha256": identity["sha256"],
+        }
+        if expected not in artifacts:
+            raise CompatibilityEvidenceError(f"Workflow evidence for {key} does not match")
+
+
 def _clean_outputs(step: WorkflowStep, root: Path) -> None:
     resolved_root = root.resolve()
     for output in step.outputs:
@@ -896,6 +802,11 @@ def run_workflow(
     if plan.options.dry_run:
         print_dry_run(plan)
         return plan.paths
+    if reference := os.environ.get("TRTVIDEO_IMAGE_REF"):
+        try:
+            check_image_reference(reference)
+        except CompatibilityEvidenceError as exc:
+            raise CompatibilityWorkflowError(str(exc)) from exc
     print(
         "Compatibility check started; full execution typically takes 10-30 minutes "
         "depending on the model and GPU.",
