@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.contracts.manifest import hardware_environment
+from benchmarks.scripts.runtime.docker import gpu_arguments
 from benchmarks.scripts.runtime.io import sha256_file as sha256_file
 from benchmarks.scripts.runtime.io import write_json as write_json
 from benchmarks.scripts.runtime.nvml import NvmlSampler
@@ -143,15 +144,12 @@ def environment_errors(environment: dict[str, Any]) -> list[str]:
 
 def probe_hardware_environment(*, image_id: str, gpu_id: int) -> dict[str, Any]:
     """Query the benchmark container's hardware contract without starting a workload."""
-    if gpu_id < 0:
-        raise ValueError("GPU id must be non-negative")
     result = subprocess.run(
         [
             "docker",
             "run",
             "--rm",
-            "--gpus",
-            "all",
+            *gpu_arguments(gpu_id),
             "--network",
             "none",
             image_id,
@@ -159,7 +157,7 @@ def probe_hardware_environment(*, image_id: str, gpu_id: int) -> dict[str, Any]:
             "-m",
             "benchmarks.scripts.runtime.environment",
             "--gpu-id",
-            str(gpu_id),
+            "0",
         ],
         check=True,
         capture_output=True,

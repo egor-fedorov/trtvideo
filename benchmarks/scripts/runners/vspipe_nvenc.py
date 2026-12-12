@@ -72,6 +72,8 @@ class VspipeNvencConfig:
             "-sn",
             "-dn",
             *self.encoder.ffmpeg_options(),
+            "-gpu",
+            str(self.gpu_id),
             "-pix_fmt",
             "yuv420p",
             "-color_range",

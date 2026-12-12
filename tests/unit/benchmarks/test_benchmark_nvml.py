@@ -266,3 +266,21 @@ def test_sampler_explains_missing_optional_dependency(monkeypatch: pytest.Monkey
 
     with pytest.raises(NvmlError, match="--group benchmark"):
         NvmlSampler(gpu_id=0).initialize()
+
+
+def test_sampler_requires_one_visible_gpu_and_records_host_index(monkeypatch):
+    driver = Mock()
+    driver.nvmlDeviceGetCount.return_value = 1
+    driver.nvmlDeviceGetMemoryInfo.return_value = None
+    driver.nvmlDeviceGetPowerManagementLimit.return_value = None
+    driver.nvmlDeviceGetCudaComputeCapability.return_value = None
+    monkeypatch.setattr(nvml_module.importlib, "import_module", lambda _: driver)
+    monkeypatch.setenv("TRTVIDEO_BENCHMARK_HOST_GPU_ID", "2")
+    sampler = NvmlSampler(0)
+    assert sampler.initialize()["index"] == 2
+    driver.nvmlDeviceGetHandleByIndex.assert_called_once_with(0)
+    sampler.shutdown()
+    driver.nvmlDeviceGetCount.return_value = 2
+    with pytest.raises(NvmlError, match="one visible GPU"):
+        NvmlSampler(0).initialize()
+    assert driver.nvmlShutdown.call_count == 2

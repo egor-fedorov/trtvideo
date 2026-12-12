@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import threading
 import time
 from dataclasses import asdict, dataclass, replace
@@ -397,8 +398,15 @@ class NvmlSampler:
                 "or the trtvideo:benchmark Docker image"
             ) from exc
         try:
+            host_index = os.environ.get("TRTVIDEO_BENCHMARK_HOST_GPU_ID")
             nvml.nvmlInit()
-            handle = nvml.nvmlDeviceGetHandleByIndex(self.gpu_id)
+            try:
+                if host_index is not None and (self.gpu_id != 0 or nvml.nvmlDeviceGetCount() != 1):
+                    raise NvmlError("Expected one visible GPU at container index 0")
+                handle = nvml.nvmlDeviceGetHandleByIndex(self.gpu_id)
+            except Exception:
+                nvml.nvmlShutdown()
+                raise
         except Exception as exc:
             raise NvmlError(f"Failed to initialize NVML for GPU {self.gpu_id}: {exc}") from exc
         self._nvml = nvml
@@ -410,7 +418,7 @@ class NvmlSampler:
             handle,
         )
         return {
-            "index": self.gpu_id,
+            "index": self.gpu_id if host_index is None else int(host_index),
             "name": _decode(_safe_call(nvml.nvmlDeviceGetName, handle, default="unknown")),
             "compute_capability": (
                 f"{compute_capability[0]}.{compute_capability[1]}"

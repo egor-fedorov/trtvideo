@@ -40,13 +40,14 @@ def test_measured_command(tmp_path, commands, who):
     (cmd,) = commands
     assert cmd[:3] == ["docker", "run", "--rm"]
     assert "HOME=/tmp" in cmd
-    assert cmd[cmd.index("--gpus") + 1] == "all"
+    assert cmd[cmd.index("--gpus") + 1] == "device=2"
+    assert "TRTVIDEO_BENCHMARK_HOST_GPU_ID=2" in cmd
     assert ("--network" in cmd) == (who == "tas")
     assert "TRTVIDEO_IMAGE_ID=sha256:test" in cmd and "TRTVIDEO_BENCHMARK_TIMEOUT_SECONDS" in cmd
     assert cmd[cmd.index("--engine") + 1] == "/app/" + job.model(who)
     if who == "trtexec":
         assert cmd[cmd.index("--onnx") + 1] == "/app/" + job.onnx
-    assert cmd[cmd.index("--gpu-id") + 1] == "2"
+    assert cmd[cmd.index("--gpu-id") + 1] == "0"
     assert cmd[cmd.index("--frames") + 1 :] == ["120", *job.options(who)]
     assert f"benchmarks.scripts.runners.{who}" in cmd
     assert f"{tmp_path}/models:/app/models" + ("" if who == "trtvideo" else ":ro") in cmd
@@ -58,7 +59,7 @@ def test_engine_builder_pins(tmp_path, commands):
     assert ops.run(tmp_path, "build-project-engine", JOB) == 0
     assert commands[-1][-7:] == [
         "--gpu-id",
-        "2",
+        "0",
         "/app/models/test.onnx",
         "-o",
         "/app/" + JOB.engine,
@@ -68,13 +69,18 @@ def test_engine_builder_pins(tmp_path, commands):
     assert ops.run(tmp_path, "build-tas-engine", JOB) == 0
     assert "benchmarks.scripts.workloads.build_tas_engine" in commands[-1]
     assert commands[-1][commands[-1].index("--network") + 1] == "none"
-    assert commands[-1][-4:] == ["--output", "/app/models/tas.engine", "--gpu-id", "2"]
+    assert commands[-1][-4:] == ["--output", "/app/models/tas.engine", "--gpu-id", "0"]
+    assert all(c[c.index("--gpus") + 1] == "device=2" for c in commands)
 
 
 def test_reused_controls_only_capture_tas(tmp_path, commands):
     job = replace(JOB, tensor_control="artefacts/tc", product_control="artefacts/pc")
     assert ops.run(tmp_path, "quality-gates", job) == 0
     assert len(commands) == 6
+    for cmd in commands:
+        if "--gpus" in cmd:
+            assert cmd[cmd.index("--gpus") + 1] == "device=2"
+            assert cmd[cmd.index("--gpu-id") + 1] == "0"
     assert all(("--network" in cmd) == ("--gpus" in cmd) for cmd in commands)
     assert "/app/artefacts/tc/production/trtvideo/manifest.json" in commands[2]
     assert "/app/artefacts/pc/trtvideo/run-01/manifest.json" in commands[-1]
