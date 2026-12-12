@@ -441,7 +441,13 @@ Docker runs left root-owned caches, fix ownership of the affected cache
 directories (including affected `__pycache__` directories) or use a fresh
 checkout. Do not run `sudo make check` or change permissions on the whole repository.
 
-On pull requests and pushes to `main`, the `checks` job builds the same image
+On pull requests and pushes to `main`, both CI jobs run
+`uv lock --check --python 3.12` with the pinned uv before building anything.
+Run the same command after changing dependency constraints or the project
+version. A frozen export alone uses the existing lock without checking it
+against `pyproject.toml`. The Docker dependency layers still use frozen exports.
+
+The `checks` job builds the same image
 and runs Ruff, ShellCheck, mypy, ty, the native API typing contracts, compileall, unit and
 GPU-free integration tests, CLI smoke and benchmark-figure checks. It also
 rehearses release promotion on the runner host, without GHCR credentials.

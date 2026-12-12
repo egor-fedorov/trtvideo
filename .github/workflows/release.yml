@@ -29,6 +29,8 @@ jobs:
         with:
           version: '0.13.10'
           enable-cache: false
+      - name: Check dependency lock
+        run: uv lock --check --python 3.12
       - name: Check stable tag and build the candidate distributions
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}

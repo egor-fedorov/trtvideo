@@ -146,7 +146,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   are unchanged.
 - Rebuilding production, model-tools and benchmark images after a source edit
   reuses the locked dependency layers. Changing only revision or build date
-  updates the image metadata without reinstalling the project.
+  updates the image metadata without reinstalling the project. CI and release
+  builds reject an outdated `uv.lock` before using frozen dependencies.
 - Docker development checks run as the invoking user rather than leaving
   root-owned caches and bytecode in the checkout.
 - GHCR releases stop on ambiguous manifest lookups and use lowercase package
