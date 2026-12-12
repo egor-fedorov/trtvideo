@@ -54,6 +54,7 @@ from trtvideo.video.probe import last_frame_end, probe_video
 pytestmark = pytest.mark.docker
 
 _MIN_BROADBAND_AUDIO_SI_SDR_DB = 20.0
+_BT709 = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
 
 
 def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -84,6 +85,8 @@ def test_compatibility_report_decodes_content_not_leading_cover(tmp_path):
             "0",
             "-pix_fmt",
             "yuvj420p",
+            "-vf",
+            "scale=out_range=full," + _BT709 + ":range=full",
             "-color_range",
             "pc",
             "-colorspace",
@@ -766,6 +769,8 @@ def test_video_only_clip_keeps_workflow_specific_validation(tmp_path, monkeypatc
             "4",
             "-c:v",
             "libx264",
+            "-vf",
+            _BT709 + ":range=limited",
             "-color_range",
             "tv",
             "-colorspace",
@@ -890,6 +895,8 @@ def test_compatibility_input_is_decodable_and_bound_to_its_manifest(tmp_path: Pa
             "libx264",
             "-pix_fmt",
             "yuv420p",
+            "-vf",
+            _BT709 + ":range=limited",
             "-color_range",
             "tv",
             "-colorspace",
