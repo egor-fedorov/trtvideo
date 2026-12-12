@@ -51,7 +51,7 @@ tag_digest() {
 }
 
 publish() {
-    local production=$1 tools=$2 version=$3 revision=$4 prerelease=$5 source tag latest
+    local production=$1 tools=$2 version=$3 revision=$4 prerelease=$5 source tag latest tag_revision
     local tags=("$version" "v$version" "sha-$revision")
     [[ $version =~ ^[0-9][0-9A-Za-z._-]*$ && $revision =~ ^[0-9a-f]{40}$ ]] || die "Invalid release identity"
     [[ $prerelease == true || $prerelease == false ]] || die "Unknown prerelease status: $prerelease"
@@ -63,6 +63,10 @@ publish() {
 
     # One barrier for both packages. In particular, do not tag production if model-tools fails.
     make test-release-gpu IMAGE="$production" MODEL_TOOLS_IMAGE="$tools"
+    # Check the live tag after the long GPU gate without updating the local tag.
+    git fetch --quiet --no-tags --no-recurse-submodules origin "refs/tags/v$version"
+    tag_revision=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+    [[ $tag_revision == "$revision" ]] || die "Release tag v$version moved before promotion"
     for source in "$production" "$tools"; do
         for tag in "${tags[@]}"; do tag_digest "$source" "$tag"; done
     done

@@ -248,6 +248,14 @@ class PromotionTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "test@example.org")
+        self.git("config", "user.name", "Release test")
+        self.git("commit", "--allow-empty", "-qm", "Release")
+        self.git("tag", "-a", f"v{VERSION}", "-m", "Annotated")
+        self.revision = self.git("rev-parse", "HEAD")
+        self.git("clone", "--bare", "-q", ".", "origin.git")
+        self.git("remote", "add", "origin", "origin.git")
         self.repos = [f"{self.host}/{self._testMethodName}/{name}" for name in ("prod", "tools")]
         self.old = [seed(repo, "latest", "old") for repo in self.repos]
         self.new = [seed(repo, "candidate-123", "new") for repo in self.repos]
@@ -271,9 +279,20 @@ class PromotionTest(unittest.TestCase):
         )
         gh.chmod(0o700)
 
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
     def publish(self, *, prerelease=False, fails=False, **env):
         result = subprocess.run(
-            ["bash", SCRIPT, "publish", *self.refs, VERSION, REVISION, str(prerelease).lower()],
+            [
+                "bash",
+                SCRIPT,
+                "publish",
+                *self.refs,
+                VERSION,
+                self.revision,
+                str(prerelease).lower(),
+            ],
             cwd=self.root,
             env={**self.env, **env},
             capture_output=True,
@@ -298,7 +317,7 @@ class PromotionTest(unittest.TestCase):
     def test_stable_and_retry(self):
         for _ in range(2):
             self.publish()
-            for tag in (VERSION, f"v{VERSION}", f"sha-{REVISION}", "latest"):
+            for tag in (VERSION, f"v{VERSION}", f"sha-{self.revision}", "latest"):
                 self.assertEqual(self.tags(tag), self.new)
 
     def test_prerelease_and_old_stable(self):
@@ -311,8 +330,22 @@ class PromotionTest(unittest.TestCase):
     def test_second_gate_failure(self):
         self.publish(fails=True, FAIL_TOOLS="1")
         self.assertEqual(self.tags("latest"), self.old)
-        for tag in (VERSION, f"v{VERSION}", f"sha-{REVISION}"):
+        for tag in (VERSION, f"v{VERSION}", f"sha-{self.revision}"):
             self.assertEqual(self.tags(tag), [None, None])
+
+    def test_tag_changes_during_gpu_gate(self):
+        self.git("commit", "--allow-empty", "-qm", "Other")
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "--detach", self.revision)
+        with (self.root / "Makefile").open("a") as makefile:
+            makefile.write(f'\t@git --git-dir=origin.git tag "$$CHANGE" v{VERSION}\n')
+        for action in ("-f", "-d"):
+            with self.subTest(action=action):
+                self.git("--git-dir=origin.git", "tag", "-f", f"v{VERSION}", self.revision)
+                self.publish(fails=True, CHANGE=action)
+                self.assertEqual(self.tags("latest"), self.old)
+                for tag in (VERSION, f"v{VERSION}", f"sha-{self.revision}"):
+                    self.assertEqual(self.tags(tag), [None, None])
 
     def test_candidate_retention_does_not_remove_promoted_digest(self):
         self.publish()
@@ -330,7 +363,14 @@ class PromotionTest(unittest.TestCase):
 
         old = version(abandoned, ["candidate-456"])
         versions = [old, version(self.new[0], ["candidate-123", VERSION, "latest"])]
-        for alias in (VERSION, f"v{VERSION}", f"sha-{REVISION}", "latest", "custom", "candidate-x"):
+        for alias in (
+            VERSION,
+            f"v{VERSION}",
+            f"sha-{self.revision}",
+            "latest",
+            "custom",
+            "candidate-x",
+        ):
             versions.append(version(self.new[0], ["candidate-123", alias]))
         versions.extend(
             [
@@ -349,7 +389,7 @@ class PromotionTest(unittest.TestCase):
         path = repo.split("/", 1)[1]
         request(f"http://{self.host}/v2/{path}/manifests/{abandoned}", "DELETE")
         self.assertIsNone(read_tag(repo, "candidate-456"))
-        for tag in ("candidate-123", VERSION, f"v{VERSION}", f"sha-{REVISION}", "latest"):
+        for tag in ("candidate-123", VERSION, f"v{VERSION}", f"sha-{self.revision}", "latest"):
             self.assertEqual(self.tags(tag), self.new)
 
     def test_conflict_in_second_package(self):
