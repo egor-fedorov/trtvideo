@@ -122,6 +122,7 @@ def test_checkpoint_plan_uses_default_fixture_and_complete_pipeline(tmp_path: Pa
     assert "--scale" not in plan.steps[3].command
     assert plan.paths.source_video not in plan.steps[1].outputs
     report_command = plan.steps[-1].command
+    assert report_command[report_command.index("--workflow-state") + 1] == str(plan.paths.state)
     assert report_command[report_command.index("--input-manifest") + 1] == str(
         plan.paths.input_manifest
     )
@@ -417,6 +418,14 @@ def test_dry_run_has_no_filesystem_or_gpu_side_effects(tmp_path: Path) -> None:
     )
 
     assert not options.output_dir.exists()
+
+
+def test_floating_image_rejected_before_doctor_or_build(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRTVIDEO_IMAGE_REF", "trtvideo:latest")
+    plan = build_plan(_options(tmp_path))
+    with pytest.raises(CompatibilityWorkflowError, match="floating tag"):
+        run_workflow(plan, doctor_runner=lambda **_: pytest.fail("doctor must not run"))
+    assert not plan.paths.root.exists()
 
 
 def test_streaming_executor_emits_deterministic_heartbeat() -> None:

@@ -92,6 +92,7 @@ class ExternalWeightsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-6000:])
             report = json.loads((output / "model-compatibility-report.json").read_text())
             self.assertEqual(report["status"], "valid", report["errors"])
+            self.assertEqual(report["smoke_evidence"], "compatibility-check")
             self.assertEqual(
                 report["source_engine_binding"]["build"], "prepared" if dynamic else "direct"
             )

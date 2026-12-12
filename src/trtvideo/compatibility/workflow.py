@@ -19,7 +19,9 @@ from trtvideo import package_version
 from trtvideo.artifacts import sha256_file, staged_outputs, write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
+    check_image_reference,
     file_identity,
+    load_json_object,
     public_value,
     validate_command_log,
 )
@@ -421,6 +423,8 @@ def _resolved_plan(
         str(DEFAULT_INPUT_FRAMES),
         "--commands-file",
         str(paths.commands),
+        "--workflow-state",
+        str(paths.state),
         "--image-reference",
         os.environ.get("TRTVIDEO_IMAGE_REF", "unknown"),
         "--gpu-id",
@@ -649,6 +653,26 @@ class WorkflowState:
         self._write()
 
 
+def verify_smoke_journal(state: Path, evidence: dict[str, tuple[Path, dict[str, Any]]]) -> None:
+    """Match the report's input, engine and output to completed workflow steps."""
+    journal = load_json_object(state, "Compatibility workflow state")
+    steps = journal.get("completed_steps")
+    if journal.get("schema_version") != WORKFLOW_SCHEMA_VERSION or not isinstance(steps, list):
+        raise CompatibilityEvidenceError("Invalid compatibility workflow state")
+    for key, (path, identity) in evidence.items():
+        records = [s for s in steps if isinstance(s, dict) and s.get("key") == key]
+        artifacts = records[0].get("artifacts") if len(records) == 1 else None
+        if not path.is_relative_to(state.parent) or not isinstance(artifacts, list):
+            raise CompatibilityEvidenceError(f"Missing workflow evidence for {key}")
+        expected = {
+            "path": path.relative_to(state.parent).as_posix(),
+            "size_bytes": identity["size_bytes"],
+            "sha256": identity["sha256"],
+        }
+        if expected not in artifacts:
+            raise CompatibilityEvidenceError(f"Workflow evidence for {key} does not match")
+
+
 def _clean_outputs(step: WorkflowStep, root: Path) -> None:
     resolved_root = root.resolve()
     for output in step.outputs:
@@ -778,6 +802,11 @@ def run_workflow(
     if plan.options.dry_run:
         print_dry_run(plan)
         return plan.paths
+    if reference := os.environ.get("TRTVIDEO_IMAGE_REF"):
+        try:
+            check_image_reference(reference)
+        except CompatibilityEvidenceError as exc:
+            raise CompatibilityWorkflowError(str(exc)) from exc
     print(
         "Compatibility check started; full execution typically takes 10-30 minutes "
         "depending on the model and GPU.",

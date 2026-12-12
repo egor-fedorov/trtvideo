@@ -109,6 +109,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Changed
 
+- Compatibility reports distinguish manual evidence from a matching
+  `compatibility-check` journal, reject known floating image references
+  and input/output aliases, and flag identical video hashes for review.
 - `prepare-onnx` and `compatibility-check` preserve fixed axes of partially
   dynamic graphs. Pass `--scale N` when shapes and metadata do not establish
   the scale; preparation no longer assumes 2x. Inconsistent graphs fail

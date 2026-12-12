@@ -467,7 +467,20 @@ docker run --rm --gpus all \
 ```
 
 Replace `vX.Y.Z` with a published immutable release tag or use the published
-image digest. Do not use `latest` for compatibility evidence.
+image digest. Untagged references and moving aliases such as `latest` and
+`main` are rejected. Only a digest pins the image contents.
+
+Use distinct input and processed output files, even for 1x restoration.
+Hard links and symlinks to the input do not count as separate files. If
+distinct files have identical hashes, review the commands and the output
+before submitting; the report includes a warning.
+
+`smoke_evidence: manual` means the reporter inspected existing files, not
+that it ran inference. `compatibility-check` passes its journal via
+`--workflow-state` and the reporter matches the input, engine and output
+against the completed steps before recording `smoke_evidence: compatibility-check`.
+This is a local consistency check, not an independent attestation. Do not
+upload the journal: it contains private paths and device details.
 
 For an existing ONNX model, use `--source-format onnx` and omit
 `--export-conformance`. The report records that source-checkpoint equivalence is

@@ -68,6 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Generated export-conformance JSON (required for checkpoints)",
     )
     parser.add_argument(
+        "--workflow-state",
+        type=Path,
+        help="Match smoke-test artifacts to an existing compatibility-check journal",
+    )
+    parser.add_argument(
         "--image-reference",
         default=os.environ.get("TRTVIDEO_IMAGE_REF", "unknown"),
         help="Exact image tag or digest (default: TRTVIDEO_IMAGE_REF)",
@@ -101,6 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         gpu_id=args.gpu_id,
         output_dir=args.output_dir,
         input_manifest=args.input_manifest,
+        workflow_state=args.workflow_state,
     )
     try:
         report = generate_compatibility_report(request)
