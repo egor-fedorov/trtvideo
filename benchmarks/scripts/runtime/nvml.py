@@ -51,6 +51,8 @@ _THROTTLE_CONSTANTS = {
     "hw_thermal_slowdown": "nvmlClocksThrottleReasonHwThermalSlowdown",
     "hw_power_brake_slowdown": "nvmlClocksThrottleReasonHwPowerBrakeSlowdown",
     "display_clock_setting": "nvmlClocksThrottleReasonDisplayClockSetting",
+    "board_limit": "nvmlClocksThrottleReasonBoardLimit",
+    "reliability": "nvmlClocksThrottleReasonReliability",
 }
 INVALID_THROTTLE_REASONS = {
     "hw_slowdown",
@@ -72,14 +74,18 @@ def _safe_call(function, *args, default=None):
 
 
 def decode_throttle_reasons(nvml: ModuleType, mask: int | None) -> tuple[str, ...] | None:
-    """Translate an NVML bit mask without persisting opaque numeric values."""
+    """Keep unknown bits visible even with older bindings or a newer driver."""
     if mask is None:
         return None
     reasons = []
+    remaining = mask
     for name, constant_name in _THROTTLE_CONSTANTS.items():
         constant = getattr(nvml, constant_name, 0)
         if constant and mask & constant:
             reasons.append(name)
+            remaining &= ~constant
+    if remaining:
+        reasons.append(f"unknown_{remaining:#x}")
     return tuple(sorted(reasons))
 
 
@@ -277,8 +283,8 @@ def summarize_samples(
     temperatures = [sample.temperature_c for sample in bounded if sample.temperature_c is not None]
     gpu_utilizations = [
         (s.relative_sec, s.gpu_utilization_percent)
-        for s in observed
-        if 0 <= s.relative_sec <= wall_time_sec and s.gpu_utilization_percent is not None
+        for s in interior
+        if s.gpu_utilization_percent is not None
     ]
     average_utilization = None
     if gpu_utilizations and wall_time_sec > 0:
@@ -399,6 +405,9 @@ class NvmlSampler:
             ) from exc
         try:
             host_index = os.environ.get("TRTVIDEO_BENCHMARK_HOST_GPU_ID")
+            if host_index is not None and not host_index.isdecimal():
+                raise ValueError("TRTVIDEO_BENCHMARK_HOST_GPU_ID must be a non-negative integer")
+            reported_index = self.gpu_id if host_index is None else int(host_index)
             nvml.nvmlInit()
             try:
                 if host_index is not None and (self.gpu_id != 0 or nvml.nvmlDeviceGetCount() != 1):
@@ -418,7 +427,7 @@ class NvmlSampler:
             handle,
         )
         return {
-            "index": self.gpu_id if host_index is None else int(host_index),
+            "index": reported_index,
             "name": _decode(_safe_call(nvml.nvmlDeviceGetName, handle, default="unknown")),
             "compute_capability": (
                 f"{compute_capability[0]}.{compute_capability[1]}"
