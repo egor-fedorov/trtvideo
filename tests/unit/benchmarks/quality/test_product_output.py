@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.contracts.repeatability import LumaMismatch
 from benchmarks.scripts.quality.product_output import (
     OutputEvidence,
     ProductOutputError,
@@ -13,10 +14,21 @@ from benchmarks.scripts.quality.product_output import (
     build_metrics_command,
     compare_product_outputs,
     crop_geometry,
+    investigate_luma_mismatch,
     parse_metric_log,
     validate_evidence_set,
 )
 from benchmarks.scripts.runtime.environment import sha256_file
+
+
+@pytest.mark.parametrize("measured", [{}, {"output": None}, {"output": "not a record"}])
+def test_luma_mismatch_survives_missing_measured_output(tmp_path, measured):
+    run = {"measured": measured}
+    error = LumaMismatch("tas", [1], run, run, 2)
+    detail = investigate_luma_mismatch(error, root=tmp_path, directory=tmp_path)
+    assert "decoded luma differs on 1/2 frames; first zero-based index 1" in detail
+    assert "cannot recheck retained outputs" in detail
+    assert not list(tmp_path.iterdir())
 
 
 def _write_run_manifest(

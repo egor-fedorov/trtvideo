@@ -61,12 +61,15 @@ def load_upstream(gpu_id: int = 0) -> ModuleType:
     return importlib.import_module("main")
 
 
-def runtime_identity() -> dict[str, str]:
+def ffmpeg_sha256() -> str:
     root = Path(os.environ.get("TRTVIDEO_TAS_ROOT", "/opt/tas"))
+    return sha256_file(root / "ffmpeg_shared" / "ffmpeg")
+
+
+def runtime_versions() -> dict[str, str]:
     versions = {name: importlib.metadata.version(name) for name in ("torch", "tensorrt", "nelux")}
     versions["python"] = sys.version.split()[0]
     versions["ffmpeg"] = importlib.import_module("src.infra.getFFMPEG").FFMPEG_AV_VERSION_INFO
-    versions["ffmpeg_sha256"] = sha256_file(root / "ffmpeg_shared" / "ffmpeg")
     return versions
 
 
@@ -105,7 +108,7 @@ def build_engine(onnx: Path, engine: Path, width: int, height: int, gpu_id: int)
     if native is None or context is None or not engine.is_file():
         raise RuntimeError("Native TAS engine build failed")
     metadata = engine_metadata(native)
-    versions = runtime_identity()
+    versions = runtime_versions()
     return {
         "schema_version": 1,
         **metadata,
@@ -118,7 +121,7 @@ def build_engine(onnx: Path, engine: Path, width: int, height: int, gpu_id: int)
         "builder_flags": ["stronglyTyped"],
         "tas_revision": TAS_REVISION,
         "adapter_sha256": adapter_sha256(),
-        "runtime": versions,
+        "runtime": {**versions, "ffmpeg_sha256": ffmpeg_sha256()},
         "builder_base_image": os.environ.get("TRTVIDEO_BASE_IMAGE", "unknown"),
     }
 

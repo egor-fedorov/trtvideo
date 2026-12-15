@@ -337,6 +337,9 @@ python3.12 -m benchmarks step build-tas-engine --variant 720p
 
 The graph is already mixed-FP16 with FP32 boundaries. TAS uses `--half false`
 to retain those boundaries, not to re-export or promote the entire graph.
+Rebuild the TAS image and its engines after an adapter change. The parent
+checks the adapter and bundled FFmpeg hashes against the engine sidecar before
+warmup. Do not mix earlier measurements with the new build.
 
 With the corresponding benchmark images built, these commands print JSON plans
 on stdout. No GPU, downloaded video, engine, or output directory is required.

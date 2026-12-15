@@ -58,6 +58,10 @@ def test_static_engine_contract_checks_onnx_and_bindings(tmp_path: Path) -> None
 def tas_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict, dict]:
     onnx_path = tmp_path / "model.onnx"
     onnx_path.write_bytes(b"canonical onnx")
+    ffmpeg = tmp_path / "ffmpeg_shared/ffmpeg"
+    ffmpeg.parent.mkdir()
+    ffmpeg.write_bytes(b"pinned FFmpeg")
+    monkeypatch.setenv("TRTVIDEO_TAS_ROOT", str(tmp_path))
     sidecar = {
         "model_sha256": hashlib.sha256(b"canonical onnx").hexdigest(),
         "io_precision": "fp32",
@@ -75,6 +79,7 @@ def tas_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
             "torch": "2.13.0+cu130",
             "nelux": "0.18.0",
             "ffmpeg": "ffmpeg version 6.1.1",
+            "ffmpeg_sha256": hashlib.sha256(ffmpeg.read_bytes()).hexdigest(),
         },
     }
     metadata = json.loads(Path("benchmarks/implementations.json").read_text())["implementations"][
@@ -89,6 +94,17 @@ def tas_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
 def test_tas_engine_accepts_pinned_native_builder(tas_contract: tuple[Path, dict, dict]) -> None:
     onnx_path, sidecar, metadata = tas_contract
     validate_tas_engine_contract(sidecar, manifest(), "1080p", onnx_path, metadata)
+
+
+@pytest.mark.parametrize("change", ["binary", "missing-hash"])
+def test_tas_engine_checks_installed_ffmpeg_before_use(tas_contract, change) -> None:
+    onnx_path, sidecar, metadata = tas_contract
+    if change == "binary":
+        (onnx_path.parent / "ffmpeg_shared/ffmpeg").write_bytes(b"other FFmpeg")
+    else:
+        del sidecar["runtime"]["ffmpeg_sha256"]
+    with pytest.raises(EngineContractError, match="FFmpeg SHA256"):
+        validate_tas_engine_contract(sidecar, manifest(), "1080p", onnx_path, metadata)
 
 
 @pytest.mark.parametrize(

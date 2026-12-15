@@ -46,6 +46,7 @@ def native_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict,
             "tensorrt": metadata["tensorrt_version"],
             "nelux": metadata["nelux_version"],
             "ffmpeg": "ffmpeg version 6.1.1",
+            "ffmpeg_sha256": "f" * 64,
         },
         "builder_base_image": "ubuntu:24.04",
     }
@@ -59,7 +60,9 @@ def native_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict,
     monkeypatch.setitem(
         sys.modules,
         "benchmarks.scripts.runners.tas_runtime",
-        SimpleNamespace(build_engine=builder, adapter_sha256=lambda: "a" * 64),
+        SimpleNamespace(
+            build_engine=builder, adapter_sha256=lambda: "a" * 64, ffmpeg_sha256=lambda: "f" * 64
+        ),
     )
     monkeypatch.setenv("TRTVIDEO_TAS_REVISION", metadata["source_revision"])
     monkeypatch.setenv("TRTVIDEO_BASE_IMAGE", "ubuntu:24.04")

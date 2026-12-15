@@ -16,13 +16,12 @@ from typing import Any
 
 from benchmarks.scripts.runners.tas_runtime import (
     TAS_REVISION,
-    adapter_sha256,
     configure_encoders,
     encoder_contract,
     load_upstream,
     patch_attribute,
     pin_engine,
-    runtime_identity,
+    runtime_versions,
 )
 from benchmarks.scripts.runtime.environment import write_json
 from trtvideo.benchmarking.lifecycle import FrameLifecycleMarkers, write_frame_markers
@@ -90,14 +89,18 @@ def run(args: argparse.Namespace, *, on_tensor: TensorObserver | None = None) ->
         "writer": None,
     }
     try:
-        evidence["adapter_sha256"] = adapter_sha256()
         if args.frames <= 0 or Fraction(args.fps) <= 0:
             raise ValueError("TAS requires a positive frame count and FPS")
         contract = encoder_contract(json.loads(args.encoder_contract.read_text()))
-        # The parent hashes read-only assets before launch. Avoid a second full
-        # engine read in measured startup solely for provenance.
+        # The parent verifies these read-only files before starting the suite.
+        # Only the effective runtime versions and backends need observing here.
         sidecar = json.loads(Path(f"{args.engine}.json").read_text())
-        evidence.update(engine_sha256=sidecar["engine_sha256"], onnx_sha256=sidecar["model_sha256"])
+        evidence.update(
+            engine_sha256=sidecar["engine_sha256"],
+            onnx_sha256=sidecar["model_sha256"],
+            adapter_sha256=sidecar["adapter_sha256"],
+            runtime={"ffmpeg_sha256": sidecar["runtime"]["ffmpeg_sha256"]},
+        )
         with ExitStack() as patches:
             _run_upstream(args, contract, evidence, on_tensor, patches)
         evidence["status"] = "valid"
@@ -206,7 +209,7 @@ def _run_upstream(
         )
     if not args.output.is_file() or args.output.stat().st_size == 0:
         raise RuntimeError("TAS produced no output video")
-    evidence["runtime"] = runtime_identity()
+    evidence["runtime"].update(runtime_versions())
     if args.lifecycle_output is not None:
         write_frame_markers(
             args.lifecycle_output,

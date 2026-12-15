@@ -108,6 +108,31 @@ def test_sampling_requires_real_contiguous_boundaries(times):
     assert result["memory"]["peak_delta_mib"] is None
 
 
+def test_throttle_reasons_keep_new_and_unknown_bits_without_relaxing_thermal_gate(tmp_path):
+    driver = ModuleType("fake_nvml")
+    driver.nvmlClocksThrottleReasonBoardLimit = 512
+    driver.nvmlClocksThrottleReasonReliability = 1024
+    driver.nvmlClocksThrottleReasonHwThermalSlowdown = 64
+    mask = 512 | 1024 | (1 << 20)
+    decoded = nvml_module.decode_throttle_reasons(driver, mask)
+    assert decoded == ("board_limit", "reliability", "unknown_0x100000")
+    readings = [
+        sample(0, 100, compute_processes=0),
+        replace(sample(0.1, 200), throttle_reasons=decoded),
+        sample(0.2, 100),
+    ]
+    path = tmp_path / "nvml.samples.jsonl"
+    nvml_module.write_samples(path, readings)
+    assert json.loads(path.read_text().splitlines()[1])["throttle_reasons"] == list(decoded)
+    result = summarize_samples(readings, wall_time_sec=0.2, frames=10)
+    assert result["valid"] and result["throttle_reasons"] == list(decoded)
+    readings[1] = replace(
+        readings[1], throttle_reasons=nvml_module.decode_throttle_reasons(driver, mask | 64)
+    )
+    result = summarize_samples(readings, wall_time_sec=0.2, frames=10)
+    assert not result["valid"] and "hw_thermal_slowdown" in result["throttle_reasons"]
+
+
 def test_missing_throttle_mask_is_not_measured_zero(tmp_path):
     nvml = ModuleType("fake_nvml")
     missing = nvml_module.decode_throttle_reasons(nvml, None)
@@ -163,14 +188,29 @@ def test_unverified_baseline_is_not_attributed_to_a_foreign_process(baseline):
         assert result["memory"]["peak_delta_mib"] is None
 
 
-def test_utilization_is_time_weighted_with_no_out_of_window_idle():
+@pytest.mark.parametrize("start,end", [(-3, 15), (0, 10)])
+def test_utilization_is_time_weighted_with_no_out_of_window_idle(start, end):
     readings = [
         replace(sample(t, 100, compute_processes=0), gpu_utilization_percent=u)
-        for t, u in [(-3, 0), (1, 20), (2, 80), (8, 80), (15, 100)]
+        for t, u in [(start, 0), (1, 20), (2, 80), (8, 80), (end, 100)]
     ]
     result = summarize_samples(readings, wall_time_sec=10, frames=30, sample_interval_ms=2000)
     assert result["valid"]
     assert result["utilization"] == {"average_gpu_percent": 71, "peak_gpu_percent": 80}
+
+
+def test_exact_boundaries_are_only_usable_for_a_missed_oom_tick():
+    result = summarize_samples(
+        [sample(0, 100, compute_processes=0), sample(0.05, 200)],
+        wall_time_sec=0.05,
+        frames=30,
+    )
+    assert not result["valid"] and result["clean_boundaries_only"]
+    assert result["utilization"] == {"average_gpu_percent": None, "peak_gpu_percent": None}
+    assert result["power"]["energy_j"] is None
+    assert not nvml_module.valid_sampling_window(result, 100)
+    assert nvml_module.valid_sampling_window(result, 100, oom_wall_sec=0.05)
+    assert not nvml_module.valid_sampling_window(result, 100, oom_wall_sec=0.1)
 
 
 def test_sampler_does_not_read_or_shutdown_while_driver_call_is_active(monkeypatch):
@@ -266,6 +306,17 @@ def test_sampler_explains_missing_optional_dependency(monkeypatch: pytest.Monkey
 
     with pytest.raises(NvmlError, match="--group benchmark"):
         NvmlSampler(gpu_id=0).initialize()
+
+
+@pytest.mark.parametrize("host_index", ["", "one", "-1", "1.5"])
+def test_sampler_rejects_bad_host_index_before_initializing_nvml(monkeypatch, host_index):
+    driver = Mock()
+    monkeypatch.setattr(nvml_module.importlib, "import_module", lambda _: driver)
+    monkeypatch.setenv("TRTVIDEO_BENCHMARK_HOST_GPU_ID", host_index)
+    with pytest.raises(NvmlError, match="TRTVIDEO_BENCHMARK_HOST_GPU_ID"):
+        NvmlSampler(0).initialize()
+    driver.nvmlInit.assert_not_called()
+    driver.nvmlShutdown.assert_not_called()
 
 
 def test_sampler_requires_one_visible_gpu_and_records_host_index(monkeypatch):
