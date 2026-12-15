@@ -34,8 +34,11 @@ class HdrFrameProcessor:
         source_peak: float = 1000,
     ) -> None:
         import cvcuda
+        import PyNvVideoCodec as nvc
 
         self.runtime = runtime
+        self._as_tensor = cvcuda.as_tensor
+        self._p016 = nvc.Pixel_Format.P016
         self.contract = contract
         self.gpu = gpu
         self.half_in = int(runtime.input_specs[0].dtype == "fp16")
@@ -71,13 +74,17 @@ class HdrFrameProcessor:
         self.kernels = HdrKernels(runtime.stream_handle, gpu)
 
     def wrap_surface(self, raw: nvc.DecodedFrame) -> cvcuda.Tensor:
-        import cvcuda
-        import PyNvVideoCodec as nvc
+        return self._wrap_p016(raw, self.runtime.input_w, self.runtime.input_h)
 
-        if raw.format != nvc.Pixel_Format.P016:
+    def _wrap_p016(self, raw: nvc.DecodedFrame, width: int, height: int) -> cvcuda.Tensor:
+        if raw.format != self._p016:
             raise ColorContractError(f"NVDEC did not deliver native P016/P010: {raw.format}")
+        if raw.shape[:2] != (height * 3 // 2, width):
+            raise ColorContractError(
+                f"Expected P016/P010 for {width}x{height}, got decoded shape {raw.shape}"
+            )
         self.kernels.wait_for_decoder(raw.decoder_stream_event)
-        return cvcuda.as_tensor(raw)
+        return self._as_tensor(raw)
 
     def preprocess(self, surface: cvcuda.Tensor) -> cvcuda.Tensor:
         w, h = self.runtime.input_w, self.runtime.input_h
@@ -140,7 +147,7 @@ class HdrFrameProcessor:
             count = 0
             with self._finished_frames(path) as frames:
                 for raw in frames:
-                    surface = self.wrap_surface(raw)
+                    surface = self._wrap_p016(raw, w, h)
                     addr, pitch = surface_layout(surface, w, h, 2)
                     k.launch(
                         "light_blocks",
