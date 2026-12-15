@@ -255,10 +255,14 @@ not invoke `run-tuned-campaign` manually to bridge those two states.
 The saved context includes the goal, profile, GPU id, matrix hash, repository
 revision, and selected combinations. Before doing any work, resume checks the
 completed steps in order, including Docker image IDs and the hashes of recorded
-outputs such as engines, suites and their run manifests. Only one invocation
-can use a state file at a time. If an output is missing or changed, restore the
-original or archive the attempt and start fresh. Do not edit the journal to
-skip a step. Older state files without these records cannot be resumed.
+outputs such as engines, suites and their run manifests. Before skipping a
+completed comparative or tuned campaign, it verifies the config, event log,
+quality reports and every round's run manifests against the campaign's hashes.
+For tuned winners it first checks the link from `final-campaign.json` to the
+selected `campaign.json`. Only one invocation can use a state file at a time.
+If an output is missing or changed, restore the original or archive the
+attempt and start fresh. Do not edit the journal to skip a step. Older state
+files without these records cannot be resumed.
 
 For an unrecorded smoke, project measurement, trtexec or Nsight diagnostic,
 resume archives the nonempty output directory under its sibling `.retries/`

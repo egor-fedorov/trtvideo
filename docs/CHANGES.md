@@ -278,6 +278,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
   timeouts and unrelated validation failures. New `trtexec` diagnostics bind
   each engine to the workload ONNX and retain the metadata for publication.
   Previously published snapshots are unchanged.
+- Direct `trtexec` retries refuse nonempty output directories. Diagnostic
+  publication checks the measured workload contracts (`--contract-root`),
+  run count and QPS statistics against the raw runs. Workflow resume verifies
+  the files referenced by comparative and tuned campaigns before skipping them.
 - Tuned confirmation excludes a candidate with verified excessive spread
   without aborting healthy alternatives. A proven OOM in the CUDA Graph
   probe or before the first in-process NVML sample is retained without an FPS
