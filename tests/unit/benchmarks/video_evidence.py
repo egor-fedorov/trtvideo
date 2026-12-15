@@ -1,9 +1,17 @@
 """Shared successful run fragments for campaign and search evidence tests."""
 
 import math
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from benchmarks.scripts.campaign.core import IMPLEMENTATIONS
+from benchmarks.scripts.campaign.core import (
+    EVENT_LOG_NAME,
+    IMPLEMENTATIONS,
+    CampaignEvent,
+    append_event,
+    campaign_steps,
+)
 
 SDR_CONVERSION = {"backend": "fused-bt709-fp32", "fallback_reason": None, "nvrtc_version": "13.2"}
 
@@ -82,6 +90,37 @@ def tensors(preprocessing: bool, variant: str = "1080p") -> list[dict[str, Any]]
         for stage, height, width in (("input", h, w), ("output", 2 * h, 2 * w))
         if stage == "input" or not preprocessing
     ]
+
+
+def write_campaign_events(campaign_dir: Path, rounds: int) -> None:
+    previous_finished: datetime | None = None
+    events_path = campaign_dir / EVENT_LOG_NAME
+    for attempt_index, step in enumerate(campaign_steps(rounds), start=1):
+        started = (
+            datetime(2026, 1, 1, tzinfo=UTC)
+            if previous_finished is None
+            else previous_finished + timedelta(seconds=10)
+        )
+        finished = started + timedelta(seconds=100)
+        append_event(
+            events_path,
+            CampaignEvent(
+                schema_version=1,
+                attempt_index=attempt_index,
+                sequence_index=step.sequence_index,
+                round_index=step.round_index,
+                implementation=step.implementation,
+                status="completed",
+                returncode=0,
+                required_idle_seconds=0 if previous_finished is None else 10,
+                observed_idle_seconds=0 if previous_finished is None else 10,
+                started_at_utc=started.isoformat(),
+                finished_at_utc=finished.isoformat(),
+                duration_seconds=100,
+                manifest=step.manifest_path.as_posix(),
+            ),
+        )
+        previous_finished = finished
 
 
 def winner_reports(workload, variant, profiles, revision, captures):

@@ -5,7 +5,14 @@ from typing import Any
 
 import pytest
 
-from benchmarks.scripts.campaign.core import IMPLEMENTATIONS
+from benchmarks.scripts.campaign.core import (
+    CONFIG_NAME,
+    EVENT_LOG_NAME,
+    IMPLEMENTATIONS,
+    ROUND_ORDERS,
+    CampaignConfig,
+    write_campaign_config,
+)
 from benchmarks.scripts.campaign.results import summarize_rounds
 from benchmarks.scripts.report.publish_tuned import (
     CANONICAL_WORKLOADS,
@@ -27,6 +34,7 @@ from tests.unit.benchmarks.video_evidence import (
     measured_stage,
     telemetry,
     winner_reports,
+    write_campaign_events,
 )
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 
@@ -327,7 +335,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
         "candidate_id": "tas-nvdec-nelux",
         "status": "eligible",
         "execution_profile": profile,
-        "runner_arguments": ["--decode-method", "nvdec", "--writer", "nelux"],
+        "runner_arguments": "--decode-method nvdec --writer nelux",
         "median_fps": 10.0,
         "median_cpu_cores": 1.5,
         "median_peak_vram_mib": 3000.0,
@@ -343,7 +351,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             "vspipe_requests": "auto",
             "cuda_graph": False,
         },
-        "runner_arguments": [],
+        "runner_arguments": "--requests auto --num-streams 1 --vs-threads auto --no-cuda-graph",
         "median_fps": 9.0,
     }
     matrices: dict[str, Any] = {}
@@ -572,12 +580,17 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                 k: {"report": v["path"], "sha256": v["sha256"]} for k, v in quality.items()
             },
         }
-        campaign["execution"] = {}
-        for key, filename in (
-            ("config", "campaign.config.json"),
-            ("event_log", "campaign.events.jsonl"),
-        ):
-            record = artifact(source, write_json(directory / filename, {"kind": key}))
+        config = CampaignConfig.create(
+            execution_profile="tuned",
+            implementation_arguments={
+                key: value["runner_arguments"] for key, value in selection["winners"].items()
+            },
+        )
+        write_campaign_config(directory / CONFIG_NAME, config)
+        write_campaign_events(directory, 3)
+        campaign["execution"] = {"runner_arguments": config.implementation_arguments}
+        for key, filename in (("config", CONFIG_NAME), ("event_log", EVENT_LOG_NAME)):
+            record = artifact(source, directory / filename)
             campaign["execution"][key] = record["path"]
             campaign["execution"][f"{key}_sha256"] = record["sha256"]
         for index in range(1, 4):
@@ -591,6 +604,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             campaign["rounds"].append(
                 {
                     "index": index,
+                    "order": list(ROUND_ORDERS[index]),
                     "manifests": {k: v["path"] for k, v in files.items()},
                     "manifest_sha256": {k: v["sha256"] for k, v in files.items()},
                 }
@@ -1275,6 +1289,57 @@ def test_publication_rejects_replaced_bytes_even_with_identical_json(tas_evidenc
     path.write_bytes(path.read_bytes() + b" ")
     with pytest.raises(PublicationError, match="SHA256 changed"):
         publish(tas_evidence)
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("order", "out of order"),
+        ("participant", "changed implementation"),
+        ("idle", "idle requirement"),
+        ("truncated", "completed steps"),
+        ("arguments", "runner arguments"),
+        ("profile", "execution profile"),
+        ("retry", None),
+    ],
+)
+def test_publisher_replays_campaign_execution_with_fresh_hashes(tas_evidence, change, error):
+    path = next(tas_evidence.root.glob("*/winner-campaign/test/campaign.json"))
+    campaign = json.loads(path.read_bytes())
+    execution = campaign["execution"]
+    if change == "order":
+        campaign["rounds"][0]["order"].reverse()
+    elif change in ("arguments", "profile"):
+        config_path = path.parent / CONFIG_NAME
+        config = json.loads(config_path.read_bytes())
+        if change == "arguments":
+            config["implementation_arguments"]["tas"] = "--writer ffmpeg"
+            execution["runner_arguments"] = config["implementation_arguments"]
+        else:
+            config["execution_profile"] = "upstream-default"
+        write_json(config_path, config)
+        execution["config_sha256"] = artifact(tas_evidence, config_path)["sha256"]
+    else:
+        log = path.parent / EVENT_LOG_NAME
+        events = [json.loads(line) for line in log.read_text().splitlines()]
+        if change == "participant":
+            events[1]["implementation"] = "tas"
+        elif change == "idle":
+            events[2]["required_idle_seconds"] = 0
+        elif change == "truncated":
+            events.pop()
+        else:
+            events.insert(0, {**events[0], "status": "failed", "returncode": 2})
+            for attempt, event in enumerate(events, 1):
+                event["attempt_index"] = attempt
+        log.write_text("".join(json.dumps(event) + "\n" for event in events))
+        execution["event_log_sha256"] = artifact(tas_evidence, log)["sha256"]
+    refresh_campaign_hash(tas_evidence, write_json(path, campaign))
+    if error is None:
+        assert publish(tas_evidence)["publishable"]
+    else:
+        with pytest.raises(PublicationError, match=error):
+            publish(tas_evidence)
 
 
 @pytest.mark.parametrize(

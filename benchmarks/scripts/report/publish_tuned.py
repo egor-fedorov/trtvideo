@@ -8,7 +8,15 @@ import json
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from benchmarks.scripts.campaign.core import CONFIG_NAME, EVENT_LOG_NAME
+from benchmarks.scripts.campaign.core import (
+    CONFIG_NAME,
+    EVENT_LOG_NAME,
+    ROUND_ORDERS,
+    CampaignEventError,
+    load_campaign_config_snapshot,
+    load_events_snapshot,
+    validate_complete_event_log,
+)
 from benchmarks.scripts.campaign.results import summarize_rounds
 from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
@@ -33,7 +41,6 @@ from benchmarks.scripts.runtime.io import (
     read_json_object,
     read_json_snapshot,
     read_verified_json,
-    sha256_file,
 )
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.adaptive import resource_medians
@@ -487,26 +494,72 @@ def _compact_product_output(
     }
 
 
+def _verify_campaign_execution(
+    source: EvidenceSource,
+    directory: Path,
+    campaign: dict[str, Any],
+    winners: dict[str, Any],
+    *,
+    rounds: int,
+    idle_seconds: float,
+) -> None:
+    execution = campaign.get("execution")
+    config_path, log_path = directory / CONFIG_NAME, directory / EVENT_LOG_NAME
+    if not isinstance(execution, dict) or (
+        execution.get("config") != source.canonical(config_path)
+        or execution.get("event_log") != source.canonical(log_path)
+    ):
+        raise PublicationError("Unexpected campaign execution evidence paths")
+    try:
+        config, config_digest = load_campaign_config_snapshot(config_path)
+        events, log_digest = load_events_snapshot(log_path)
+        for key, digest in (("config", config_digest), ("event_log", log_digest)):
+            if execution.get(f"{key}_sha256") != digest:
+                raise PublicationError(f"Campaign {key} SHA256 changed: {directory}")
+        validate_complete_event_log(events, rounds=rounds, idle_seconds=idle_seconds)
+    except CampaignEventError as exc:
+        raise PublicationError(f"Invalid campaign execution: {exc}") from exc
+    if (
+        config.execution_profile != "tuned"
+        or execution.get("runner_arguments") != config.implementation_arguments
+        or any(
+            not isinstance(winners.get(name), dict)
+            or winners[name].get("runner_arguments") != arguments
+            for name, arguments in config.implementation_arguments.items()
+        )
+    ):
+        raise PublicationError("Campaign execution profile or runner arguments changed")
+
+
 def _campaign_rounds(
     source: EvidenceSource,
     path: Path,
     campaign: dict[str, Any],
     workload: dict[str, Any],
     workload_sha: str,
+    winners: dict[str, Any],
 ) -> list[dict[str, dict[str, Any]]]:
-    execution = campaign.get("execution", {})
-    for key, filename in (("config", CONFIG_NAME), ("event_log", EVENT_LOG_NAME)):
-        record_path = path.parent / filename
-        if (
-            execution.get(key) != source.canonical(record_path)
-            or not record_path.is_file()
-            or execution.get(f"{key}_sha256") != sha256_file(record_path)
-        ):
-            raise PublicationError(f"Campaign {key} SHA256 changed or is missing: {record_path}")
+    rows = campaign.get("rounds")
+    if not isinstance(rows, list):
+        raise PublicationError("Campaign has no round records")
+    _verify_campaign_execution(
+        source,
+        path.parent,
+        campaign,
+        winners,
+        rounds=len(rows),
+        idle_seconds=workload["benchmark"]["idle_seconds"],
+    )
     rounds = []
-    for index, row in enumerate(campaign["rounds"], 1):
-        if row.get("index") != index or set(row.get("manifests", {})) != set(
-            ACTIVE_IMPLEMENTATIONS
+    for index, row in enumerate(rows, 1):
+        if (
+            not isinstance(row, dict)
+            or not is_integer(row.get("index"))
+            or row["index"] != index
+            or row.get("order") != list(ROUND_ORDERS[index])
+            or not isinstance(row.get("manifests"), dict)
+            or set(row["manifests"]) != set(ACTIVE_IMPLEMENTATIONS)
+            or not isinstance(row.get("manifest_sha256"), dict)
         ):
             raise PublicationError(f"Campaign round {index} is incomplete or out of order")
         runs = {}
@@ -833,7 +886,9 @@ def _compact_workload(
         raise PublicationError(
             f"Workload tuning contract does not match search evidence: {search_state_path}"
         )
-    rounds = _campaign_rounds(source, campaign_path, campaign, workload, workload_sha)
+    rounds = _campaign_rounds(
+        source, campaign_path, campaign, workload, workload_sha, selection["winners"]
+    )
     records = matrix_variant["quality"]
     try:
         validate_selection(

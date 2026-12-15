@@ -32,7 +32,13 @@ from benchmarks.scripts.campaign.core import (
 from benchmarks.scripts.campaign.report import render_markdown
 from benchmarks.scripts.campaign.run import CampaignRunError, run_campaign
 from benchmarks.scripts.runtime.environment import sha256_file
-from tests.unit.benchmarks.video_evidence import SDR_CONVERSION, measured_stage, telemetry, tensors
+from tests.unit.benchmarks.video_evidence import (
+    SDR_CONVERSION,
+    measured_stage,
+    telemetry,
+    tensors,
+    write_campaign_events,
+)
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
@@ -220,34 +226,7 @@ def _campaign(
                 manifest,
             )
     rounds = len(next(iter(fps.values())))
-    previous_finished: datetime | None = None
-    events_path = campaign_dir / EVENT_LOG_NAME
-    for attempt_index, step in enumerate(campaign_steps(rounds), start=1):
-        started = (
-            datetime(2026, 1, 1, tzinfo=UTC)
-            if previous_finished is None
-            else previous_finished + timedelta(seconds=10)
-        )
-        finished = started + timedelta(seconds=100)
-        append_event(
-            events_path,
-            CampaignEvent(
-                schema_version=1,
-                attempt_index=attempt_index,
-                sequence_index=step.sequence_index,
-                round_index=step.round_index,
-                implementation=step.implementation,
-                status="completed",
-                returncode=0,
-                required_idle_seconds=0 if previous_finished is None else 10,
-                observed_idle_seconds=0 if previous_finished is None else 10,
-                started_at_utc=started.isoformat(),
-                finished_at_utc=finished.isoformat(),
-                duration_seconds=100,
-                manifest=step.manifest_path.as_posix(),
-            ),
-        )
-        previous_finished = finished
+    write_campaign_events(campaign_dir, rounds)
     return campaign_dir
 
 
