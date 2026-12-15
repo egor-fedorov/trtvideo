@@ -184,10 +184,10 @@ def reseal_campaign(source, manifest):
     refresh_campaign_hash(source, write_json(path, campaign))
 
 
-def performance_run(params, fps):
+def performance_run(params, fps, variant):
     frames = params["frames"]
     wall = frames / fps
-    measured = measured_stage(frames, bitrate=params["bitrate_validation"])
+    measured = measured_stage(frames, bitrate=params["bitrate_validation"], variant=variant)
     measured["validation"]["observed"]["video_bitrate_bps"] = params["encoder"][
         "target_bitrate_bps"
     ]
@@ -211,7 +211,7 @@ def performance_run(params, fps):
             "scope": "measured-child-process-tree",
         },
         "nvml": {
-            **telemetry(),
+            **telemetry(wall),
             "temperature": {"peak_c": 50},
             "power": {"power_cap_observed": False, "average_w": 240, "joules_per_frame": 24},
             "utilization": {"average_gpu_percent": 90},
@@ -223,7 +223,7 @@ def performance_run(params, fps):
         "errors": [],
         "parameters": params,
         "reproducibility": {"publishable": True, "errors": []},
-        "warmup": video_stage(params["warmup_frames"]),
+        "warmup": video_stage(params["warmup_frames"], variant=variant),
         "measured": measured,
     }
 
@@ -257,7 +257,7 @@ def candidate_suite(
     for index in range(1, 2 if stage == "reconnaissance" else 4):
         run = {
             **contract,
-            **performance_run(parameters, candidate["median_fps"]),
+            **performance_run(parameters, candidate["median_fps"], variant),
             "environment": environment,
         }
         path = write_json(parent / f"run-{index:02d}/manifest.json", run)
@@ -525,7 +525,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                 "encoder": {"target_bitrate_bps": 35_000_000 if variant == "720p" else 60_000_000},
             }
             run: dict[str, Any] = {
-                **performance_run(params, fps),
+                **performance_run(params, fps, variant),
                 "workload_id": workload_id,
                 "variant": variant,
                 "product": IMPLEMENTATIONS[name],

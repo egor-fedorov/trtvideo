@@ -16,7 +16,7 @@ from benchmarks.scripts.contracts.engine import (
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json, sha256_file
-from benchmarks.scripts.runtime.nvml import valid_sampling_window
+from benchmarks.scripts.runtime.nvml import valid_measured_sampling
 from benchmarks.scripts.runtime.suite import (
     canonical_suite_errors,
     compute_suite_statistics,
@@ -485,7 +485,12 @@ def _compact_trtexec(
     nvml = [manifest.get("metrics", {}).get("nvml") for manifest in manifests]
     _require(
         all(
-            valid_sampling_window(item, parameters.get("nvml_sample_interval_ms")) for item in nvml
+            valid_measured_sampling(
+                item,
+                parameters.get("nvml_sample_interval_ms"),
+                manifest["metrics"].get("process_wall_time_sec"),
+            )
+            for item, manifest in zip(nvml, manifests, strict=True)
         ),
         f"Invalid trtexec NVML coverage: {suite_path}",
     )

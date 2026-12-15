@@ -12,6 +12,7 @@ from benchmarks.scripts.campaign.core import CONFIG_NAME, EVENT_LOG_NAME
 from benchmarks.scripts.campaign.results import summarize_rounds
 from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
+    benchmark_output_size,
     clean_build_flag,
     validate_video_measurement,
 )
@@ -129,6 +130,7 @@ def _candidate_measurement(
     stage: str,
     campaign: dict[str, Any],
     policy: dict[str, Any],
+    output_size: tuple[int, int],
 ) -> dict[str, Any]:
     """Bind resource medians to the exact runs that produced the candidate FPS."""
     suite_path = source.resolve(value.get("evidence", {}).get("suite", ""))
@@ -194,7 +196,9 @@ def _candidate_measurement(
         ):
             raise PublicationError(f"Candidate resource accounting is invalid: {path}")
         try:
-            rate = validate_video_measurement(run, bitrate_validation=policy["bitrate_validation"])
+            rate = validate_video_measurement(
+                run, bitrate_validation=policy["bitrate_validation"], output_size=output_size
+            )
         except ManifestContractError as exc:
             raise PublicationError(f"Candidate run {path}: {exc}") from exc
         if entry.get("end_to_end_fps") != rate:
@@ -242,6 +246,7 @@ def _compact_candidate(
     stage: str,
     campaign: dict[str, Any],
     policy: dict[str, Any],
+    output_size: tuple[int, int],
 ) -> dict[str, Any]:
     result = {
         "candidate_id": value["candidate_id"],
@@ -259,7 +264,13 @@ def _compact_candidate(
     if value["status"] == "eligible":
         result.update(
             _candidate_measurement(
-                source, value, directory=directory, stage=stage, campaign=campaign, policy=policy
+                source,
+                value,
+                directory=directory,
+                stage=stage,
+                campaign=campaign,
+                policy=policy,
+                output_size=output_size,
             )
         )
     return result
@@ -833,6 +844,7 @@ def _compact_workload(
                         stage=stage,
                         campaign=campaign,
                         policy=contract["search"][stage],
+                        output_size=benchmark_output_size(workload, variant),
                     )
                     for item in selection[key]
                 ]

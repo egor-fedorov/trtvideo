@@ -213,7 +213,10 @@ def _validate_quality_run_manifest(
             benchmark_contract_version=contract["benchmark_contract_version"],
             implementation=(implementation if expected_profile is not None else None),
             execution_profile=expected_profile,
-            require_canonical_measurement=True,
+            canonical_output_size=(
+                contract["tensor_shapes"]["output"][2],
+                contract["tensor_shapes"]["output"][1],
+            ),
             require_workload_identity=False,
         ),
     )

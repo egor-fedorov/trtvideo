@@ -186,7 +186,7 @@ def _campaign(
                             "steady_state_frames": measured_frames - 1,
                         },
                         "nvml": {
-                            **telemetry(),
+                            **telemetry(wall_time_sec),
                             "utilization": {"average_gpu_percent": 90.0},
                             "power": {"average_w": 240.0, "joules_per_frame": 24.0},
                             "memory": {"peak_delta_mib": 4000.0},
@@ -446,7 +446,12 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                     "lifecycle": {"sdr_conversion": SDR_CONVERSION}
                     if implementation == "trtvideo"
                     else {},
-                    "nvml": telemetry(),
+                    "nvml": telemetry(100),
+                    "cpu": {
+                        "average_cores": 1,
+                        "available_logical_cpus": 16,
+                        "capacity_percent": 6.25,
+                    },
                 },
             },
         }
@@ -697,6 +702,19 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
         ("measured.validation.observed.luma_murmur3", ["z" * 32] * 1000),
         ("measured.validation.observed.packet_count", 1),
         ("measured.validation.observed.frame_count", 1),
+        ("measured.validation.observed.width", 1),
+        ("warmup.validation.observed.height", 1440),
+        ("measured.metrics.cpu.average_cores", -20),
+        ("measured.metrics.cpu.capacity_percent", 101),
+        ("measured.metrics.nvml.sample_count", 3),
+        ("measured.metrics.nvml.processes.max_graphics_count", 1),
+        ("measured.metrics.nvml.processes.max_compute_count", 2),
+        ("measured.metrics.nvml.processes.compute_count_limit", 2),
+        ("measured.metrics.nvml.processes.max_compute_count", False),
+        ("measured.metrics.nvml.utilization.average_gpu_percent", 101),
+        ("measured.metrics.nvml.power.average_w", -900),
+        ("measured.metrics.nvml.power.joules_per_frame", -1),
+        ("measured.metrics.nvml.memory.peak_delta_mib", -1),
         ("measured.output.sha256", None),
         ("measured.output.size_bytes", 0),
         ("measured.metrics.nvml.valid", False),

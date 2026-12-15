@@ -193,7 +193,7 @@ def archive(diagnostic, monkeypatch, request):
     sampler = Mock()
     sampler.samples_relative_to.return_value = []
     image = {"id": "test", "repository_revision": "a" * 40, "source_dirty": "0"}
-    nvml = telemetry() | {"temperature": {"peak_c": 65}, "power": {"power_cap_observed": False}}
+    nvml = telemetry(100) | {"temperature": {"peak_c": 65}, "power": {"power_cap_observed": False}}
     monkeypatch.setattr(trtexec, "_implementation_environment", lambda *_: {"image": image})
     monkeypatch.setattr(trtexec, "NvmlSampler", lambda *_: sampler)
     monkeypatch.setattr(trtexec, "summarize_samples", lambda *a, **k: nvml)
