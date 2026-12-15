@@ -125,8 +125,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - `prepare-onnx` and `compatibility-check` preserve fixed axes and equality
   between repeated dimensions within each tensor. They use square defaults
   for square models. Pass `--scale N` when shapes and metadata do not establish
-  the scale; preparation no longer assumes 2x. Inconsistent graphs fail
-  before publication, and TensorRT checks the prepared dimensions at build time.
+  the scale; preparation no longer assumes 2x. Shape inference now catches
+  conflicts in computed sizes such as `Shape` feeding `Resize` or `Reshape`
+  before replacing a graph and its receipt. TensorRT checks the prepared
+  dimensions at build time.
 - Video output is restricted to single-file MP4, M4V, MOV and MKV containers.
   FFmpeg preflight uses a private directory and the same explicit muxer as
   the final output, so segmented formats cannot overwrite neighboring files.

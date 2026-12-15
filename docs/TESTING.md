@@ -86,7 +86,9 @@ match PyTorch exactly, and the exported graph must not use the incompatible
 `SpaceToDepth` lowering. No GPU, model weights, or TensorRT engines are needed.
 `make check` includes the export metadata round trip, shape specialization
 and failed-publication tests in `tests/integration/`. CI additionally runs the
-real exporter tests with the CPU-only export extra. To run that step natively:
+real exporter and FP16 converter with the CPU-only export extra. The preparation
+tests execute FP32 and mixed-FP16 graphs in ONNX Runtime and compare the actual
+dimensions with the declared output. To run that step natively:
 
 ```bash
 uv run --python 3.12 --frozen --extra export python -m pytest tests/model_tools

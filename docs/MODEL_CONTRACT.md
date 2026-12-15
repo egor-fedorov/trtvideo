@@ -323,11 +323,17 @@ directly to `build-engine`.
 When preparation produces an ONNX file, keep the accompanying
 `<output>.onnx.prepare.json` beside it until the engine is built. It records
 the input and output bundle identities, resolution, scale and precision.
-Preparation runs the full ONNX checker before replacing the previous graph
-and receipt. Inference cannot prove all custom operator shapes. The builder
-also checks the TensorRT network dimensions against the preparation receipt
-before compiling. Use separate output directories to
-keep both variants when preparing different models with the same filename.
+Preparation runs the full ONNX checker and strict shape inference with data
+propagation before publishing each graph and receipt. For example, a
+`Resize` that takes its target size from `Shape(input)` cannot satisfy
+`--scale 2`. A detected conflict leaves the previous pair intact, including
+when the conflict appears after FP16 conversion.
+
+The scale in the receipt is the target, not proof of execution. ONNX cannot
+infer every shape, especially for custom operators. The builder checks the
+TensorRT network dimensions against the receipt before compiling. Use
+separate output directories to keep both variants when preparing different
+models with the same filename.
 When rebuilding, the engine, requested timing cache and optional manifest
 are staged before replacing the previous files. A cache serialization or
 publication error does not invalidate a previously successful build.

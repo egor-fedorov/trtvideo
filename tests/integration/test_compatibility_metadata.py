@@ -7,6 +7,7 @@ import onnx
 import pytest
 from onnx import TensorProto, helper
 
+from tests.integration.onnx_fixtures import shape_preserving_model
 from trtvideo.cli import prepare_onnx
 from trtvideo.cli.export_onnx import _set_export_metadata
 from trtvideo.compatibility.workflow import (
@@ -178,6 +179,37 @@ def test_inconsistent_output_does_not_replace_valid_graph_or_receipt(tmp_path):
     assert previous == (output.read_bytes(), preparation_path(output).read_bytes())
     receipt = read_preparation(output, inspect_onnx_bundle(output).identity())
     assert receipt is not None and receipt["scale"] == 1
+
+
+@pytest.mark.parametrize("op", ["Reshape", "Resize"])
+def test_computed_output_cannot_replace_previous_graph_and_receipt(tmp_path, op):
+    source = shape_preserving_model(tmp_path, op)
+    original = inspect_onnx_bundle(source)
+    out = tmp_path / "out"
+    args = [str(source), "--size", "64x64", "--output-dir", str(out), "--scale"]
+    prepare_onnx.main([*args, "1"])
+    graph = out / "model_64x64.onnx"
+    receipt = preparation_path(graph)
+    previous = graph.read_bytes(), receipt.read_bytes()
+    with pytest.raises(SystemExit, match="ONNX validation failed"):
+        prepare_onnx.main([*args, "2"])
+    assert previous == (graph.read_bytes(), receipt.read_bytes())
+    assert set(out.iterdir()) == {graph, receipt}
+    assert inspect_onnx_bundle(source) == original
+
+
+def test_unverifiable_custom_shapes_warn_instead_of_claiming_proof(tmp_path, capsys):
+    source = identity(tmp_path, [1, 3, "h", "w"], [1, 3, "out_h", "out_w"])
+    model = onnx.load(source)
+    model.graph.node[0].domain = "test.plugin"
+    model.graph.node[0].op_type = "Upscale"
+    model.opset_import.append(helper.make_opsetid("test.plugin", 1))
+    onnx.save(model, source)
+    prepare_onnx.main(
+        [str(source), "--output-dir", str(tmp_path), "--size", "64x48", "--scale", "2"]
+    )
+    assert "cannot verify all custom operator shapes" in capsys.readouterr().err
+    assert (tmp_path / "restoration_64x48.onnx").is_file()
 
 
 def test_scale_metadata_and_explicit_size_are_not_overrides(tmp_path):

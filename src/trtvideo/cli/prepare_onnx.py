@@ -180,11 +180,12 @@ def _check_graph(path: Path) -> None:
     import onnx
 
     try:
-        # A structural check alone accepts e.g. an Identity declared as a 2x upscaler.
         onnx.checker.check_model(str(path), full_check=True)
+        model = onnx.load(path, load_external_data=False)
+        # full_check does not propagate Shape values into Reshape or Resize.
+        onnx.shape_inference.infer_shapes(model, strict_mode=True, data_prop=True)
     except (onnx.checker.ValidationError, onnx.shape_inference.InferenceError) as exc:
         raise OnnxBundleError(f"ONNX validation failed for {path.name}: {exc}") from exc
-    model = onnx.load(path, load_external_data=False)
     if any(op.domain not in ("", "ai.onnx") for op in model.opset_import):
         print(
             "WARNING: ONNX cannot verify all custom operator shapes; "
