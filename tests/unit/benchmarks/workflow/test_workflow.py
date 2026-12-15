@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.campaign.core import CONFIG_NAME, EVENT_LOG_NAME, campaign_steps
+from benchmarks.scripts.runtime.io import sha256_file, write_json
 from benchmarks.scripts.workflow import orchestrator
 from benchmarks.scripts.workflow.cli import _require_supported_python, _step
 from benchmarks.scripts.workflow.matrix import WorkflowMatrixError, load_workflow_matrix
@@ -155,7 +157,56 @@ def test_diagnostics_goal_runs_all_ceilings_and_one_nsight_trace() -> None:
     assert "build-tas" not in targets
 
 
+def _produce_campaign(step, root, rounds=3):
+    (name,) = _outputs(root, step.operation, step.job)
+    output = root / name
+    tuned = step.operation == "run-tuned-campaign"
+    directory = output.parent / "winner-campaign/test" if tuned else output.parent
+
+    def artifact(path):
+        write_json(path, {"source": path.name})
+        return str(path.relative_to(root)), sha256_file(path)
+
+    execution = {}
+    for key, filename in (("config", CONFIG_NAME), ("event_log", EVENT_LOG_NAME)):
+        execution[key], execution[f"{key}_sha256"] = artifact(directory / filename)
+    quality, digest = artifact(root / "quality/report.json")
+    rows = [{"index": i, "manifests": {}, "manifest_sha256": {}} for i in range(1, rounds + 1)]
+    for item in campaign_steps(rounds):
+        row = rows[item.round_index - 1]
+        who = item.implementation
+        row["manifests"][who], row["manifest_sha256"][who] = artifact(
+            directory / item.manifest_path
+        )
+    campaign = directory / "campaign.json"
+    write_json(
+        campaign,
+        {
+            "status": "valid",
+            "parameters": {"rounds": rounds},
+            "rounds": rows,
+            "execution": execution,
+            "quality": {"product_output": {"report": quality, "sha256": digest}},
+        },
+    )
+    if tuned:
+        write_json(
+            output,
+            {
+                "status": "valid",
+                "campaign": {
+                    "path": str(campaign.relative_to(root)),
+                    "sha256": sha256_file(campaign),
+                },
+            },
+        )
+    return campaign
+
+
 def _produce(step, root):
+    if step.operation == "run-comparative":
+        _produce_campaign(step, root)
+        return
     for name in _outputs(root, step.operation, step.job):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -295,6 +346,81 @@ def test_comparative_workflow_resumes_only_existing_campaign(tmp_path):
         executor=lambda s, root: (calls.append(s.job.resume), _produce(s, root)),
     )
     assert calls == [True, False, False, False]
+
+
+@pytest.mark.parametrize("operation,rounds", [("run-comparative", 3), ("run-tuned-campaign", 5)])
+@pytest.mark.parametrize(
+    "fault", ["missing", "changed", "config", "event_log", "quality", "summary"]
+)
+def test_campaign_resume_verifies_descendants_before_skip(
+    tmp_path, capsys, operation, rounds, fault
+):
+    step = Step("campaign:test", "campaign", operation, Job("span.json", "720p", "", ""))
+    campaign = _produce_campaign(step, tmp_path, rounds)
+    journal = tmp_path / "workflow.json"
+
+    def run(resume):
+        state = WorkflowState.open(journal, context={}, resume=resume)
+        run_plan(
+            [step],
+            root=tmp_path,
+            state=state,
+            dry_run=False,
+            executor=lambda *_: pytest.fail("unexpected retry") if resume else None,
+        )
+        return state
+
+    state = run(False)
+    assert len(state.completed_steps[0]["receipt"]) == 1
+    original = journal.read_bytes()
+    run(True)
+    assert "SKIP" in capsys.readouterr().out
+
+    report = json.loads(campaign.read_bytes())
+    target = tmp_path / report["rounds"][-1]["manifests"]["tas"]
+    if fault == "summary":
+        target = campaign
+    elif fault in ("config", "event_log"):
+        target = tmp_path / report["execution"][fault]
+    elif fault == "quality":
+        target = tmp_path / report["quality"]["product_output"]["report"]
+    if fault == "missing":
+        target.unlink()
+    else:
+        target.write_bytes(target.read_bytes() + b" ")
+    with pytest.raises(WorkflowError, match=r"campaign:test.*" + target.name):
+        run(True)
+    assert "SKIP" not in capsys.readouterr().out
+    assert journal.read_bytes() == original
+
+
+@pytest.mark.parametrize("fault", ["alias", "escape", "missing-hash", "missing-round", "invalid"])
+def test_campaign_receipt_rejects_bad_links_before_journaling(tmp_path, fault):
+    step = Step("campaign:test", "campaign", "run-comparative", Job("span.json", "720p", "", ""))
+    campaign = _produce_campaign(step, tmp_path)
+    report = json.loads(campaign.read_bytes())
+    row = report["rounds"][0]
+    if fault == "alias":
+        row["manifests"]["tas"] = row["manifests"]["vstrt"]
+    elif fault == "escape":
+        row["manifests"]["tas"] = "../manifest.json"
+    elif fault == "missing-hash":
+        del row["manifest_sha256"]["tas"]
+    elif fault == "invalid":
+        report["status"] = "invalid"
+    else:
+        report["rounds"].pop()
+    write_json(campaign, report)
+    journal = tmp_path / "workflow.json"
+    with pytest.raises(WorkflowError, match="campaign:test"):
+        run_plan(
+            [step],
+            root=tmp_path,
+            state=WorkflowState(journal, {}, []),
+            dry_run=False,
+            executor=lambda *_: None,
+        )
+    assert not journal.exists()
 
 
 def test_printed_step_replays_custom_matrix_selection(tmp_path, monkeypatch, capsys):
