@@ -7,8 +7,8 @@
 [![License](https://img.shields.io/github/license/egor-fedorov/trtvideo)](LICENSE)
 
 GPU-resident TensorRT video upscaling from compressed input to muxed output in
-one Docker command. Raw video frames stay on the GPU through NVDEC, CV-CUDA,
-TensorRT, and NVENC.
+one Docker command. Raw video frames stay on the GPU from NVDEC through color
+conversion and TensorRT inference to NVENC.
 
 https://github.com/user-attachments/assets/826e16e7-754d-4e27-8094-cb86cbfaf0c6
 
@@ -177,9 +177,11 @@ and retried; all 36 retained campaign runs passed. See the
 
 ### trtvideo GPU-Resident Path
 
-On the SDR path, NVDEC hands a GPU surface to CV-CUDA, TensorRT transforms
-the frame, and NVENC encodes the result without sending raw pixels back to
-the CPU. See the [pipeline diagram and buffer lifecycle](docs/ARCHITECTURE.md#trtvideo-gpu-resident-path).
+For limited-range BT.709 SDR with dense FP32 model inputs and outputs,
+trtvideo uses two fused CUDA kernels when supported: one before TensorRT
+and one after. Other SDR configurations use CV-CUDA. Both paths keep raw
+pixels on the GPU between NVDEC and NVENC. See the
+[pipeline diagram and buffer lifecycle](docs/ARCHITECTURE.md#trtvideo-gpu-resident-path).
 
 ### VapourSynth Benchmark Path (As Measured)
 

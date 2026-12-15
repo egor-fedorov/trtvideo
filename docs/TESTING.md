@@ -140,10 +140,11 @@ Run `bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist` on the native
 Linux GPU host. It installs the wheel with the `gpu` extra in a fresh Python
 3.12 venv outside the checkout, checks the installed doctor, builds a small
 static ONNX, processes eight frames and probes the resulting MP4. The same
-venv must compile the packaged `p010.cu` with NVRTC, launch its HDR light-level
-kernel and return the expected peak and average. The gate then adds `[demo]`
-(which includes `[export]`) to that same venv, checks CPU torch/torchvision and
-dependency consistency, and repeats the eight-frame native GPU test. Set
+venv must compile both packaged sources with NVRTC: `p010.cu` for the expected
+HDR peak and average, and `sdr_bt709.cu` for neutral limited-range black.
+The gate then adds `[demo]` (which includes `[export]`) to that same venv,
+checks CPU torch/torchvision and dependency consistency, and repeats the
+eight-frame native GPU test. Set
 `RUNNER_TEMP` to a directory on disk if `/tmp` is a small tmpfs.
 To test a candidate wheel like an end user, start in an unrelated directory
 and point `wheel` at the built file. Do not rely on the checkout's uv sources:
@@ -257,10 +258,11 @@ docker run --rm --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:latest \
   python3 -B /checks/check_video_timestamps.py -v
 ```
 
-To check ONNX provenance on a GPU, use a clean model-tools build. The test
-generates a 120-frame clip and models locally, checks direct and prepared
-external-weight builds, and verifies that changing just the weights blocks
-resume. No network or downloaded weights are needed:
+To check ONNX provenance on a GPU, use a clean build. Both images support
+direct builds from static ONNX with external weights. Only model-tools also
+prepares a dynamic graph for FP16. The test generates a 120-frame clip and
+models locally and verifies that changing just the weights blocks resume.
+No network or downloaded weights are needed:
 
 ```bash
 docker run --rm --network none --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:model-tools \
@@ -319,9 +321,8 @@ host.
 Before releasing the compatibility workflow, run one complete checkpoint case
 on a GPU host, interrupt it after a successful engine build, and confirm that
 `--resume` reruns `doctor`, skips verified stages, and completes the smoke/report
-steps. Also run an existing static ONNX case in the production image and a
-dynamic ONNX case with `--scale` in model-tools. These are acceptance checks,
-not regular CI jobs.
+steps. This manual checkpoint test supplements the ONNX cases in
+[release acceptance](#release-acceptance). PR CI runs without a GPU.
 
 ### Benchmark
 
@@ -442,14 +443,18 @@ configuration does not reuse mypy's `type: ignore` suppressions.
 
 `make typecheck-contracts` runs static positive and negative probes through both
 checkers. The positive probes assert concrete types across the production frame
-path; negative probes cover representative project/native boundaries, not every
-SDK argument. Each intentionally invalid call must fail, not just produce a
-nonzero exit code for the whole file. These tests live in `tests/typing/`, never
+path, including NV12 frames, the SDR backend selector, `KernelModule` and
+NVRTC CUBIN buffers. Negative probes cover representative project/native
+boundaries, not every SDK argument. Each intentionally invalid call must
+fail, not just produce a nonzero exit code for the whole file. These tests
+live in `tests/typing/`, never
 execute native libraries, and run as part of `make typecheck`, `make check`, the
 full-dependency audit, and CI.
 
-The runtime, production frame processor/pipeline (including HDR kernels), HDR
-and timestamped output tracks, engine builder, and profiler also enable stricter
+The runtime, production pipeline, CV-CUDA and fused SDR processors
+(`frame_processor.py`, `sdr_processor.py`), shared CUDA module loader
+(`kernel_module.py`), HDR processor and kernels, HDR and timestamped output
+tracks, engine builder, and profiler also enable stricter
 mypy rules: missing function annotations, bare generics,
 explicit `Any`, and returning `Any` from typed functions are errors. The builder
 keeps native imports lazy, so CLI help and pure-Python tests still work without
@@ -499,7 +504,8 @@ rehearses release promotion on the runner host, without GHCR credentials.
 The `python-package` job installs the wheel and the source tarball separately
 in fresh Python 3.12 environments outside the checkout. Both base installs
 must expose the CLIs, report the missing demo extra, and include the license
-and the CUDA kernel source. Only the sdist needs a build backend.
+and both CUDA kernel sources (`p010.cu` and `sdr_bt709.cu`). Only the sdist
+needs a build backend.
 A separate workflow runs `make check-dockerfiles`: BuildKit checks the root,
 development, TAS and vs-mlrt Dockerfiles using image metadata, without
 building GPU images. For vs-mlrt, the static check substitutes the pinned
@@ -588,28 +594,35 @@ make build build-model-tools IMAGE=trtvideo:release-qa MODEL_TOOLS_IMAGE=trtvide
 make test-release-gpu IMAGE=trtvideo:release-qa MODEL_TOOLS_IMAGE=trtvideo:release-qa-tools
 ```
 
-Only the test scripts are mounted, read-only. Production must pass the binding,
-color and video timeline tests; model-tools must pass the static and dynamic
-external-weight compatibility workflows. The containers run offline on device 0,
+Only the test scripts are mounted, read-only. Production runs
+`trtvideo doctor --hdr preserve` and `trtvideo doctor --hdr tonemap` before
+the binding, color and video timeline tests. Both images must pass the static
+external-weight ONNX workflow; model-tools must also pass the dynamic FP16
+workflow. The containers run offline on device 0,
 without registry credentials, the Docker socket, or a source-code override.
 
 A published GitHub release pins both builds to the commit in the release
 event. A GitHub-hosted job checks out that SHA and passes the verified
 revision to the trusted `trtvideo-release` GPU runner. Before running any
-checkout scripts, both runners require a clean tree, the same commit at
-`HEAD` and the release tag (including annotated tags), and that commit in
-`origin/main`. The hosted job also checks the project version and dependency
-lock for prereleases, which build images only.
+checkout scripts, both runners fetch the exact tag from `origin` on every
+attempt. The remote tag, local tag and `HEAD` must resolve to the event commit,
+including for annotated tags. A deleted or moved remote tag stops a retry
+even if the runner has a stale local copy. Both runners also require a clean
+tree and the commit in `origin/main`. The hosted job also checks the project
+version and dependency lock for prereleases, which build images only.
 
 Run `uv run --no-project tests/release/check_workflow.py -v` to exercise the
 inline guards on temporary Git history and sample distributions, including
-a tag moved between jobs and modified files after download.
+a stale local tag, changed files after download and the documented CPU wheel pins.
 These checks do not replace tag protection, protected release environments
 or an isolated GPU runner. Do not move or reuse published tags.
 
 Each package gets a signed, resumable `candidate-<run_id>`. Both exact digests must
 pass the packaging checks, anonymous pulls and GPU gate before either package
-gets version or commit tags. After the GPU gate, the runner fetches the tag
+gets version or commit tags. Both images must retain the NVIDIA container
+license. Model-tools and the native demo install must import the export stack
+with CPU-only builds of both torch and torchvision.
+After the GPU gate, the runner fetches the tag
 again from `origin` and stops if it is missing or points to another commit.
 Only the current stable GitHub release updates
 `latest`, after both sets of immutable tags have been verified in the registry.
@@ -689,3 +702,29 @@ filename `release.yml` and environment `pypi`. Use that exact GitHub Environment
 name; no secrets or variables are needed. Only the publishing job uses this
 environment and requests a short-lived PyPI credential via OIDC. For additional
 protection, restrict the environment's deployment tags to `v*`.
+
+#### Manual TestPyPI rehearsal
+
+Before the first PyPI release or a change to the CPU pins, verify that
+[TestPyPI](https://packaging.python.org/en/latest/guides/using-testpypi/)
+accepts the `+cpu` requirements in both distributions. Local metadata checks
+and installation do not exercise server-side validation.
+
+1. Use a disposable checkout with an unused project version on TestPyPI.
+   Build into an empty directory with the [native package](#native-package)
+   procedure. Do not edit the wheel or remove the CPU pins.
+2. With the maintainer's approval, use a separate TestPyPI account and token.
+   Run the following **manual upload** from the directory containing only
+   the verified wheel and sdist. Never use the production PyPI credential.
+
+   ```bash
+   uvx twine check --strict ./*.whl ./*.tar.gz
+   uvx twine upload --repository-url https://test.pypi.org/legacy/ ./*.whl ./*.tar.gz
+   ```
+
+3. Check that the TestPyPI release lists both filenames with their local
+   SHA-256 digests and that its JSON metadata (`info.requires_dist`) retains
+   the Linux x86_64 `+cpu` pins for torch and torchvision. Record the version
+   and outcome; a rejection or partial upload blocks release pending review.
+   Do not promote the test files or change the project's release version for
+   this rehearsal.

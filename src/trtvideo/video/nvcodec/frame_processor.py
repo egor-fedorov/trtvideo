@@ -1,4 +1,4 @@
-"""CV-CUDA frame processing shared by production and quality capture."""
+"""CV-CUDA implementation of the SDR frame path selected by create_sdr_processor."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ class CvcudaFrameBuffers:
 
 
 class NvcodecFrameProcessor:
-    """Exact CV-CUDA/TensorRT frame path shared with model-space capture."""
+    """Convert between NV12 and TensorRT bindings using CV-CUDA operations."""
 
     backend = "cvcuda"
     fallback_reason: str | None = None

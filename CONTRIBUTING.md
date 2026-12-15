@@ -47,7 +47,8 @@ published inference and product-output quality evidence.
 | To change | Start here | Relevant test |
 |---|---|---|
 | A processing option | [CLI arguments](src/trtvideo/cli/process.py) and [pipeline config](src/trtvideo/pipelines/config.py) | [CLI tests](tests/unit/trtvideo/test_process_cli.py) |
-| The SDR frame path | [NVDEC-to-NVENC orchestration](src/trtvideo/pipelines/nvcodec.py) and [frame processor](src/trtvideo/video/nvcodec/frame_processor.py) | [Processor tests](tests/unit/trtvideo/test_cvcuda_processor.py) and [GPU color checks](tests/gpu/check_sdr_color.py) |
+| SDR routing and conversion | [Pipeline](src/trtvideo/pipelines/nvcodec.py), [selector and fused path](src/trtvideo/video/nvcodec/sdr_processor.py), [CV-CUDA path](src/trtvideo/video/nvcodec/frame_processor.py) | [Routing tests](tests/unit/trtvideo/test_fused_sdr.py) and [CV-CUDA tests](tests/unit/trtvideo/test_cvcuda_processor.py) |
+| GPU color kernels | [NVRTC module](src/trtvideo/video/nvcodec/kernel_module.py), [BT.709 SDR](src/trtvideo/video/nvcodec/sdr_bt709.cu), [P010 HDR](src/trtvideo/video/nvcodec/p010.cu) | [SDR](tests/gpu/check_sdr_color.py) and [HDR](tests/gpu/check_hdr_color.py) GPU checks |
 | A model compatibility step | [Compatibility workflow](src/trtvideo/compatibility/workflow.py) | [Workflow tests](tests/unit/trtvideo/test_compatibility_workflow.py) |
 | A benchmark workflow step | [Benchmark orchestrator](benchmarks/scripts/workflow/orchestrator.py) | [Benchmark workflow tests](tests/unit/benchmarks/workflow/test_workflow.py) |
 

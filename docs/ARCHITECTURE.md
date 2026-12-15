@@ -32,7 +32,13 @@ src/trtvideo/
     geometry.py    sample aspect ratio and display rotation
     hevc_hdr.py    static HDR metadata in compressed HEVC headers
     inspection.py  FFmpeg/ffprobe observations for completed media
-    nvcodec/       decode, SDR frame processing, P010 CUDA kernels, and encode
+    nvcodec/       native GPU decode, frame processing and encode
+      sdr_processor.py    SDR backend selection and fused frame processing
+      frame_processor.py  CV-CUDA SDR conversion
+      hdr_processor.py    P010 processing and content-light measurement
+      kernel_module.py    NVRTC compilation and CUDA module lifetime
+      sdr_bt709.cu        fused limited-range BT.709 conversion
+      p010.cu             HDR conversion, tone mapping and light measurement
     output/        timed tracks, HDR signalling, remux, and atomic publication
 ```
 
@@ -155,13 +161,15 @@ flowchart LR
   nvenc --> project_output
 ```
 
-The CLI and model-space capture share the same SDR processor selector.
-They automatically use two fused CUDA kernels for even-sized limited-range
+The CLI and model-space capture call `create_sdr_processor` once per job.
+It selects `FusedSdrFrameProcessor` for even-sized limited-range
 BT.709 NV12 with dense FP32 NCHW input and output bindings. NVRTC compiles
-the kernels for the selected GPU. This path waits for the decoder event
-on the runtime stream, writes the bound model input directly, and reads the
-model output into a single encoder surface. Missing NVRTC or an unsupported
-target leaves SDR on CV-CUDA, as do other matrices, ranges and binding types.
+the two kernels in `sdr_bt709.cu` to a CUBIN for the selected GPU. This path
+waits for the decoder event on the runtime stream, writes the bound model
+input directly, and reads the model output into a single encoder surface.
+Missing NVRTC or an unsupported
+target selects `NvcodecFrameProcessor` (CV-CUDA), as do other matrices,
+ranges and binding types.
 Kernel execution failures do not trigger a frame retry.
 
 Both paths keep frames in device memory through NVENC. Only compressed packets
@@ -200,10 +208,10 @@ are written to the private track. The CV-CUDA conversion path works as follows:
    non-video streams on the same timeline and stream-copies them into the
    staged container, with faststart for MP4/MOV.
 
-The production pipeline and trtvideo tensor-quality reference share
-`NvcodecFrameProcessor` for surface wrapping, preprocess, TensorRT enqueue, and
-postprocess. The quality job copies only selected normalized input and raw
-output tensors to the host after synchronizing this shared path. External
+The trtvideo tensor-quality reference uses the same surface wrapping,
+preprocessing and TensorRT enqueue as production. It stops before output
+color conversion and encoding. The quality job copies only selected normalized
+input and raw output tensors to the host after synchronization. External
 inference parity then feeds exact copies of those input tensors into each
 TensorRT graph; each implementation's normal decode/colorspace input is
 captured separately as a non-gating preprocessing diagnostic.
@@ -214,8 +222,8 @@ contract, `fps.py` preserves rational frame rates, and `color.py` owns the norma
 SDR conversion contract. The `output/` package separates preservation policy,
 timed packet writing, final remux, and atomic publication. NVIDIA-specific
 bitrate, decoder lifetime, encoder policy, CUDA surfaces, and frame processing
-live under `src/trtvideo/video/nvcodec/`; its `frame_processor.py` is shared by
-production and the tensor-quality reference capture.
+live under `src/trtvideo/video/nvcodec/`. Both the reference and the measured
+pipeline record the selected SDR backend, NVRTC version and fallback reason.
 
 Surface readiness and surface lifetime are separate. For device-memory output
 with `cuda_stream=0`, the pinned PyNvVideoCodec 2.2.4 decoder synchronizes its

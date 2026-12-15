@@ -85,11 +85,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - `trtvideo --version` prints the installed package version without initializing
   the GPU. Running `export-onnx` without export dependencies now explains which
   extra or Docker image to use before creating any output.
-- Stable GitHub releases now publish the GPU-tested Python wheel and its source
-  distribution to PyPI through Trusted Publishing. The Python and image builds
-  verify the same release commit before running repository scripts. The
-  `trtvideo-release.txt` attachment lists that commit, both image digests and,
-  for stable releases, the verified wheel and sdist checksums.
+- Stable GitHub releases publish the GPU-tested wheel and source distribution
+  to PyPI through Trusted Publishing. The `trtvideo-release.txt` attachment
+  lists the verified commit, both image digests and, for stable releases,
+  the wheel and sdist checksums. Prereleases publish images only.
 - Added `trtvideo demo` to the model-tools image: run the sample upscale from
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads
@@ -98,20 +97,16 @@ Before `1.0.0`, use pragmatic semantic versioning:
   Cached engines must match the GPU and runtime; unrelated processing errors
   do not trigger an engine rebuild. A failed validation preserves the last
   successful video and report together.
-- Added ty alongside mypy as a required Docker and CI type-checking gate for
-  application and benchmark code. `make typecheck` runs both checkers;
-  `make typecheck-mypy` and `make typecheck-ty` run them individually.
+- Docker and CI require both mypy and ty for application and benchmark code.
+  `make typecheck` also tests valid and invalid native API calls, including
+  fused SDR, HDR, NVRTC and TensorRT. Run either checker separately with
+  `make typecheck-mypy` or `make typecheck-ty`.
 - Dependabot proposes monthly updates for GitHub Actions and the four dev
   check tools. GPU runtime and model export upgrades remain manually qualified.
 - Added an opt-in full-dependency type audit (`make build-typecheck-runtime`
-  and `make typecheck-runtime`) and CPU ONNX export integration tests
-  (`make test-export-integration`). CI runs the real exporter tests with CPU
-  PyTorch. Partial native API declarations cover the
-  production CUDA/TensorRT/CV-CUDA/NVCodec frame path and TensorRT engine builder.
-  Core runtime, HDR driver calls, builder, and profiler modules enforce stricter
-  typing; positive and negative type-contract tests run in both environments and
-  lightweight CI. The full audit also checks the local CUDA call signatures
-  against the installed driver, runtime, and NVRTC Python bindings without a GPU.
+  and `make typecheck-runtime`) that checks local declarations against the
+  installed CUDA driver, runtime and NVRTC Python bindings without a GPU.
+  CI also tests ONNX export with CPU PyTorch (`make test-export-integration`).
 
 ### Changed
 
@@ -170,9 +165,6 @@ Before `1.0.0`, use pragmatic semantic versioning:
   builds reject an outdated `uv.lock` before using frozen dependencies.
 - Docker development checks run as the invoking user rather than leaving
   root-owned caches and bytecode in the checkout.
-- GHCR releases stop on ambiguous manifest lookups and use lowercase package
-  names for forks. A read-only report identifies old candidate-only versions
-  for manual review without removing published images.
 - `make check-benchmark-abi` and its manual GPU workflow verify the current
   lock on the pinned benchmark TensorRT base with full- and limited-range H.264 round trips.
 - `make check-dockerfiles` runs the same static checks as CI for the
@@ -218,11 +210,18 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - `make test` and the test stage of `make check` show GPU-free test progress
   by file and report one total duration for the pytest session. The lightweight
   gate also tests ONNX precision detection and lints shell scripts with ShellCheck.
-- GHCR release tags now point to production and model-tools images only after
-  both candidates pass GPU checks by digest and each has a record of its own
-  FFmpeg, x264 and x265 package versions. Rehearse the GPU checks locally
-  with `make test-release-gpu`. PR checks rehearse tag conflicts, failure and
-  retry against a disposable local registry without publishing images.
+- Both release runners check the live Git tag against the event commit on
+  every attempt, including retries. GHCR promotion rechecks it after GPU
+  acceptance. Missing or moved tags and ambiguous registry lookups stop the
+  release. Fork package names are lowercased. A read-only report identifies
+  old candidate-only versions for manual review.
+- GHCR tags are assigned only after both candidate digests pass packaging
+  and GPU checks and have separate FFmpeg, x264 and x265 package records.
+  Both images must retain the NVIDIA license; model-tools and the native
+  demo installation must use CPU-only PyTorch and torchvision.
+  `make test-release-gpu` covers both HDR doctor modes and static ONNX with
+  external weights in production, plus static and dynamic ONNX in model-tools.
+  PR checks rehearse promotion and retry against a disposable local registry.
 - Updated production and model-tools to digest-pinned TensorRT `26.11-py3`
   (TensorRT 11.5, CUDA 13.5), CV-CUDA 0.19 with true FP16 I/O, and
   PyNvVideoCodec 2.2.4. Model-tools uses CPU-only PyTorch 2.15. Rebuild
