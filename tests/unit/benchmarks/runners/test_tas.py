@@ -5,11 +5,12 @@ import json
 import sys
 from dataclasses import replace
 from pathlib import Path
+from subprocess import CompletedProcess
 from typing import Any
 
 import pytest
 
-from benchmarks.scripts.contracts.benchmark import CompetitorError
+from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4, CompetitorError
 from benchmarks.scripts.runners import tas, tas_suite
 from benchmarks.scripts.runners.tas_process import build_parser as adapter_parser
 from benchmarks.scripts.runners.tas_profile import (
@@ -21,7 +22,9 @@ from benchmarks.scripts.runtime import video_suite
 from benchmarks.scripts.runtime.command import command_spec
 from benchmarks.scripts.runtime.environment import sha256_file, write_json
 from benchmarks.scripts.runtime.suite import SuitePolicy
+from benchmarks.scripts.runtime.validation import validate_output
 from benchmarks.scripts.runtime.video_suite import ProcessResult
+from benchmarks.scripts.tuning.resource_limit import detect_cuda_oom
 from trtvideo.benchmarking.lifecycle import FrameLifecycleMarkers, write_frame_markers
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
@@ -316,7 +319,14 @@ def suite(tmp_path, monkeypatch, implementation):
     monkeypatch.setattr(
         video_suite,
         "summarize_samples",
-        lambda *_args, **_kwargs: {"valid": True, "errors": [], "power": {"limit_w": 350}},
+        lambda *_args, **_kwargs: {
+            "valid": True,
+            "errors": [],
+            "power": {"limit_w": 350},
+            "sample_count": 21,
+            "max_sample_gap_ms": 100,
+            "throttle_reasons": [],
+        },
     )
     monkeypatch.setattr(tas_suite, "collect_environment", lambda _gpu: {})
     monkeypatch.setenv("TRTVIDEO_IMAGE_ID", "sha256:test")
@@ -486,6 +496,64 @@ def test_tas_suite_rejects_successful_process_without_engine_reuse(
         assert events == ["start", "execute:warmup.mp4", "stop", "validate:warmup.mp4"]
     else:
         assert (config.output_dir / "run-01/output.mp4").is_file()
+
+
+@pytest.mark.parametrize("stage", ["warmup", "measured"])
+@pytest.mark.parametrize(
+    "media,returncode,stderr,ceiling",
+    [
+        (b"", 1, "torch.cuda.OutOfMemoryError: CUDA out of memory", True),
+        (b"\0\0\0\x18ftypisom", 1, "cudaErrorMemoryAllocation", True),
+        (b"not an MP4", 1, "cudaErrorMemoryAllocation", False),
+        (b"", 1, "unrelated encoder error", False),
+        (b"", -6, "cudaErrorMemoryAllocation", False),
+        (b"", 0, "cudaErrorMemoryAllocation", False),
+    ],
+)
+def test_tas_partial_output_requires_isolated_cuda_oom(
+    suite, tmp_path, monkeypatch, stage, media, returncode, stderr, ceiling
+):
+    config, _, _ = suite
+    process = tas_suite.run_tas_command
+    validate = tas_suite.validate_output
+    filename = "warmup.mp4" if stage == "warmup" else "output.mp4"
+
+    def execute(spec, stdout_path, stderr_path):
+        path = Path(spec[0][1])
+        if path.name != filename:
+            return process(spec, stdout_path, stderr_path)
+        path.write_bytes(media)
+        stderr_path.write_text(stderr)
+        write_json(
+            tas_suite.TasProcessPaths.for_output(path).runtime_evidence,
+            {"schema_version": 1, "status": "invalid", "errors": [stderr]},
+        )
+        return ProcessResult(returncode, 1_000_000_100, 3_000_000_100)
+
+    def no_moov(argv, **kwargs):
+        message = (
+            "[mov,mp4 @ 0xab] moov atom not found\n"
+            f"{argv[-1]}: Invalid data found when processing input"
+        )
+        return CompletedProcess(argv, 1, stdout="", stderr=message)
+
+    def validate_stage(path, contract):
+        if path.name == filename:
+            return validate_output(path, contract)
+        return validate(path, contract)
+
+    monkeypatch.setattr("subprocess.run", no_moov)
+    monkeypatch.setattr(tas_suite, "run_tas_command", execute)
+    monkeypatch.setattr(tas_suite, "validate_output", validate_stage)
+    summary, code = tas_suite.run_tas_suite(config, root=tmp_path)
+    assert code == 2 and summary["status"] == "invalid"
+    manifest = json.loads((config.output_dir / "run-01/manifest.json").read_text())
+    evidence = detect_cuda_oom(root=tmp_path, suite_path=config.output_dir / "suite.json")
+    if ceiling:
+        assert manifest[stage]["validation"]["errors"] == [INCOMPLETE_MP4]
+        assert evidence is not None and evidence.stderr_path.endswith(f"/{stage}.stderr.log")
+    else:
+        assert evidence is None
 
 
 def test_tas_suite_requires_measured_lifecycle(suite, tmp_path) -> None:

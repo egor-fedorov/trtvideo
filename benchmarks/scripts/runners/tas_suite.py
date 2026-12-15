@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from benchmarks.scripts.contracts.benchmark import CompetitorError, load_json
+from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4, CompetitorError, load_json
 from benchmarks.scripts.runners.tas_profile import TasExecutionProfile
 from benchmarks.scripts.runtime.command import CommandSpec
 from benchmarks.scripts.runtime.environment import (
@@ -182,6 +182,10 @@ def _run_one(
     def validate(path: Path, contract: OutputContract) -> dict[str, Any]:
         # Shared core invokes this after the timed process and sampler have stopped.
         result = validate_output(path, contract)
+        if result.get("errors") == [INCOMPLETE_MP4]:
+            # Like a missing file, this is already invalid. The failed adapter's
+            # evidence is not a second fault; only the tuner can prove CUDA OOM.
+            return result
         errors = list(result.get("errors", []))
         try:
             result["runtime_evidence"] = load_runtime_evidence(
