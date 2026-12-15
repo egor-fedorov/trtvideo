@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.scripts.contracts.benchmark import CompetitorError
 from benchmarks.scripts.contracts.engine import EngineContractError
 from benchmarks.scripts.report.publish_diagnostics import (
     CANONICAL_ROOT,
@@ -15,6 +16,7 @@ from benchmarks.scripts.report.publish_diagnostics import (
 )
 from benchmarks.scripts.runners import trtexec
 from benchmarks.scripts.runtime.io import sha256_file, write_json
+from trtvideo.artifacts import locked_directory
 
 BASE = "realesrgan_x2plus_madrid"
 
@@ -86,6 +88,42 @@ def test_trtexec_rejects_mismatched_engine_before_nvml(diagnostic, monkeypatch, 
     with pytest.raises(EngineContractError):
         trtexec._run_suite(args, {"parameters": {}}, workload)
     assert not Path(args.output_dir).exists()
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_retry_preserves_existing_trtexec_evidence_before_nvml(diagnostic, monkeypatch, complete):
+    args, workload, sidecar = diagnostic
+    directory = Path(args.output_dir)
+    directory.mkdir(parents=True)
+    write_json(Path(args.engine + ".json"), sidecar)
+    if complete:
+        assets = trtexec._verified_assets(args, workload)
+        write_json(directory / "suite.json", {"status": "valid"})
+    else:
+        (directory / "partial.log").write_text("interrupted")
+    original = {p.name: p.read_bytes() for p in directory.iterdir()}
+
+    Path(args.engine).write_bytes(b"rebuilt engine")
+    sidecar["engine_sha256"] = sha256_file(Path(args.engine))
+    write_json(Path(args.engine + ".json"), sidecar)
+    monkeypatch.setattr(trtexec, "NvmlSampler", lambda *_: pytest.fail("initialized NVML"))
+    with pytest.raises(CompetitorError, match="not empty"):
+        trtexec._run_suite(args, {"parameters": {}}, workload)
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == original
+    if complete:
+        _verify_trtexec_assets(
+            directory, EvidenceSource(Path(CANONICAL_ROOT)), BASE, "720p", assets
+        )
+
+
+def test_concurrent_trtexec_cannot_claim_same_empty_directory(diagnostic):
+    args, workload, sidecar = diagnostic
+    directory = Path(args.output_dir)
+    directory.mkdir(parents=True)
+    write_json(Path(args.engine + ".json"), sidecar)
+    with locked_directory(directory, wait=False), pytest.raises(BlockingIOError):
+        trtexec._verified_assets(args, workload)
+    assert not list(directory.iterdir())
 
 
 @pytest.mark.parametrize(

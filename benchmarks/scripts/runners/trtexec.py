@@ -45,6 +45,7 @@ from benchmarks.scripts.runtime.suite import (
 )
 from benchmarks.scripts.runtime.video_suite import asset_record
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_model_variant
+from trtvideo.artifacts import locked_directory
 
 NUMBER = r"([0-9]+(?:\.[0-9]+)?)"
 
@@ -307,8 +308,15 @@ def _verified_assets(args: argparse.Namespace, manifest: dict[str, Any]) -> dict
     # Retain small, independently verifiable records, not the engine or weights.
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
-    write_json(output / "engine.json", sidecar)
-    write_json(output / "assets.json", lock)
+    # Claim the empty attempt with its first two records before starting NVML.
+    with locked_directory(output, wait=False):
+        if any(output.iterdir()):
+            raise CompetitorError(
+                f"trtexec output directory is not empty: {output}. "
+                "Choose a new directory or resume the diagnostics workflow."
+            )
+        write_json(output / "engine.json", sidecar)
+        write_json(output / "assets.json", lock)
     return {
         "workload_manifest": asset_record("workload_manifest", Path(args.manifest), root),
         "engine_manifest": asset_record("engine_manifest", output / "engine.json", root),
