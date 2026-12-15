@@ -149,7 +149,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   runs. The tensor reference and campaign must agree on this conversion.
 - Benchmark GPU containers now expose only the selected host GPU. Repeated
   video runs check every decoded luma frame within the same configuration.
-  Campaigns keep MP4s for comparison with the retained quality run. Differences
+  Campaigns keep measured MP4s for comparison with the retained quality run
+  and discard successful warmup videos. Differences
   block publication and trigger per-frame and full-clip metrics when the
   original files are available. Start new runs rather than reusing older
   manifests without conversion or luma evidence.
@@ -179,6 +180,12 @@ Before `1.0.0`, use pragmatic semantic versioning:
   statistics even when the evidence directory contains FFmpeg filter characters.
 - TAS preflight reuses verified trtvideo and vs-mlrt controls across its four
   I/O profiles. The selected pair still runs an independent full quality gate.
+  The parent verifies adapter and FFmpeg hashes outside process timing.
+  Rebuild TAS images and engines before starting a new campaign. An incomplete
+  MP4 no longer masks an independently verified CUDA out-of-memory failure.
+- Benchmark GPU utilization excludes exact start and exit readings. NVML
+  reports board limits, reliability and unknown clock bits without changing
+  which slowdown reasons invalidate a measurement.
 - Tuned publication binds selection, search state, quality reports and run
   manifests to the matrix. Export checks the winning profiles and recomputes
   campaign statistics from verified measurements. Existing published snapshots

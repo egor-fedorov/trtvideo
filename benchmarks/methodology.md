@@ -153,6 +153,12 @@ normalizations, not an unmodified upstream CLI or a rewritten frame pipeline.
 
 Source revision, image identity, adapter evidence, and Python, PyTorch,
 TensorRT, neLux, and FFmpeg versions accompany the results.
+Before warmup the TAS parent verifies the installed adapter and bundled
+FFmpeg binary against the engine sidecar. Warmup and measured processes
+report those verified hashes alongside their observed versions and backends.
+Neither process reads the binaries again solely to hash them. The timer
+still covers the complete child lifetime. Earlier runs included these
+hashes in the child; do not adjust their reported FPS or pool revisions.
 
 ## Execution Profiles
 
@@ -221,7 +227,9 @@ interval elapses, its own hashed CUDA OOM stderr can still establish a ceiling
 when complete, clean NVML readings bracket the process and only the in-process
 readings are missing. A missing output, an unfinished MP4, or a decodable prefix
 that otherwise meets the media contract is consistent with that early exit.
-A bad file alone is never OOM evidence. This does not yield FPS or energy evidence. Missing
+For an incomplete MP4, TAS keeps the adapter log and evidence file but does
+not require proof of successful execution. The run is still invalid. A bad
+file alone is never OOM evidence. This does not yield FPS or energy evidence. Missing
 boundaries, isolation failures, or thermal slowdown still invalidate the attempt.
 Any non-OOM candidate failure remains fatal.
 
@@ -376,7 +384,9 @@ once in the parent and checks each warmup and measured output independently.
 The timed product process still opens and probes its own input.
 
 The same full decode records one Murmur3 fingerprint per frame of native
-luma (`measured.validation.observed.luma_murmur3`). It is a repeatability
+luma (`measured.validation.observed.luma_murmur3`). The validation command
+sets one video thread each for decoding and framehash output, outside timing.
+This is a repeatability
 check, not a cryptographic identity, a chroma check, or a perceptual metric.
 File identity still uses SHA-256. A repeated suite must match its first run.
 Aggregation checks all rounds of each implementation against its first round
@@ -391,7 +401,9 @@ keeps the affected MP4s, verifies their hashes and runs the full-clip and
 per-frame PSNR/SSIM comparison on the first mismatching pair outside the
 timer. These metrics help diagnose the difference; they cannot waive it.
 An ordinary successful suite may discard outputs after the repeat check.
-Rotated campaigns retain their outputs for the separate aggregation step.
+Rotated campaigns discard the warmup MP4 after each successful round and
+retain the measured MP4 for aggregation. Failed attempts keep their files.
+Standalone suites with `--keep-outputs` retain both MP4s.
 
 ## Quality Contract
 
@@ -754,14 +766,16 @@ throttle mask. Real timestamps must increase. A gap above five nominal intervals
 (500 ms at the default 100 ms cadence) invalidates the run. The maximum gap
 is recorded before clipping timestamps for integration. Missing coverage cannot
 establish energy or peak VRAM, even if the boundary readings agree.
-GPU utilization is
-the time-weighted trapezoidal mean of readings within the process lifetime,
-holding the nearest in-process value to each edge; post-exit idle readings
-are not utilization measurements for the process. Isolation and baseline VRAM
+Average and peak GPU utilization use only readings strictly between process
+start and exit. The time-weighted trapezoidal mean holds the nearest interior
+value to each edge. Isolation and baseline VRAM
 require a pre-start reading, not the benchmark's own first active sample.
 A missing throttle mask is recorded as JSON `null` and invalidates the run;
-an empty list means NVML reported no active reasons. These rules do not
-retroactively change previously published evidence.
+an empty list now means the mask was zero. Samples and summaries include
+`board_limit` and `reliability` when the bindings name those bits. Remaining
+bits appear as a hexadecimal mask, for example `unknown_0x800`. These entries
+are diagnostic, not new rejection criteria. Older lists omitted unrecognized
+bits and cannot prove that the mask was zero.
 
 A run is invalid when assets/contracts do not match, output validation fails,
 unrelated GPU activity is present, thermal/hardware slowdown occurs, the
