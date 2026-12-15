@@ -241,6 +241,11 @@ def validate_selection(
         raise ManifestContractError("Selection or search state differs from campaign")
     if selection.get("winners") != winners or set(winners) != {"vstrt", "tas"}:
         raise ManifestContractError("Selected winners differ from campaign evidence")
+    preflight = selection.get("tas_preflight")
+    if not isinstance(preflight, dict) or not preflight or preflight != state.get("tas_preflight"):
+        raise ManifestContractError(
+            "Selection and search state refer to different TAS preflight evidence"
+        )
     candidates = selection.get("candidates")
     if not isinstance(candidates, list) or not all(isinstance(item, dict) for item in candidates):
         raise ManifestContractError("Selection has invalid confirmed candidates")

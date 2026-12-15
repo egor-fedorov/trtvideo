@@ -310,6 +310,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
     hardware = {
         "cpu": {"model": "Synthetic CPU", "logical_cores": 12},
         "gpu": {
+            "index": 2,
             "name": "Synthetic GPU",
             "driver_version": "test-driver",
             "power_limit_w": 350,
@@ -415,12 +416,34 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                 )
                 for item in (vstrt, tas)
             ]
+        identity = {
+            "workload_id": workload_id,
+            "variant": variant,
+            "gpu_id": 2,
+            "repository_revision": revision,
+            "environment": hardware,
+            "tas_revision": implementations["tas"]["source_revision"],
+            "adapter_sha256": "c" * 64,
+            "images": {key: {"id": key} for key in IMPLEMENTATIONS},
+            "files": {
+                "workload_manifest": {
+                    "sha256": hashlib.sha256(workload_path.read_bytes()).hexdigest()
+                },
+                "input": {"sha256": "i" * 64},
+                "onnx": {"sha256": "o" * 64},
+                "engine": {"sha256": "e" * 64},
+                "engine_manifest": {"sha256": "m" * 64},
+                "tas_engine": {"sha256": "e" * 64},
+                "tas_engine_manifest": {"sha256": "m" * 64},
+            },
+        }
         profiles = {}
         for decode in ("cpu", "nvdec"):
             for writer in ("ffmpeg", "nelux"):
                 candidate_id = f"tas-{decode}-{writer}"
                 result = {
                     "schema_version": 1,
+                    "identity": identity,
                     "candidate_id": candidate_id,
                     "execution_profile": {**profile, "decode_method": decode, "writer": writer},
                     "status": "valid",
@@ -441,6 +464,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             {
                 "schema_version": 1,
                 "document_type": "tas-quality-preflight",
+                "identity": identity,
                 "status": "valid",
                 "eligible_candidates": list(profiles),
                 "profiles": profiles,
@@ -454,6 +478,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
             directory / "search-state.json",
             {
                 "status": "complete",
+                "tas_preflight": selection["tas_preflight"],
                 "workload_sha256": hashlib.sha256(workload_path.read_bytes()).hexdigest(),
                 "benchmark_contract_version": 2,
                 "workload_id": workload_id,
@@ -488,6 +513,7 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
                 **selection["winners"].get(name, {}).get("execution_profile", {}),
                 "frames": 1000,
                 "warmup_frames": workload["benchmark"]["warmup_frames"],
+                "gpu_id": 0,
                 "bitrate_validation": True,
                 "nvml_sample_interval_ms": 100,
                 "encoder": {"target_bitrate_bps": 35_000_000 if variant == "720p" else 60_000_000},
@@ -811,6 +837,62 @@ def test_publication_rejects_tas_backend_fallback(tas_evidence: EvidenceSource) 
         publish(tas_evidence)
 
 
+def reseal_preflight(source, path):
+    directory = path.parent.parent
+    for filename in ("search-state.json", "selection.json"):
+        record = directory / filename
+        data = json.loads(record.read_text())
+        data["tas_preflight"] = artifact(source, path)
+        write_json(record, data)
+    reseal_selection(source, directory)
+
+
+def test_tas_preflight_must_match_search_state(tas_evidence):
+    path = next(tas_evidence.root.glob("*/search-state.json"))
+    state = json.loads(path.read_text())
+    state["tas_preflight"]["sha256"] = "0" * 64
+    write_json(path, state)
+    reseal_selection(tas_evidence, path.parent)
+    with pytest.raises(PublicationError, match="different TAS preflight"):
+        publish(tas_evidence)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("repository_revision", "other"),
+        ("workload_id", "different"),
+        ("variant", "360p"),
+        ("environment.gpu.power_limit_w", 400),
+        ("environment.gpu.driver_version", "different"),
+        ("images.vstrt.id", "different"),
+        ("gpu_id", 1),
+        ("tas_revision", "different"),
+        ("adapter_sha256", "different"),
+        ("files.engine.sha256", "different"),
+        ("files.tas_engine_manifest.sha256", "different"),
+        ("files.onnx.sha256", "different"),
+        ("files.workload_manifest.sha256", "different"),
+    ],
+)
+def test_preflight_identity_must_match_campaign_after_rehash(tas_evidence, key, value):
+    path = next(tas_evidence.root.glob("*/tas-preflight/preflight.json"))
+    report = json.loads(path.read_text())
+    record = report["identity"]
+    *parents, field = key.split(".")
+    for parent in parents:
+        record = record[parent]
+    record[field] = value
+    for profile in report["profiles"].values():
+        profile["identity"] = report["identity"]
+        result_path = tas_evidence.resolve(profile["result"]["path"])
+        write_json(result_path, {k: v for k, v in profile.items() if k != "result"})
+        profile["result"] = artifact(tas_evidence, result_path)
+    reseal_preflight(tas_evidence, write_json(path, report))
+    with pytest.raises(PublicationError, match="TAS preflight .*differs"):
+        publish(tas_evidence)
+
+
 def test_publication_rejects_changed_tas_preflight(tas_evidence: EvidenceSource) -> None:
     path = next(tas_evidence.root.glob("*/tas-preflight/preflight.json"))
     preflight = json.loads(path.read_text())
@@ -838,11 +920,7 @@ def test_shared_preflight_requires_original_control_receipts(tas_evidence, redir
         if not sources:
             sources = dict.fromkeys(("tensor-quality", "product-output"), profile["result"])
     write_json(path, report)
-    selection_path = path.parent.parent / "selection.json"
-    selection = json.loads(selection_path.read_text())
-    selection["tas_preflight"] = artifact(tas_evidence, path)
-    write_json(selection_path, selection)
-    reseal_selection(tas_evidence, selection_path.parent)
+    reseal_preflight(tas_evidence, path)
     if redirect:
         with pytest.raises(PublicationError, match="control source changed"):
             publish(tas_evidence)
@@ -962,11 +1040,7 @@ def test_publication_rejects_inconsistent_preflight_profiles(
         result_path = tas_evidence.resolve(report["profiles"]["tas-cpu-ffmpeg"]["result"]["path"])
         write_json(result_path, {"status": "invalid"})
     write_json(path, report)
-    selection_path = path.parent.parent / "selection.json"
-    selection = json.loads(selection_path.read_text())
-    selection["tas_preflight"] = artifact(tas_evidence, path)
-    write_json(selection_path, selection)
-    reseal_selection(tas_evidence, selection_path.parent)
+    reseal_preflight(tas_evidence, path)
 
     with pytest.raises(PublicationError, match="TAS preflight"):
         publish(tas_evidence)

@@ -24,6 +24,7 @@ from benchmarks.scripts.contracts.manifest import (
     sdr_conversion,
     validate_sdr_conversion,
 )
+from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.quality.model_space import (
     CaptureManifest,
     TensorThresholds,
@@ -590,6 +591,14 @@ def _control_sources(profiles: dict[str, Any]) -> dict[str, Any]:
     return sources
 
 
+def _used_controls(sources: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]:
+    return {
+        stage: owner
+        for stage, owner in sources.items()
+        if stage != "product-output" or "product_output" in evidence
+    }
+
+
 def _control_directory(directory: Path, sources: dict[str, Any], root: Path) -> Path:
     record = sources.get(directory.name)
     if record is None:
@@ -679,13 +688,7 @@ def _profile_result(
     return {
         "schema_version": 1 if sources is None else 2,
         **(
-            {
-                "control_sources": {
-                    stage: owner
-                    for stage, owner in sources.items()
-                    if stage != "product-output" or "product_output" in evidence_paths
-                }
-            }
+            {"control_sources": _used_controls(sources, evidence_paths)}
             if sources is not None
             else {}
         ),
@@ -728,6 +731,64 @@ def _load_profile(
     return {**result, "result": _record(path, root)}
 
 
+def validate_preflight_summary(report: dict[str, Any]) -> dict[str, Any]:
+    """Validate portable summary invariants before live replay or offline publication."""
+    version = report.get("schema_version")
+    _require(
+        is_integer(version)
+        and version in (1, 2)
+        and report.get("document_type") == "tas-quality-preflight",
+        "Unsupported TAS preflight report",
+    )
+    identity = report.get("identity")
+    if not isinstance(identity, dict) or not isinstance(identity.get("environment"), dict):
+        raise PreflightError("Preflight has no hardware environment")
+    profiles = report.get("profiles")
+    if not isinstance(profiles, dict) or set(profiles) != set(PROFILES):
+        raise PreflightError("TAS preflight profile set is incomplete")
+    checked: dict[str, Any] = {}
+    eligible = []
+    for candidate_id, expected in PROFILES.items():
+        profile = profiles[candidate_id]
+        _require(
+            isinstance(profile, dict)
+            and is_integer(profile.get("schema_version"))
+            and profile["schema_version"] == version
+            and profile.get("candidate_id") == candidate_id
+            and profile.get("execution_profile") == expected
+            and profile.get("identity") == identity
+            and isinstance(profile.get("result"), dict)
+            and profile.get("status") in ("valid", "disqualified"),
+            f"Preflight profile summary changed: {candidate_id}",
+        )
+        valid = profile["status"] == "valid"
+        if valid:
+            eligible.append(candidate_id)
+        evidence = profile.get("evidence")
+        _require(
+            is_integer(profile.get("returncode"))
+            and profile["returncode"] == (0 if valid else 2)
+            and isinstance(profile.get("errors"), list)
+            and bool(profile["errors"]) != valid
+            and isinstance(evidence, dict)
+            and {"preprocessing", "inference"} <= evidence.keys()
+            and ("product_output" in evidence or not valid),
+            f"Preflight profile outcome changed: {candidate_id}",
+        )
+        if version == 2:
+            _require(
+                profile.get("control_sources")
+                == _used_controls(_control_sources(checked), evidence),
+                f"Preflight control source changed: {candidate_id}",
+            )
+        checked[candidate_id] = profile
+    _require(report.get("eligible_candidates") == eligible, "Preflight eligibility changed")
+    _require(
+        report.get("status") == ("valid" if eligible else "invalid"), "Preflight status changed"
+    )
+    return identity
+
+
 def _load_preflight_report(
     path: Path,
     *,
@@ -739,13 +800,7 @@ def _load_preflight_report(
     root = root.resolve()
     path = _path(root, path)
     report = load_json(path)
-    _require(
-        report.get("schema_version") in (1, 2)
-        and report.get("document_type") == "tas-quality-preflight",
-        "Unsupported TAS preflight report",
-    )
-    identity = report["identity"]
-    _require(isinstance(identity.get("environment"), dict), "Preflight has no hardware environment")
+    identity = validate_preflight_summary(report)
     hardware = hardware_environment(identity["environment"])
     if expected_identity is not None:
         _require(identity == expected_identity, "Stale TAS preflight identity")
@@ -764,7 +819,6 @@ def _load_preflight_report(
             "Preflight hardware environment changed; start a fresh preflight and sweep",
         )
     profiles = report["profiles"]
-    _require(set(profiles) == set(PROFILES), "TAS preflight profile set is incomplete")
     verified: dict[str, Any] = {}
     for candidate_id in PROFILES:
         profile = profiles[candidate_id]
@@ -780,11 +834,6 @@ def _load_preflight_report(
         )
         _require(profile == expected, f"Preflight profile summary changed: {candidate_id}")
         verified[candidate_id] = expected
-    eligible = [key for key, value in profiles.items() if value["status"] == "valid"]
-    _require(report.get("eligible_candidates") == eligible, "Preflight eligibility changed")
-    _require(
-        report.get("status") == ("valid" if eligible else "invalid"), "Preflight status changed"
-    )
     return report
 
 

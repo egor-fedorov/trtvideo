@@ -16,13 +16,18 @@ from benchmarks.scripts.contracts.manifest import (
     clean_build_flag,
     validate_video_measurement,
 )
-from benchmarks.scripts.contracts.numbers import is_finite_number
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.contracts.repeatability import verify_repeats
 from benchmarks.scripts.contracts.winner_quality import (
     WINNER_QUALITY_TYPES,
     validate_selection,
     validate_winner_quality,
     winner_contract,
+)
+from benchmarks.scripts.quality.preflight_tas import (
+    PROFILES,
+    PreflightError,
+    validate_preflight_summary,
 )
 from benchmarks.scripts.runtime.io import (
     read_json_object,
@@ -278,39 +283,78 @@ def _compact_candidate(
     return result
 
 
-def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> dict[str, Any]:
-    path, report = _verified_artifact(source, record, label="TAS preflight")
-    profiles = report.get("profiles")
-    expected_profiles = {
-        f"tas-{decode}-{writer}": {
-            "execution_profile": "tuned",
-            "decode_method": decode,
-            "writer": writer,
-            "cuda_graph": True,
-        }
-        for decode in ("cpu", "nvdec")
-        for writer in ("ffmpeg", "nelux")
+def _check_preflight_identity(
+    identity: dict[str, Any],
+    first: dict[str, dict[str, Any]],
+) -> None:
+    project = first["trtvideo"]
+    session = {
+        **identity["environment"],
+        "repository_revision": identity.get("repository_revision"),
     }
-    if (
-        report.get("schema_version") not in (1, 2)
-        or report.get("document_type") != "tas-quality-preflight"
-        or report.get("status") != "valid"
-        or not isinstance(profiles, dict)
-        or set(profiles) != set(expected_profiles)
+    _check_session_environment(
+        session,
+        {
+            **project["environment"],
+            "repository_revision": project["environment"]["image"]["repository_revision"],
+        },
+        label="TAS preflight",
+    )
+    native = first["tas"]["measured"]["validation"].get("runtime_evidence", {})
+    if not isinstance(native, dict):
+        raise PublicationError("TAS result lacks native runtime evidence")
+    for key, expected in (
+        ("workload_id", project["workload_id"]),
+        ("variant", project["variant"]),
     ):
-        raise PublicationError(f"TAS preflight is incomplete or has an unsupported schema: {path}")
+        if not expected or identity.get(key) != expected:
+            raise PublicationError(f"TAS preflight {key} differs from campaign")
+    for key, expected in (
+        ("tas_revision", native.get("source_revision")),
+        ("adapter_sha256", native.get("adapter_sha256")),
+    ):
+        if not expected or identity.get(key) != expected:
+            raise PublicationError(f"TAS preflight {key} differs from native runtime evidence")
+    # Runner parameters use container device zero; only NVML records the host index.
+    gpu = identity.get("gpu_id")
+    if not is_integer(gpu) or gpu < 0 or gpu != project["environment"]["gpu"].get("index"):
+        raise PublicationError("TAS preflight GPU id differs from campaign")
+    images, files = identity.get("images"), identity.get("files")
+    if not isinstance(images, dict) or not isinstance(files, dict):
+        raise PublicationError("TAS preflight lacks image or file identities")
+    for name, run in first.items():
+        image = images.get(name)
+        if not isinstance(image, dict) or image.get("id") != run["environment"]["image"]["id"]:
+            raise PublicationError(f"TAS preflight {name} image differs from campaign")
+        for key in ("workload_manifest", "input", "onnx", "engine", "engine_manifest"):
+            file_key = "tas_" + key if name == "tas" and key.startswith("engine") else key
+            record = files.get(file_key)
+            expected = run["assets"].get(key, {}).get("sha256")
+            if not expected or not isinstance(record, dict) or record.get("sha256") != expected:
+                raise PublicationError(f"TAS preflight {file_key} SHA256 differs from campaign")
+
+
+def _compact_tas_preflight(
+    source: EvidenceSource,
+    record: dict[str, Any],
+    *,
+    directory: Path,
+    first: dict[str, dict[str, Any]],
+    winner: str,
+) -> dict[str, Any]:
+    path, report = _verified_artifact(source, record, label="TAS preflight")
+    if path != directory / "tas-preflight/preflight.json":
+        raise PublicationError(f"Unexpected TAS preflight path: {path}")
+    try:
+        identity = validate_preflight_summary(report)
+    except PreflightError as exc:
+        raise PublicationError(f"TAS preflight: {exc}: {path}") from exc
+    _check_preflight_identity(identity, first)
+    if winner not in report["eligible_candidates"]:
+        raise PublicationError("TAS preflight did not qualify the selected winner")
     candidates = []
-    eligible = []
-    control_sources: dict[str, Any] = {}
-    for candidate_id, expected_profile in expected_profiles.items():
-        profile = profiles[candidate_id]
-        if (
-            not isinstance(profile, dict)
-            or profile.get("candidate_id") != candidate_id
-            or profile.get("execution_profile") != expected_profile
-            or profile.get("status") not in {"valid", "disqualified"}
-        ):
-            raise PublicationError(f"TAS preflight profile changed: {candidate_id}")
+    for candidate_id in PROFILES:
+        profile = report["profiles"][candidate_id]
         result_path, result = _verified_artifact(
             source, profile.get("result"), label=f"TAS preflight {candidate_id} result"
         )
@@ -319,10 +363,6 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
         }:
             raise PublicationError(f"TAS preflight profile summary changed: {candidate_id}")
         valid = profile["status"] == "valid"
-        if valid:
-            eligible.append(candidate_id)
-        if profile.get("returncode") != (0 if valid else 2) or bool(profile.get("errors")) == valid:
-            raise PublicationError(f"TAS preflight profile outcome changed: {candidate_id}")
         quality = {}
         for name, public_name, status in (
             ("preprocessing", "preprocessing_diagnostic", "complete"),
@@ -340,20 +380,6 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
                     f"TAS preflight quality status changed: {candidate_id}/{name}"
                 )
             quality[public_name] = evidence
-        if report["schema_version"] == 2:
-            expected_sources = {
-                stage: owner
-                for stage, owner in control_sources.items()
-                if stage != "product-output" or "product_output" in quality
-            }
-            if (
-                result.get("schema_version") != 2
-                or result.get("control_sources") != expected_sources
-            ):
-                raise PublicationError(f"TAS preflight control source changed: {candidate_id}")
-        control_sources.setdefault("tensor-quality", profile["result"])
-        if "product_output" in quality:
-            control_sources.setdefault("product-output", profile["result"])
         candidates.append(
             {
                 "candidate_id": candidate_id,
@@ -364,13 +390,11 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
                 "result": profile["result"],
             }
         )
-    if not eligible or report.get("eligible_candidates") != eligible:
-        raise PublicationError(f"TAS preflight eligibility changed: {path}")
     return {
         "path": source.canonical(path),
         "sha256": record["sha256"],
         "status": report["status"],
-        "eligible_candidates": eligible,
+        "eligible_candidates": report["eligible_candidates"],
         "candidates": candidates,
     }
 
@@ -839,7 +863,13 @@ def _compact_workload(
                 ),
             },
             "winners": selection["winners"],
-            "tas_preflight": _compact_tas_preflight(source, selection["tas_preflight"]),
+            "tas_preflight": _compact_tas_preflight(
+                source,
+                selection["tas_preflight"],
+                directory=directory,
+                first=rounds[0],
+                winner=selection["winners"]["tas"]["candidate_id"],
+            ),
             **{
                 key: [
                     _compact_candidate(

@@ -44,7 +44,8 @@ def _resolution_evidence(
         }
     base = {"workload_id": WORKLOAD["id"], "variant": variant, "benchmark_contract_version": 2}
     state = directory / "search-state.json"
-    _write_json(state, {**base, "status": "complete"})
+    preflight = {"path": "tas-preflight/preflight.json", "sha256": "f" * 64}
+    _write_json(state, {**base, "status": "complete", "tas_preflight": preflight})
     winners = {
         k: {"candidate_id": k, "execution_profile": profile} for k, profile in profiles.items()
     }
@@ -55,6 +56,7 @@ def _resolution_evidence(
             **base,
             "status": "valid",
             "winners": winners,
+            "tas_preflight": preflight,
             "candidates": [
                 {**winner, "implementation": k, "status": "eligible"}
                 for k, winner in winners.items()
