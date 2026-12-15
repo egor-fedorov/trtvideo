@@ -396,25 +396,41 @@ uv run --locked --no-dev --extra gpu --group benchmark \
 ```
 
 Commit any changes to the [scenario and thresholds](../benchmarks/scripts/diagnostics/sdr_ab.py)
-**before** collecting data. Each run needs a new directory. `protocol.json`
-records the revision, input, engine, source hashes and environment before
-launch. Four alternating CV-CUDA/fused pairs use 17 frames with fresh CUDA
-caches (not cold OS caches). One 17-frame process per arm then primes the
-shared cache for four alternating 1,000-frame pairs. Each child runs the
-quiet CLI without profiling. The timer covers spawn through exit, including
-lifecycle recording; packet counting and output hashing are outside it.
+**before** collecting data. Choose a new directory outside the checkout or
+ignored by Git, such as `artefacts/sdr-ab`. The runner checks the resolved
+destination and native package metadata before initializing NVML. Use the
+native environment above, not an NGC image with system-installed libraries.
 
-Retain `protocol.json` and every trial directory, including failures.
-`row.json` identifies the loaded module, actual conversion, MP4 hash,
-duration and peak process memory. `nvml.json` keeps raw timestamps, process
-bytes, foreign-process flags and clock masks. A wrong backend, missing memory
-samples, gap over 100 ms at a nominal 20 ms interval, foreign GPU work,
-hardware or thermal slowdown, or inconsistent output at a given length
-invalidates the series. A software power cap is reported but allowed.
+`protocol.json` records the revision, input, engine, source hashes and
+environment before launch. Four alternating CV-CUDA/fused pairs use 17
+frames with fresh CUDA caches (not cold OS caches). One 17-frame process
+per arm then primes the shared cache for four alternating 1,000-frame pairs.
+Each child runs the quiet CLI without profiling. The timer covers spawn
+through exit, including lifecycle recording; packet counting and output
+hashing are outside it.
+
+Keep the protocol and all trial directories, including failures, **local**.
+The protocol omits the GPU UUID. `module.txt` and `row.json` use the loaded
+module's checkout-relative path. Review any summary before sharing it;
+do not upload raw directories. Logs may contain host paths, and output
+videos may contain licensed material.
+
+`row.json` records the actual conversion, MP4 hash, duration and peak process
+memory. `nvml.json` keeps raw timestamps, process bytes, foreign-process flags
+and clock masks. At a nominal 20 ms interval, `max_gap_ms` covers the child
+from spawn through exit. `max_memory_gap_ms` covers the first through last
+VRAM readings for its PID. Missing PID readings before CUDA initialization
+or after teardown are expected. Fewer than two readings, any missing reading
+between them, or either gap over 100 ms invalidates the series. So do a wrong
+backend, foreign GPU work, hardware or thermal slowdown, or inconsistent
+output at a given length. A software power cap is reported but allowed.
 
 Only a complete series produces `decision.json`. The gates are at least 1%
 median paired FPS gain, at least three positive long pairs, a lower median
 long-run peak process VRAM and at most 100 ms median short-run overhead.
+For equal frame counts, paired FPS gain is
+`100 * (control_ns - fused_ns) / fused_ns`. Compute deltas, signs, medians
+and gate decisions from unrounded data. Round only for display.
 These are engineering criteria for this workload, not significance tests.
 
 ## Quality Gate

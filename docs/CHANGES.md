@@ -59,6 +59,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 - Added an opt-in [within-host SDR A/B check](TESTING.md#within-host-sdr-ab)
   with a versioned protocol and per-process NVML, backend and output evidence.
+  It checks the destination and native packages up front, requires continuous
+  process memory readings and compares unrounded paired timings. The protocol
+  omits GPU UUIDs and the loaded module path is relative to the checkout.
 - Added `--opt-level` and `--workspace-gib` to `build-engine`; the defaults
   remain 5 and 8 GiB. New engine manifests record both settings and timing
   caches are not reused across different settings.
