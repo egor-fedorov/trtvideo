@@ -118,8 +118,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Frame and profile timing summaries use bounded storage even on long videos.
   Their JSON fields and short-clip warmup behavior are unchanged.
 - Compatibility reports distinguish manual evidence from a matching
-  `compatibility-check` journal, reject known floating image references
-  and input/output aliases, and flag identical video hashes for review.
+  `compatibility-check` journal and report journal errors separately from
+  video validation. They reject known floating image references and
+  input/output aliases, and flag identical video hashes or differences
+  between the smoke and reporting environments for review.
 - `prepare-onnx` and `compatibility-check` preserve fixed axes of partially
   dynamic graphs. Pass `--scale N` when shapes and metadata do not establish
   the scale; preparation no longer assumes 2x. Inconsistent graphs fail

@@ -236,6 +236,34 @@ def _check_destinations(outputs: tuple[Path, Path], inputs: list[Path]) -> None:
         raise CompatibilityEvidenceError(f"Invalid report destination: {exc}") from exc
 
 
+def _journal_warnings(context: dict[str, Any], image: dict[str, str], gpu_id: int) -> list[str]:
+    # The journal can contain host paths, device UUIDs and private commands.
+    differences = []
+    recorded_image = context.get("image")
+    if isinstance(recorded_image, dict):
+        unknown = ("", "unknown", "[omitted]")
+        for key, current, label in (
+            ("reference", image["reference"], "image reference"),
+            ("revision", image["repository_revision"], "repository revision"),
+        ):
+            recorded = recorded_image.get(key)
+            if (
+                isinstance(recorded, str)
+                and recorded not in unknown
+                and current not in unknown
+                and recorded != current
+            ):
+                differences.append(label)
+    parameters = context.get("parameters")
+    if isinstance(parameters, dict):
+        recorded_gpu = parameters.get("gpu_id")
+        if type(recorded_gpu) is int and recorded_gpu != gpu_id:
+            differences.append("GPU index")
+    if not differences:
+        return []
+    return [f"Smoke journal differs from the reporting environment: {', '.join(differences)}."]
+
+
 def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, Any]:
     """Collect, validate, sanitize, and persist one compatibility report."""
     report_path = request.output_dir / "model-compatibility-report.json"
@@ -358,7 +386,9 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         if not doctor.ready:
             errors.append("Static runtime doctor did not pass")
 
+    image, image_errors = _image_evidence(request.image_reference)
     smoke_evidence = "manual" if request.workflow_state is None else "unverified"
+    smoke_files: dict[str, tuple[Path, dict[str, Any]]] = {}
     if model_spec is not None and request.expected_frames > 0:
         try:
             if request.input_video.samefile(request.output_video):
@@ -384,22 +414,28 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
                     "Input and output have identical SHA256 hashes. Review the smoke-test "
                     "commands and the output before submitting."
                 )
-            if request.workflow_state is not None:
-                verify_smoke_journal(
-                    request.workflow_state,
-                    {
-                        "input": (request.input_video, input_inspection.identity),
-                        "engine": (request.engine, engine["engine"]),
-                        "smoke": (request.output_video, output_inspection.identity),
-                    },
-                )
-                smoke_evidence = "compatibility-check"
+            smoke_files = {
+                "input": (request.input_video, input_inspection.identity),
+                "engine": (request.engine, engine["engine"]),
+                "smoke": (request.output_video, output_inspection.identity),
+            }
         except OSError:
             media = {"valid": False, "errors": ["Cannot identify input or output video"]}
         except (CompatibilityEvidenceError, CompatibilityMediaError) as exc:
             media = {"valid": False, "errors": [str(exc)]}
         if not media["valid"]:
             errors.append(f"Smoke-test output validation did not pass: {media['errors'][0]}")
+
+    if request.workflow_state is not None and smoke_files:
+        try:
+            context = verify_smoke_journal(request.workflow_state, smoke_files)
+        except CompatibilityEvidenceError as exc:
+            errors.append(f"Smoke journal verification failed: {exc}")
+        except (OSError, RuntimeError):
+            errors.append("Cannot resolve smoke journal or artifact paths")
+        else:
+            smoke_evidence = "compatibility-check"
+            warnings.extend(_journal_warnings(context, image, request.gpu_id))
 
     if request.input_manifest is not None:
         try:
@@ -410,7 +446,6 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         except CompatibilityEvidenceError as exc:
             errors.append(str(exc))
 
-    image, image_errors = _image_evidence(request.image_reference)
     errors.extend(image_errors)
     report = {
         "document_type": "trtvideo-model-compatibility",

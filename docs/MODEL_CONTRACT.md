@@ -483,10 +483,18 @@ publishing either document fails, the previous pair is restored.
 
 `smoke_evidence: manual` means the reporter inspected existing files, not
 that it ran inference. `compatibility-check` passes its journal via
-`--workflow-state` and the reporter matches the input, engine and output
-against the completed steps before recording `smoke_evidence: compatibility-check`.
-This is a local consistency check, not an independent attestation. Do not
-upload the journal: it contains private paths and device details.
+`--workflow-state`. The reporter matches the resolved workspace-relative
+path, size and SHA256 of the input, engine and output against completed
+steps before recording `smoke_evidence: compatibility-check`. You can mix
+absolute and relative paths to the same files. A journal mismatch makes
+the report invalid and leaves `smoke_evidence: unverified` without changing
+the media validation results.
+
+When both environments identify the image reference, repository revision
+or GPU index, the report warns about differences without including private
+journal values. These warnings alone do not invalidate a report. Matching
+files demonstrate local consistency, not which device ran inference. Do
+not upload the journal: it contains private paths and device details.
 
 For an existing ONNX model, use `--source-format onnx` and omit
 `--export-conformance`. The report records that source-checkpoint equivalence is

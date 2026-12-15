@@ -569,10 +569,8 @@ def test_floating_or_invalid_image_reference_cannot_qualify(checkpoint_request, 
     assert any("Image" in error for error in report["errors"])
 
 
-@pytest.mark.parametrize("index", [0, 1, 2])
-def test_workflow_smoke_evidence_requires_corresponding_journal_artifacts(
-    checkpoint_request, tmp_path, index
-):
+@pytest.fixture
+def workflow_request(checkpoint_request, tmp_path):
     request = replace(
         checkpoint_request,
         image_reference="host:5000/org/name@sha256:" + "1" * 64,
@@ -585,16 +583,107 @@ def test_workflow_smoke_evidence_requires_corresponding_journal_artifacts(
         ("smoke", request.output_video),
     ):
         state.complete(WorkflowStep(key, key, (key,), outputs=(path,)), tmp_path)
+    return request
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+@pytest.mark.parametrize(("field", "value"), [("sha256", "0" * 64), ("size_bytes", 0)])
+def test_workflow_smoke_evidence_requires_corresponding_journal_artifacts(
+    workflow_request, tmp_path, index, field, value
+):
+    request = workflow_request
     result = generate_compatibility_report(request)
     assert result["status"] == "valid"
     assert result["smoke_evidence"] == "compatibility-check"
+    assert not result["warnings"]
+    media = result["media"]
     assert str(tmp_path) not in result["written_files"]["markdown"].read_text()
     journal = json.loads(request.workflow_state.read_text())
-    journal["completed_steps"][index]["artifacts"][0]["sha256"] = "0" * 64
+    journal["completed_steps"][index]["artifacts"][0][field] = value
     request.workflow_state.write_text(json.dumps(journal))
     result = generate_compatibility_report(request)
     assert result["status"] == "invalid"
     assert result["smoke_evidence"] == "unverified"
+    assert result["media"] == media
+    assert len(result["errors"]) == 1
+    assert "Workflow evidence" in result["errors"][0]
+    assert "Smoke-test output validation" not in result["errors"][0]
+
+
+@pytest.mark.parametrize("relative", ["workflow_state", "engine", "normalized"])
+def test_journal_matches_equivalent_paths(workflow_request, tmp_path, monkeypatch, relative):
+    monkeypatch.chdir(tmp_path)
+    if relative == "normalized":
+        (tmp_path / "sub").mkdir()
+        engine = tmp_path / "sub" / ".." / workflow_request.engine.name
+        request = replace(workflow_request, engine=engine)
+    else:
+        path = getattr(workflow_request, relative).relative_to(tmp_path)
+        request = replace(workflow_request, **{relative: path})
+    result = generate_compatibility_report(request)
+    assert result["status"] == "valid"
+    assert result["smoke_evidence"] == "compatibility-check"
+
+
+def test_journal_records_resolved_paths_with_mixed_workspace_roots(
+    checkpoint_request, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    state = WorkflowState(tmp_path / "compatibility.state.json", {}, [])
+    output = checkpoint_request.output_video
+    alias = tmp_path / "link.mp4"
+    alias.symlink_to(output)
+    state.complete(WorkflowStep("smoke", "smoke", ("smoke",), outputs=(alias,)), Path("."))
+    assert state.completed[0]["artifacts"][0]["path"] == output.name
+
+
+def test_journal_rejects_artifact_link_outside_workspace(workflow_request, tmp_path_factory):
+    output = workflow_request.output_video
+    outside = tmp_path_factory.mktemp("outside") / output.name
+    output.rename(outside)
+    output.symlink_to(outside)
+
+    result = generate_compatibility_report(workflow_request)
+    assert result["status"] == "invalid"
+    assert result["smoke_evidence"] == "unverified"
+    assert result["media"]["valid"]
+    assert str(outside) not in result["written_files"]["json"].read_text()
+
+
+@pytest.mark.parametrize(
+    ("context", "differences"),
+    [
+        ({"image": {"revision": "e" * 40}, "parameters": {"gpu_id": 0}}, []),
+        ({"image": {"reference": "unknown"}, "parameters": None}, []),
+        ({"image": {"revision": []}, "parameters": {"gpu_id": True}}, []),
+        ({"image": {"revision": "a" * 40}}, ["revision"]),
+        ({"image": {"reference": "trtvideo:v9.9.9"}}, ["image reference"]),
+        ({"parameters": {"gpu_id": 7}}, ["GPU index"]),
+        (
+            {
+                "image": {"revision": "a" * 40, "reference": "/private/build"},
+                "parameters": {"gpu_id": 7},
+                "gpu": {"uuid": "GPU-private"},
+            },
+            ["revision", "image reference", "GPU index"],
+        ),
+    ],
+)
+def test_journal_environment_drift_is_advisory_and_private(workflow_request, context, differences):
+    state = workflow_request.workflow_state
+    journal = json.loads(state.read_text())
+    journal["context"] = context
+    state.write_text(json.dumps(journal))
+    report = generate_compatibility_report(workflow_request)
+    assert report["status"] == "valid"
+    assert report["smoke_evidence"] == "compatibility-check"
+    assert bool(report["warnings"]) == bool(differences)
+    for path in report["written_files"].values():
+        document = path.read_text()
+        for field in differences:
+            assert any(field in warning and warning in document for warning in report["warnings"])
+        for private in ("/private/build", "GPU-private", "trtvideo:v9.9.9", "a" * 40):
+            assert private not in document
 
 
 def test_same_shape_onnx_with_wrong_engine_is_invalid_even_in_legacy_report(
