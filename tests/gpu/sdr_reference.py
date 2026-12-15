@@ -29,10 +29,6 @@ def sample_boundaries(processor, nv12, rgb, *, rowalign=1):
     )
     assert status == cudart.cudaError_t.cudaSuccess
     _copy_planes(rt.gpu_output, rgb, upload=True)
-    # These pageable host uploads use the default stream; CV-CUDA consumes them
-    # on the runtime stream. Finish both uploads before submitting either consumer.
-    (status,) = cudart.cudaStreamSynchronize(0)
-    assert status == cudart.cudaError_t.cudaSuccess
     model_input = processor.preprocess(src)
     surface = processor.postprocess()
     rt.synchronize()

@@ -15,12 +15,13 @@ from unittest.mock import patch
 import cvcuda
 import numpy as np
 import PyNvVideoCodec as nvc
-from check_binding_strides import _copy_planes
+from check_binding_strides import _copy_planes, _finish_uploads
 from cuda.bindings import runtime as cudart
 from hdr_fixtures import HEIGHT, WIDTH, add_leading_cover, make_clip, make_model, planes
 
 from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
+from trtvideo.runtime.cleanup import release_after
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.color import ColorContractError
 from trtvideo.video.hdr import HLG, PQ, hdr_contract
@@ -258,11 +259,12 @@ class HdrColorTest(unittest.TestCase):
                         use_device_memory=True,
                         output_color_type=nvc.OutputColorType.NATIVE,
                     )
-                    raw = dec.get_batch_frames(1)[0]
-                    processor.preprocess(processor.wrap_surface(raw))
-                    processor.infer()
-                    processor.postprocess()
-                    model.synchronize()
+                    with release_after(dec.end):
+                        raw = dec.get_batch_frames(1)[0]
+                        processor.preprocess(processor.wrap_surface(raw))
+                        processor.infer()
+                        processor.postprocess()
+                        model.synchronize()
                     host = np.empty((1, 3, HEIGHT, WIDTH), dtype)
                     _copy_planes(model.gpu_input, host, upload=False)
                     y, u, v = planes(0)
@@ -320,6 +322,7 @@ class HdrColorTest(unittest.TestCase):
                 cudart.cudaMemcpyKind.cudaMemcpyHostToDevice,
             )
             self.assertEqual(status, cudart.cudaError_t.cudaSuccess)
+            _finish_uploads()
             proc.preprocess(source)
             model.synchronize()
             actual = np.empty((1, 3, HEIGHT, WIDTH), np.float32)
@@ -416,9 +419,10 @@ class HdrColorTest(unittest.TestCase):
                         use_device_memory=True,
                         output_color_type=nvc.OutputColorType.NATIVE,
                     )
-                    raw = dec.get_batch_frames(1)[0]
-                    processor.preprocess(processor.wrap_surface(raw))
-                    model.synchronize()
+                    with release_after(dec.end):
+                        raw = dec.get_batch_frames(1)[0]
+                        processor.preprocess(processor.wrap_surface(raw))
+                        model.synchronize()
                     host = np.empty((1, 3, HEIGHT, WIDTH), dtype)
                     _copy_planes(model.gpu_input, host, upload=False)
                     expected = sdr_reference(rgb, name == "hlg", peak)

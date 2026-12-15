@@ -133,6 +133,7 @@ def make_truncated_clips(root: Path) -> tuple[Path, Path]:
         ],
         check=True,
     )
+    _check_source(source, full=False)
     packets = json.loads(
         subprocess.check_output(
             ["ffprobe", "-v", "error", "-show_entries", "packet=pos,size", "-of", "json", source]

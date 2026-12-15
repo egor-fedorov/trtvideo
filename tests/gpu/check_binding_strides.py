@@ -45,6 +45,13 @@ def _build_identity(
     path.write_bytes(bytes(engine))
 
 
+def _finish_uploads() -> None:
+    # Pageable H2D copies on stream 0 can outlive the host call. The runtime
+    # consumes these fixtures on a separate non-blocking stream.
+    (status,) = cudart.cudaStreamSynchronize(0)
+    assert status == cudart.cudaError_t.cudaSuccess, f"Upload failed: {status}"
+
+
 def _copy_planes(tensor: cvcuda.Tensor, host: np.ndarray, *, upload: bool) -> None:
     interface = tensor.cuda().__cuda_array_interface__
     assert host.flags.c_contiguous and tuple(interface["shape"]) == host.shape
@@ -61,6 +68,8 @@ def _copy_planes(tensor: cvcuda.Tensor, host: np.ndarray, *, upload: bool) -> No
             dst, src, kind = cpu, device, cudart.cudaMemcpyKind.cudaMemcpyDeviceToHost
         (status,) = cudart.cudaMemcpy2D(*dst, *src, plane.strides[0], plane.shape[0], kind)
         assert status == cudart.cudaError_t.cudaSuccess, f"cudaMemcpy2D failed: {status}"
+    if upload:
+        _finish_uploads()
 
 
 class BindingStridesTest(unittest.TestCase):
@@ -98,8 +107,6 @@ class BindingStridesTest(unittest.TestCase):
                 actual = np.full_like(expected, -1)
                 _copy_planes(runtime.gpu_input, source, upload=True)
                 _copy_planes(runtime.gpu_output, actual, upload=True)
-                (status,) = cudart.cudaDeviceSynchronize()
-                self.assertEqual(status, cudart.cudaError_t.cudaSuccess)
 
                 result = runtime.execute()
                 runtime.synchronize()

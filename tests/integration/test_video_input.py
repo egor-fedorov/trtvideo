@@ -1,5 +1,6 @@
 """Input checks that must run before any native GPU initialization."""
 
+import json
 import subprocess
 from dataclasses import replace
 from fractions import Fraction
@@ -22,7 +23,7 @@ from trtvideo.video.sequence import check_sequence
 pytestmark = pytest.mark.docker
 
 
-def _clip(path: Path, *options: str) -> None:
+def _clip(path: Path, *options: str, rate: str = "25", codec: str = "libx264") -> None:
     subprocess.run(
         [
             "ffmpeg",
@@ -31,9 +32,9 @@ def _clip(path: Path, *options: str) -> None:
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=s=320x192:r=25:d=1",
+            f"testsrc2=s=320x192:r={rate}:d=1",
             "-c:v",
-            "libx264",
+            codec,
             "-bf",
             "0",
             *options,
@@ -147,6 +148,34 @@ def test_vfr_rate_control_uses_average_not_timestamp_grid(tmp_path):
     assert info.nb_frames == 25
     assert format_nvenc_fps(info.fps_str) == "25"
     assert gop_size_for_one_second(info.fps_str) == 25
+
+
+@pytest.mark.parametrize(
+    "suffix, codec, count, clock",
+    [("ts", "libx264", 8, Fraction(1, 90000)), ("avi", "ffv1", 9, Fraction(1001, 24000))],
+)
+def test_last_packet_seek_with_fractional_microseconds(tmp_path, suffix, codec, count, clock):
+    source = tmp_path / f"fractional.{suffix}"
+    options = (
+        ["-avoid_negative_ts", "disabled", "-output_ts_offset", "-1", "-muxdelay", "0"]
+        if suffix == "ts"
+        else []
+    )
+    _clip(source, "-g", "1", "-frames:v", str(count), *options, rate="24000/1001", codec=codec)
+    info = probe_video(source)
+    assert info.time_base == clock
+    raw = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "packet=pts,duration", "-of", "json", source]
+    )
+    packets = json.loads(raw)["packets"]
+    assert len(packets) == count
+    last = max(packets, key=lambda packet: packet["pts"])
+    pts = last["pts"]
+    assert (pts < 0) == (suffix == "ts")
+    # In both fixtures the nearest microsecond lies just after the final keyframe.
+    exact = pts * clock
+    assert Fraction(f"{float(exact):.6f}") > exact
+    assert last_frame_end(source, info, pts) == pts + last["duration"]
 
 
 def test_truncated_mp4_does_not_stretch_last_decoded_frame(tmp_path):
