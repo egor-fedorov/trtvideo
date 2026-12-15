@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import struct
 from dataclasses import replace
 from pathlib import Path
@@ -437,6 +438,100 @@ def test_generate_report_writes_sanitized_json_and_markdown(tmp_path, checkpoint
     assert "2xExample" in markdown
     assert "community-reported" in markdown
     assert report["input_preparation"]["prepared_input"]["sha256"] == _sha(b"input")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "source_artifact",
+        "engine",
+        "input_video",
+        "output_video",
+        "commands_file",
+        "export_conformance",
+        "input_manifest",
+        "workflow_state",
+    ],
+)
+def test_report_never_replaces_explicit_inputs(checkpoint_request, field):
+    root = checkpoint_request.output_dir
+    root.mkdir()
+    report = root / "model-compatibility-report.json"
+    issue = root / "model-compatibility-issue.md"
+    report.write_bytes(b"previous json")
+    issue.write_bytes(b"previous markdown")
+    source = issue if field == "commands_file" else report
+    request = replace(checkpoint_request, **{field: source})
+
+    with pytest.raises(CompatibilityEvidenceError, match="destination"):
+        generate_compatibility_report(request)
+    assert report.read_bytes() == b"previous json"
+    assert issue.read_bytes() == b"previous markdown"
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_report_protects_linked_engine_sidecar(checkpoint_request, kind):
+    root = checkpoint_request.output_dir
+    root.mkdir()
+    issue = root / "model-compatibility-issue.md"
+    sidecar = Path(f"{checkpoint_request.engine}.json")
+    if kind == "symlink":
+        issue.symlink_to(sidecar)
+    else:
+        issue.hardlink_to(sidecar)
+
+    with pytest.raises(CompatibilityEvidenceError, match="destination"):
+        generate_compatibility_report(checkpoint_request)
+    assert issue.samefile(sidecar)
+    assert not (root / "model-compatibility-report.json").exists()
+
+
+def test_report_protects_external_onnx_weights_even_on_invalid_report(
+    tmp_path, checkpoint_request, make_weighted_onnx
+):
+    graph = make_weighted_onnx(tmp_path / "external.onnx", external=True)
+    request = replace(
+        checkpoint_request, source_format="onnx", source_artifact=graph, export_conformance=None
+    )
+    request.output_dir.mkdir()
+    report = request.output_dir / "model-compatibility-report.json"
+    weights = tmp_path / "weights.bin"
+    report.hardlink_to(weights)
+
+    with pytest.raises(CompatibilityEvidenceError, match="destination"):
+        generate_compatibility_report(request)
+    assert report.samefile(weights)
+
+
+@pytest.mark.parametrize("previous", [True, False])
+def test_report_rolls_back_both_files_on_second_replace_failure(
+    checkpoint_request, monkeypatch, previous
+):
+    root = checkpoint_request.output_dir
+    root.mkdir()
+    report = root / "model-compatibility-report.json"
+    issue = root / "model-compatibility-issue.md"
+    if previous:
+        report.write_bytes(b"previous json")
+        issue.write_bytes(b"previous markdown")
+    replace_file = os.replace
+
+    def fail_issue(source, destination):
+        if destination == issue:
+            assert json.loads(report.read_text())["status"] == "valid"
+            raise OSError("issue publication failed")
+        replace_file(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_issue)
+    with pytest.raises(OSError, match="issue publication failed"):
+        generate_compatibility_report(checkpoint_request)
+    if previous:
+        assert report.read_bytes() == b"previous json"
+        assert issue.read_bytes() == b"previous markdown"
+    else:
+        assert not report.exists()
+        assert not issue.exists()
+    assert not list(root.glob(".trtvideo-stage-*"))
 
 
 @pytest.mark.parametrize("kind", ["direct", "hardlink", "symlink"])

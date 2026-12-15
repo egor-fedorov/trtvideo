@@ -475,6 +475,12 @@ Hard links and symlinks to the input do not count as separate files. If
 distinct files have identical hashes, review the commands and the output
 before submitting; the report includes a warning.
 
+Keep `model-compatibility-report.json` and `model-compatibility-issue.md`
+separate from all inputs, including the command log and workflow journal.
+The reporter refuses overlapping destinations, including links. It writes
+both documents even for an invalid result so you can diagnose it. If
+publishing either document fails, the previous pair is restored.
+
 `smoke_evidence: manual` means the reporter inspected existing files, not
 that it ran inference. `compatibility-check` passes its journal via
 `--workflow-state` and the reporter matches the input, engine and output

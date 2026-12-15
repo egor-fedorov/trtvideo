@@ -11,7 +11,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from trtvideo import package_version
-from trtvideo.artifacts import write_atomic_text
+from trtvideo.artifacts import locked_directory, staged_outputs, validate_destinations
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     check_image_reference,
@@ -229,8 +229,34 @@ def render_issue_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _check_destinations(outputs: tuple[Path, Path], inputs: list[Path]) -> None:
+    try:
+        validate_destinations(outputs, inputs)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise CompatibilityEvidenceError(f"Invalid report destination: {exc}") from exc
+
+
 def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, Any]:
     """Collect, validate, sanitize, and persist one compatibility report."""
+    report_path = request.output_dir / "model-compatibility-report.json"
+    markdown_path = request.output_dir / "model-compatibility-issue.md"
+    outputs = (report_path, markdown_path)
+    inputs = [
+        path
+        for path in (
+            request.source_artifact,
+            request.engine,
+            Path(f"{request.engine}.json"),
+            request.input_video,
+            request.output_video,
+            request.commands_file,
+            request.export_conformance,
+            request.input_manifest,
+            request.workflow_state,
+        )
+        if path is not None
+    ]
+    _check_destinations(outputs, inputs)
     try:
         request.output_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -265,7 +291,11 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         errors.append("Expected frame count must be greater than zero")
     try:
         if request.source_format == "onnx":
-            identity = inspect_onnx_bundle(request.source_artifact).identity()
+            bundle = inspect_onnx_bundle(request.source_artifact)
+            inputs.extend(
+                request.source_artifact.parent / f.location for f in bundle.external_files
+            )
+            identity = bundle.identity()
             source = {
                 "name": request.source_artifact.name,
                 "sha256": identity["graph_sha256"],
@@ -298,8 +328,10 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
                     source_identity=source,
                     expected_scale=model_spec.scale,
                 )
+                export_dir = request.export_conformance.parent
+                inputs.extend(export_dir / entry["name"] for entry in conformance["exports"])
                 binding = source_engine_binding(
-                    engine, conformance["exports"], export_dir=request.export_conformance.parent
+                    engine, conformance["exports"], export_dir=export_dir
                 )
             except (CompatibilityEvidenceError, OnnxBundleError) as exc:
                 errors.append(str(exc))
@@ -412,16 +444,20 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         },
     }
 
-    report_path = request.output_dir / "model-compatibility-report.json"
-    markdown_path = request.output_dir / "model-compatibility-issue.md"
     markdown = render_issue_markdown(report)
     if len(markdown.encode("utf-8")) > _MAX_ISSUE_BODY_BYTES:
         report["commands"] = None
         errors.append("Generated issue body exceeded 60 KiB; command log was omitted")
         report["status"] = "invalid"
         markdown = render_issue_markdown(report)
-    write_atomic_text(report_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
-    write_atomic_text(markdown_path, markdown)
+    with locked_directory(request.output_dir):
+        # Include weights and exports discovered while reading the evidence.
+        _check_destinations(outputs, inputs)
+        with staged_outputs(outputs) as staged:
+            staged[report_path].write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            staged[markdown_path].write_text(markdown, encoding="utf-8")
     return {
         **report,
         "written_files": {

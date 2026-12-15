@@ -284,8 +284,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   `prepare-onnx` stage graphs, external weights and reports privately and
   roll back replacements on publication errors.
   Concurrent demos must use separate cache roots.
-- Publish model sidecars, compatibility documents, and process result/profile
-  files without shared temporary names or partially overwriting prior reports.
+- Publish model sidecars and process result/profile files without shared
+  temporary names. Compatibility reports reject destinations that overlap
+  their inputs and roll back both JSON and Markdown on publication errors.
 - Reject overlapping processing destinations, including hard links. Progress
   and lifecycle reports no longer truncate linked files. Native SDK warnings
   go to stderr instead of corrupting JSON or JSONL on stdout. Invalid target
