@@ -172,14 +172,21 @@ For an existing ONNX graph, replace `--checkpoint` with `--onnx`. A fully static
 graph supplies its own input resolution and is passed directly to
 `build-engine`, and this route works in the narrower production image. A dynamic
 graph is prepared as mixed FP16 in model-tools, including graphs with a
-dynamic batch or output only. Each fixed spatial dimension is preserved;
-the default 1280x720 clip fills only unconstrained axes. Pass `--scale N`
+dynamic batch or output only. Fixed dimensions take precedence over the
+default 1280x720 clip. A repeated dimension name must have the same value
+within each tensor. For example, `[1, 3, side, side]` requires
+a square input. Without a fixed side, the default clip is 720x720.
+Different symbols and unnamed dimensions do not impose equality. Some
+upscalers reuse the labels `height` and `width` on their output, so matching
+labels across tensors do not establish a 1x scale.
+
+Pass `--scale N`
 when neither corresponding input/output dimensions nor scale metadata
 establish a uniform positive integer scale. The checker reads `trtvideo.scale` and
 also accepts the older `trtvideo.upscale_scale` spelling. If both are present,
 they must agree. A custom `--input` must be SDR BT.709, is
 normalized to the media contract at its native resolution, and must match
-every fixed dimension, even in `--dry-run`. HDR and non-BT.709 inputs are rejected rather than
+all dimension constraints, even in `--dry-run`. HDR and non-BT.709 inputs are rejected rather than
 silently relabeled.
 
 The production image rejects checkpoint and dynamic-ONNX compatibility checks
@@ -304,6 +311,10 @@ docker run --rm \
   --scale 2 \
   --precision fp16
 ```
+
+Without `--size`, `prepare-onnx` uses 1280x720 and 1920x1080 presets, or
+720x720 and 1080x1080 for a square graph with no fixed side. An explicit
+size that violates a dimension constraint is rejected, not resized.
 
 For a static graph, `prepare-onnx --precision fp16` only rewrites precision. If
 the graph is already static with the intended precision and bindings, pass it

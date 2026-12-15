@@ -10,6 +10,7 @@ from trtvideo.models.export_conformance import EXPORT_SCALE_METADATA_KEY
 from trtvideo.models.onnx_bundle import OnnxBundleError
 
 _SUPPORTED_ONNX_IO_TYPES = {1, 10}  # TensorProto.FLOAT and TensorProto.FLOAT16.
+Shape = tuple[int | str | None, ...]
 
 
 @dataclass(frozen=True)
@@ -17,14 +18,14 @@ class OnnxContract:
     """Planning-relevant ONNX tensor shape facts."""
 
     input_name: str
-    input_shape: tuple[int | None, ...]
-    output_shape: tuple[int | None, ...]
+    input_shape: Shape
+    output_shape: Shape
     scale: int | None
     output_name: str
 
     @property
     def dynamic(self) -> bool:
-        return None in (*self.input_shape, *self.output_shape)
+        return any(not isinstance(dim, int) for dim in (*self.input_shape, *self.output_shape))
 
     def resolve(
         self,
@@ -33,7 +34,7 @@ class OnnxContract:
         size: tuple[int, int] | None,
         defaults: tuple[int, int],
     ) -> tuple[int, int, int]:
-        """Resolve width, height and scale without overriding a fixed axis."""
+        """Resolve width, height and scale without overriding fixed or shared dimensions."""
         if scale is not None and scale <= 0:
             raise OnnxBundleError("--scale must be a positive integer")
         if scale is not None and self.scale is not None and scale != self.scale:
@@ -43,9 +44,9 @@ class OnnxContract:
         factor = self.scale or scale
         if size is not None:
             width, height = size
-            if self.input_shape[3] not in (None, width) or self.input_shape[2] not in (
-                None,
-                height,
+            if any(
+                isinstance(dim, int) and dim != requested
+                for dim, requested in zip(self.input_shape[2:], (height, width), strict=True)
             ):
                 raise OnnxBundleError(
                     f"Requested size {width}x{height} does not match ONNX input {self.input_shape}"
@@ -55,29 +56,52 @@ class OnnxContract:
         if factor is None:
             raise OnnxBundleError("Dynamic ONNX scale cannot be inferred; pass --scale explicitly")
 
-        def axis(index: int, fallback: int) -> int:
-            source = self.input_shape[index] if size is None else fallback
+        def axis(index: int, requested: int | None) -> int | None:
+            fixed = self.input_shape[index]
+            source = fixed if isinstance(fixed, int) else requested
             result = self.output_shape[index]
-            if result is not None:
+            if isinstance(result, int):
                 if result % factor or (source is not None and source * factor != result):
                     raise OnnxBundleError(
                         f"Input size does not match ONNX output {self.output_shape} at {factor}x"
                     )
                 return result // factor
-            return source or fallback
+            return source
 
-        w, h = size or defaults
-        return axis(3, w), axis(2, h), factor
+        w = axis(3, size[0] if size else None)
+        h = axis(2, size[1] if size else None)
+        # A uniform scale preserves a square constraint on either tensor.
+        if any(
+            isinstance(shape[2], str) and shape[2] == shape[3]
+            for shape in (self.input_shape, self.output_shape)
+        ):
+            side = w or h or min(defaults)
+            w, h = w or side, h or side
+        w, h = w or defaults[0], h or defaults[1]
+
+        # Some upscalers reuse H/W labels across tensors. The graph checks the scale.
+        for shape, values in (
+            (self.input_shape, (1, 3, h, w)),
+            (self.output_shape, (1, 3, h * factor, w * factor)),
+        ):
+            bindings: dict[str, int] = {}
+            for dim, value in zip(shape, values, strict=True):
+                if isinstance(dim, str) and bindings.setdefault(dim, value) != value:
+                    raise OnnxBundleError(
+                        f"ONNX dimension {dim!r} must match within a tensor, "
+                        f"got both {bindings[dim]} and {value} for {w}x{h} at {factor}x"
+                    )
+        return w, h, factor
 
 
 def _infer_scale(
-    inputs: tuple[int | None, ...],
-    outputs: tuple[int | None, ...],
+    inputs: Shape,
+    outputs: Shape,
     declared: int | None,
 ) -> int | None:
     inferred: int | None = None
     for source, result in zip(inputs[2:], outputs[2:], strict=True):
-        if source is None or result is None:
+        if not isinstance(source, int) or not isinstance(result, int):
             continue
         if result % source:
             raise OnnxBundleError("ONNX output must be an integer spatial scale of the input")
@@ -89,9 +113,9 @@ def _infer_scale(
     return inferred or declared
 
 
-def _onnx_dimension(dimension: Any) -> int | None:
-    if getattr(dimension, "dim_param", ""):
-        return None
+def _onnx_dimension(dimension: Any) -> int | str | None:
+    if symbol := getattr(dimension, "dim_param", ""):
+        return str(symbol)
     value = int(getattr(dimension, "dim_value", 0))
     return value if value > 0 else None
 
@@ -150,7 +174,9 @@ def read_onnx_contract(path: Path) -> OnnxContract:
     if len(input_shape) != 4 or len(output_shape) != 4:
         raise OnnxBundleError("ONNX input and output must both be rank-4 NCHW tensors")
     for label, shape in (("input", input_shape), ("output", output_shape)):
-        if shape[0] not in {None, 1} or shape[1] not in {None, 3}:
+        if (isinstance(shape[0], int) and shape[0] != 1) or (
+            isinstance(shape[1], int) and shape[1] != 3
+        ):
             raise OnnxBundleError(
                 f"ONNX {label} must use batch 1 and three RGB channels, got {shape}"
             )

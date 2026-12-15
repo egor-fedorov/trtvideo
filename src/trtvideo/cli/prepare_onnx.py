@@ -161,7 +161,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> No
         "--size",
         action="append",
         default=[],
-        help="Target input size WIDTHxHEIGHT. Can be repeated. Default: 1280x720 and 1920x1080.",
+        help=(
+            "Target input size WIDTHxHEIGHT. Can be repeated. Defaults: 1280x720 and "
+            "1920x1080, subject to fixed dimensions and shared ONNX symbols."
+        ),
     )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
