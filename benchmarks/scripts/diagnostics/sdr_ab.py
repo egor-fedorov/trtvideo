@@ -104,20 +104,31 @@ def telemetry(nv: ModuleType, samples: list[dict[str, Any]], wall_ns: int) -> di
     gaps = [b - a for a, b in pairwise(times)]
     masks = sorted({s["clock_mask"] for s in samples})
     reasons = {name for mask in masks for name in decode_throttle_reasons(nv, mask) or ()}
-    memory = [s["process_bytes"] for s in samples if s["process_bytes"] is not None]
     if any(s["foreign_process"] for s in samples):
         raise ValueError("Foreign GPU process observed")
     if invalid := reasons & INVALID_THROTTLE_REASONS:
         raise ValueError(f"GPU slowdown observed: {sorted(invalid)}")
-    if min(gaps) <= 0 or max(gaps) > THRESHOLDS["max_gap_ms"] * 1_000_000:
+    limit_ns = THRESHOLDS["max_gap_ms"] * 1_000_000
+    if min(gaps) <= 0 or max(gaps) > limit_ns:
         raise ValueError("Missing or non-monotonic NVML coverage")
-    if not memory or max(memory) <= 0:
-        raise ValueError("Missing process VRAM samples")
+
+    # NVML may not list the child before CUDA initialization or after context teardown.
+    # Inside that window a successful board poll is not evidence of process memory.
+    indices = [i for i, s in enumerate(samples) if s["process_bytes"] is not None]
+    memory = [samples[i]["process_bytes"] for i in indices]
+    if len(memory) < 2 or any(type(v) is not int or v < 0 for v in memory) or not max(memory):
+        raise ValueError("Missing or invalid process VRAM samples")
+    memory_gap = max(
+        samples[j]["relative_ns"] - samples[i]["relative_ns"] for i, j in pairwise(indices)
+    )
+    if indices[-1] - indices[0] + 1 != len(memory) or memory_gap > limit_ns:
+        raise ValueError(f"Missing process VRAM coverage (max PID gap {memory_gap / 1e6:g} ms)")
     return {
         "sample_count": len(samples),
         "memory_samples": len(memory),
         "peak_process_mib": max(memory) / 2**20,
         "max_gap_ms": max(gaps) / 1e6,
+        "max_memory_gap_ms": memory_gap / 1e6,
         "clock_masks": masks,
         "clock_reasons": sorted(reasons),
     }
@@ -286,6 +297,7 @@ def run_series(nv: ModuleType, engine: Path, dest: Path, packages: dict[str, str
         "interval_ms": INTERVAL_MS,
         "require_identical_mp4_per_length": True,
         "require_lower_median_peak_process_vram": True,
+        "require_continuous_process_memory": True,
         "gpu": nv.nvmlDeviceGetName(gpu),
         "power_limit_mw": nv.nvmlDeviceGetPowerManagementLimit(gpu),
         "driver": nv.nvmlSystemGetDriverVersion(),

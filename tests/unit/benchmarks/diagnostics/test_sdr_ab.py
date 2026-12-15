@@ -102,9 +102,35 @@ def test_telemetry_includes_process_boundaries_and_retains_power_cap():
         "memory_samples": 2,
         "peak_process_mib": 64,
         "max_gap_ms": 75,
+        "max_memory_gap_ms": 20,
         "clock_masks": [0, 4],
         "clock_reasons": ["sw_power_cap"],
     }
+
+
+def test_process_memory_coverage_excludes_only_context_setup_and_teardown():
+    samples = [sample(t, process_bytes=None) for t in range(20, 200, 20)]
+    samples.extend([sample(200), sample(300, process_bytes=120 << 20)])
+    samples.extend(sample(t, process_bytes=None) for t in range(320, 500, 20))
+    summary = ab.telemetry(SimpleNamespace(), samples, 500_000_000)
+    assert summary["memory_samples"] == 2
+    assert summary["max_memory_gap_ms"] == 100
+    assert summary["peak_process_mib"] == 120
+
+
+@pytest.mark.parametrize("missing", [1, 47])
+def test_board_polls_cannot_hide_a_missing_process_peak(missing):
+    samples = [sample(20)]
+    samples.extend(sample(t, process_bytes=120 << 20) for t in range(40, 980, 20))
+    samples.append(sample(980))
+    nv = SimpleNamespace()
+    full = ab.telemetry(nv, samples, 1_000_000_000)
+    assert full["peak_process_mib"] == 120
+    assert full["max_memory_gap_ms"] == full["max_gap_ms"] == 20
+    for row in samples[1 : missing + 1]:
+        row["process_bytes"] = None
+    with pytest.raises(ValueError, match=f"VRAM coverage .*{(missing + 1) * 20} ms"):
+        ab.telemetry(nv, samples, 1_000_000_000)
 
 
 @pytest.mark.parametrize(
@@ -113,6 +139,10 @@ def test_telemetry_includes_process_boundaries_and_retains_power_cap():
         ([sample(5, foreign_process=True)], "Foreign"),
         ([sample(5, clock_mask=32)], "sw_thermal_slowdown"),
         ([sample(50, process_bytes=None)], "VRAM"),
+        ([sample(50)], "VRAM"),
+        ([sample(20), sample(40, process_bytes=-1)], "VRAM"),
+        ([sample(20), sample(40, process_bytes=True)], "VRAM"),
+        ([sample(20, process_bytes=0), sample(40, process_bytes=0)], "VRAM"),
         ([sample(101)], "coverage"),
         ([sample(1), sample(102)], "coverage"),
         ([sample(5)], "coverage"),
@@ -196,6 +226,7 @@ def test_protocol_precedes_trials_and_decision_requires_matching_evidence(
     assert ab.run(nv, tmp_path / "engine", dest)
     protocol = json.loads((dest / "protocol.json").read_text())
     assert "uuid" not in protocol
+    assert protocol["require_continuous_process_memory"] is True
     assert protocol["packages"]["tensorrt-cu13"] == "1"
     nv.nvmlDeviceGetUUID.assert_not_called()
     nv.nvmlShutdown.assert_called_once_with()
