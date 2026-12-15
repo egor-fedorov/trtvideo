@@ -534,14 +534,16 @@ def workflow_context(plan: CompatibilityPlan, doctor: DoctorReport) -> dict[str,
 
 def _step_artifacts(step: WorkflowStep, root: Path) -> list[dict[str, Any]]:
     artifacts: list[dict[str, Any]] = []
+    base = root.resolve()
     # Bind the public report to its command log without making it a cleanup target.
     files = (*step.outputs, root / "commands.txt") if step.key == "report" else step.outputs
     for output in files:
-        if not output.is_file() or not output.resolve().is_relative_to(root.resolve()):
+        resolved = output.resolve()
+        if not output.is_file() or not resolved.is_relative_to(base):
             raise CompatibilityWorkflowError(
                 f"{step.command_name} is missing an expected workspace artifact: {output}"
             )
-        artifact: dict[str, Any] = {"path": output.relative_to(root).as_posix()}
+        artifact: dict[str, Any] = {"path": resolved.relative_to(base).as_posix()}
         if output.suffix == ".onnx":
             artifact["onnx_bundle"] = inspect_onnx_bundle(output).record()
         else:
@@ -653,24 +655,30 @@ class WorkflowState:
         self._write()
 
 
-def verify_smoke_journal(state: Path, evidence: dict[str, tuple[Path, dict[str, Any]]]) -> None:
-    """Match the report's input, engine and output to completed workflow steps."""
+def verify_smoke_journal(
+    state: Path, evidence: dict[str, tuple[Path, dict[str, Any]]]
+) -> dict[str, Any]:
+    """Verify completed steps and return their private context for local comparison only."""
     journal = load_json_object(state, "Compatibility workflow state")
     steps = journal.get("completed_steps")
     if journal.get("schema_version") != WORKFLOW_SCHEMA_VERSION or not isinstance(steps, list):
         raise CompatibilityEvidenceError("Invalid compatibility workflow state")
+    base = state.resolve().parent
     for key, (path, identity) in evidence.items():
         records = [s for s in steps if isinstance(s, dict) and s.get("key") == key]
         artifacts = records[0].get("artifacts") if len(records) == 1 else None
-        if not path.is_relative_to(state.parent) or not isinstance(artifacts, list):
+        resolved = path.resolve()
+        if not resolved.is_relative_to(base) or not isinstance(artifacts, list):
             raise CompatibilityEvidenceError(f"Missing workflow evidence for {key}")
         expected = {
-            "path": path.relative_to(state.parent).as_posix(),
+            "path": resolved.relative_to(base).as_posix(),
             "size_bytes": identity["size_bytes"],
             "sha256": identity["sha256"],
         }
         if expected not in artifacts:
             raise CompatibilityEvidenceError(f"Workflow evidence for {key} does not match")
+    context = journal.get("context")
+    return context if isinstance(context, dict) else {}
 
 
 def _clean_outputs(step: WorkflowStep, root: Path) -> None:

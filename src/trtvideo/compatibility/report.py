@@ -11,7 +11,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from trtvideo import package_version
-from trtvideo.artifacts import write_atomic_text
+from trtvideo.artifacts import locked_directory, staged_outputs, validate_destinations
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     check_image_reference,
@@ -229,8 +229,62 @@ def render_issue_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _check_destinations(outputs: tuple[Path, Path], inputs: list[Path]) -> None:
+    try:
+        validate_destinations(outputs, inputs)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise CompatibilityEvidenceError(f"Invalid report destination: {exc}") from exc
+
+
+def _journal_warnings(context: dict[str, Any], image: dict[str, str], gpu_id: int) -> list[str]:
+    # The journal can contain host paths, device UUIDs and private commands.
+    differences = []
+    recorded_image = context.get("image")
+    if isinstance(recorded_image, dict):
+        unknown = ("", "unknown", "[omitted]")
+        for key, current, label in (
+            ("reference", image["reference"], "image reference"),
+            ("revision", image["repository_revision"], "repository revision"),
+        ):
+            recorded = recorded_image.get(key)
+            if (
+                isinstance(recorded, str)
+                and recorded not in unknown
+                and current not in unknown
+                and recorded != current
+            ):
+                differences.append(label)
+    parameters = context.get("parameters")
+    if isinstance(parameters, dict):
+        recorded_gpu = parameters.get("gpu_id")
+        if type(recorded_gpu) is int and recorded_gpu != gpu_id:
+            differences.append("GPU index")
+    if not differences:
+        return []
+    return [f"Smoke journal differs from the reporting environment: {', '.join(differences)}."]
+
+
 def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, Any]:
     """Collect, validate, sanitize, and persist one compatibility report."""
+    report_path = request.output_dir / "model-compatibility-report.json"
+    markdown_path = request.output_dir / "model-compatibility-issue.md"
+    outputs = (report_path, markdown_path)
+    inputs = [
+        path
+        for path in (
+            request.source_artifact,
+            request.engine,
+            Path(f"{request.engine}.json"),
+            request.input_video,
+            request.output_video,
+            request.commands_file,
+            request.export_conformance,
+            request.input_manifest,
+            request.workflow_state,
+        )
+        if path is not None
+    ]
+    _check_destinations(outputs, inputs)
     try:
         request.output_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -265,7 +319,11 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         errors.append("Expected frame count must be greater than zero")
     try:
         if request.source_format == "onnx":
-            identity = inspect_onnx_bundle(request.source_artifact).identity()
+            bundle = inspect_onnx_bundle(request.source_artifact)
+            inputs.extend(
+                request.source_artifact.parent / f.location for f in bundle.external_files
+            )
+            identity = bundle.identity()
             source = {
                 "name": request.source_artifact.name,
                 "sha256": identity["graph_sha256"],
@@ -298,8 +356,10 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
                     source_identity=source,
                     expected_scale=model_spec.scale,
                 )
+                export_dir = request.export_conformance.parent
+                inputs.extend(export_dir / entry["name"] for entry in conformance["exports"])
                 binding = source_engine_binding(
-                    engine, conformance["exports"], export_dir=request.export_conformance.parent
+                    engine, conformance["exports"], export_dir=export_dir
                 )
             except (CompatibilityEvidenceError, OnnxBundleError) as exc:
                 errors.append(str(exc))
@@ -326,7 +386,9 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         if not doctor.ready:
             errors.append("Static runtime doctor did not pass")
 
+    image, image_errors = _image_evidence(request.image_reference)
     smoke_evidence = "manual" if request.workflow_state is None else "unverified"
+    smoke_files: dict[str, tuple[Path, dict[str, Any]]] = {}
     if model_spec is not None and request.expected_frames > 0:
         try:
             if request.input_video.samefile(request.output_video):
@@ -352,22 +414,28 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
                     "Input and output have identical SHA256 hashes. Review the smoke-test "
                     "commands and the output before submitting."
                 )
-            if request.workflow_state is not None:
-                verify_smoke_journal(
-                    request.workflow_state,
-                    {
-                        "input": (request.input_video, input_inspection.identity),
-                        "engine": (request.engine, engine["engine"]),
-                        "smoke": (request.output_video, output_inspection.identity),
-                    },
-                )
-                smoke_evidence = "compatibility-check"
+            smoke_files = {
+                "input": (request.input_video, input_inspection.identity),
+                "engine": (request.engine, engine["engine"]),
+                "smoke": (request.output_video, output_inspection.identity),
+            }
         except OSError:
             media = {"valid": False, "errors": ["Cannot identify input or output video"]}
         except (CompatibilityEvidenceError, CompatibilityMediaError) as exc:
             media = {"valid": False, "errors": [str(exc)]}
         if not media["valid"]:
             errors.append(f"Smoke-test output validation did not pass: {media['errors'][0]}")
+
+    if request.workflow_state is not None and smoke_files:
+        try:
+            context = verify_smoke_journal(request.workflow_state, smoke_files)
+        except CompatibilityEvidenceError as exc:
+            errors.append(f"Smoke journal verification failed: {exc}")
+        except (OSError, RuntimeError):
+            errors.append("Cannot resolve smoke journal or artifact paths")
+        else:
+            smoke_evidence = "compatibility-check"
+            warnings.extend(_journal_warnings(context, image, request.gpu_id))
 
     if request.input_manifest is not None:
         try:
@@ -378,7 +446,6 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         except CompatibilityEvidenceError as exc:
             errors.append(str(exc))
 
-    image, image_errors = _image_evidence(request.image_reference)
     errors.extend(image_errors)
     report = {
         "document_type": "trtvideo-model-compatibility",
@@ -412,16 +479,20 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         },
     }
 
-    report_path = request.output_dir / "model-compatibility-report.json"
-    markdown_path = request.output_dir / "model-compatibility-issue.md"
     markdown = render_issue_markdown(report)
     if len(markdown.encode("utf-8")) > _MAX_ISSUE_BODY_BYTES:
         report["commands"] = None
         errors.append("Generated issue body exceeded 60 KiB; command log was omitted")
         report["status"] = "invalid"
         markdown = render_issue_markdown(report)
-    write_atomic_text(report_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
-    write_atomic_text(markdown_path, markdown)
+    with locked_directory(request.output_dir):
+        # Include weights and exports discovered while reading the evidence.
+        _check_destinations(outputs, inputs)
+        with staged_outputs(outputs) as staged:
+            staged[report_path].write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            staged[markdown_path].write_text(markdown, encoding="utf-8")
     return {
         **report,
         "written_files": {

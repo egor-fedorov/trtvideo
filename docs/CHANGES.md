@@ -118,8 +118,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Frame and profile timing summaries use bounded storage even on long videos.
   Their JSON fields and short-clip warmup behavior are unchanged.
 - Compatibility reports distinguish manual evidence from a matching
-  `compatibility-check` journal, reject known floating image references
-  and input/output aliases, and flag identical video hashes for review.
+  `compatibility-check` journal and report journal errors separately from
+  video validation. They reject known floating image references and
+  input/output aliases, and flag identical video hashes or differences
+  between the smoke and reporting environments for review.
 - `prepare-onnx` and `compatibility-check` preserve fixed axes of partially
   dynamic graphs. Pass `--scale N` when shapes and metadata do not establish
   the scale; preparation no longer assumes 2x. Inconsistent graphs fail
@@ -284,8 +286,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   `prepare-onnx` stage graphs, external weights and reports privately and
   roll back replacements on publication errors.
   Concurrent demos must use separate cache roots.
-- Publish model sidecars, compatibility documents, and process result/profile
-  files without shared temporary names or partially overwriting prior reports.
+- Publish model sidecars and process result/profile files without shared
+  temporary names. Compatibility reports reject destinations that overlap
+  their inputs and roll back both JSON and Markdown on publication errors.
 - Reject overlapping processing destinations, including hard links. Progress
   and lifecycle reports no longer truncate linked files. Native SDK warnings
   go to stderr instead of corrupting JSON or JSONL on stdout. Invalid target
