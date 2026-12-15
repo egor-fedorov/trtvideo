@@ -255,8 +255,10 @@ seek-friendly output structure. Quality is controlled by an explicit
 source_bitrate * (pixel_ratio * fps_ratio) ** 0.6
 ```
 
-Automatic bitrate is a heuristic. Pass an explicit bitrate when reproducible
-file size is required.
+Automatic bitrate is a heuristic. An explicit bitrate fixes the target, not
+the file size. Both targets must fit a two-second VBV buffer in an unsigned
+32-bit field. The automatic estimate is checked once the engine dimensions
+are known, before opening NVDEC or NVENC.
 
 ### VapourSynth Benchmark Path (As Measured)
 
@@ -366,9 +368,11 @@ The pipeline uses one media-preservation contract:
   CPU frame decode. Identical repetitions are fine. This conservative check
   also applies to frame-limited runs because the native worker reads ahead
   and can abort or retain stale dimensions on reconfiguration. HDR uses the
-  same pass for SEI. Other codecs have no SPS guard. Both SDR processors check
-  NVDEC's reported format and shape, then require exactly `height * 3 / 2`
-  surface rows before deriving the UV offset. Row pitch may exceed width;
+  same pass for SEI. An invalid header stops the scan immediately. Other codecs
+  have no SPS guard. SDR and HDR processors require NVDEC's native format and
+  exact logical shape (`height * 3 / 2` rows by `width` samples). Row pitch may
+  include padding. The HDR content-light pass checks the encoded output size,
+  not the model input size;
 - quarter-turn display rotation is attached to the replacement track; pixel
   aspect ratio is signalled in both the H.264/HEVC stream and the container.
   Non-default geometry is checked on the staged output before publication;
