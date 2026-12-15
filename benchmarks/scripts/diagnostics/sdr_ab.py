@@ -10,7 +10,8 @@ import signal
 import subprocess
 import sys
 import time
-from importlib.metadata import version
+from contextlib import suppress
+from importlib.metadata import PackageNotFoundError, version
 from itertools import pairwise
 from pathlib import Path
 from statistics import median
@@ -40,8 +41,9 @@ THRESHOLDS = {
 }
 CHILD = f"""
 import sys
+from pathlib import Path
 from trtvideo.video.nvcodec import sdr_processor
-print(sdr_processor.__file__, flush=True)
+print(Path(sdr_processor.__file__).resolve().relative_to(Path.cwd()), flush=True)
 sdr_processor.FUSED_SDR_DEFAULT = sys.argv.pop(1) == {FUSED!r}
 from trtvideo.cli.main import main
 raise SystemExit(main())
@@ -57,11 +59,24 @@ def plan() -> list[tuple[str, int, int, tuple[str, str]]]:
     ]
 
 
+def check_destination(dest: Path) -> None:
+    if dest.exists():
+        raise FileExistsError(f"Expected a new --output-dir: {dest}")
+    if dest.is_relative_to(ROOT):
+        # A trailing slash lets Git match directory rules before the directory exists.
+        relative = dest.relative_to(ROOT).as_posix() + "/"
+        result = subprocess.run(["git", "check-ignore", "-q", "--", relative], cwd=ROOT)
+        if result.returncode:
+            raise ValueError(
+                "Use a Git-ignored --output-dir (e.g. artefacts/sdr-ab) or one outside the checkout"
+            )
+
+
 def sources(engine: Path) -> dict[str, str]:
     def git(*args: str) -> str:
         return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
-    if git("status", "--porcelain"):
+    if git("status", "--porcelain", "--untracked-files=normal"):
         raise ValueError("Run from a clean checkout and keep outputs outside Git")
     return {
         "revision": git("rev-parse", "HEAD"),
@@ -89,20 +104,31 @@ def telemetry(nv: ModuleType, samples: list[dict[str, Any]], wall_ns: int) -> di
     gaps = [b - a for a, b in pairwise(times)]
     masks = sorted({s["clock_mask"] for s in samples})
     reasons = {name for mask in masks for name in decode_throttle_reasons(nv, mask) or ()}
-    memory = [s["process_bytes"] for s in samples if s["process_bytes"] is not None]
     if any(s["foreign_process"] for s in samples):
         raise ValueError("Foreign GPU process observed")
     if invalid := reasons & INVALID_THROTTLE_REASONS:
         raise ValueError(f"GPU slowdown observed: {sorted(invalid)}")
-    if min(gaps) <= 0 or max(gaps) > THRESHOLDS["max_gap_ms"] * 1_000_000:
+    limit_ns = THRESHOLDS["max_gap_ms"] * 1_000_000
+    if min(gaps) <= 0 or max(gaps) > limit_ns:
         raise ValueError("Missing or non-monotonic NVML coverage")
-    if not memory or max(memory) <= 0:
-        raise ValueError("Missing process VRAM samples")
+
+    # NVML may not list the child before CUDA initialization or after context teardown.
+    # Inside that window a successful board poll is not evidence of process memory.
+    indices = [i for i, s in enumerate(samples) if s["process_bytes"] is not None]
+    memory = [samples[i]["process_bytes"] for i in indices]
+    if len(memory) < 2 or any(type(v) is not int or v < 0 for v in memory) or not max(memory):
+        raise ValueError("Missing or invalid process VRAM samples")
+    memory_gap = max(
+        samples[j]["relative_ns"] - samples[i]["relative_ns"] for i, j in pairwise(indices)
+    )
+    if indices[-1] - indices[0] + 1 != len(memory) or memory_gap > limit_ns:
+        raise ValueError(f"Missing process VRAM coverage (max PID gap {memory_gap / 1e6:g} ms)")
     return {
         "sample_count": len(samples),
         "memory_samples": len(memory),
         "peak_process_mib": max(memory) / 2**20,
         "max_gap_ms": max(gaps) / 1e6,
+        "max_memory_gap_ms": memory_gap / 1e6,
         "clock_masks": masks,
         "clock_reasons": sorted(reasons),
     }
@@ -131,18 +157,19 @@ def measure(nv: ModuleType, gpu: Any, argv: list[str], work: Path, cache: Path) 
             wall = time.perf_counter_ns() - start
         finally:
             if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
     write_json(work / "nvml.json", {"wall_ns": wall, "samples": samples})
     if code:
         raise RuntimeError(f"Child exited with {code}; see {work / 'stderr.log'}")
-    loaded = Path((work / "module.txt").read_text().strip()).resolve()
-    if loaded != MODULE:
+    loaded = (work / "module.txt").read_text().strip()
+    if loaded != MODULE.relative_to(ROOT).as_posix():
         raise ValueError(f"Unexpected SDR module: {loaded}")
     return {
         "wall_ns": wall,
-        "module_path": str(loaded),
-        "processor_sha256": sha256_file(loaded),
+        "module_path": loaded,
+        "processor_sha256": sha256_file(MODULE),
         **telemetry(nv, samples, wall),
     }
 
@@ -213,16 +240,18 @@ def decision(
         raise ValueError("Incomplete SDR pairs")
     memory = {arm: median(values) for arm, values in peaks.items()}
     positive = sum(gain > 0 for gain in gains)
+    cold_delta = median(cold)
+    fps_gain = median(gains)
     return {
         "paired_cold_delta_ms": cold,
-        "median_cold_delta_ms": median(cold),
+        "median_cold_delta_ms": cold_delta,
         "paired_fps_gain_pct": gains,
-        "median_paired_fps_gain_pct": median(gains),
+        "median_paired_fps_gain_pct": fps_gain,
         "positive_pairs": positive,
         "median_peak_process_mib": memory,
         "passed": (
-            median(cold) <= THRESHOLDS["max_median_cold_delta_ms"]
-            and median(gains) >= THRESHOLDS["min_median_paired_fps_gain_pct"]
+            cold_delta <= THRESHOLDS["max_median_cold_delta_ms"]
+            and fps_gain >= THRESHOLDS["min_median_paired_fps_gain_pct"]
             and positive >= THRESHOLDS["min_positive_pairs"]
             and memory[FUSED] < memory[CONTROL]
         ),
@@ -230,6 +259,31 @@ def decision(
 
 
 def run(nv: ModuleType, engine: Path, dest: Path) -> bool:
+    dest = dest.resolve()
+    check_destination(dest)
+    packages = {}
+    for name in (
+        "tensorrt-cu13",
+        "cvcuda-cu13",
+        "nvidia-cuda-nvrtc",
+        "PyNvVideoCodec",
+        "nvidia-ml-py",
+    ):
+        try:
+            packages[name] = version(name)
+        except PackageNotFoundError as exc:
+            raise ValueError(
+                f"Missing {name} package metadata. Use the native GPU environment: "
+                "uv run --locked --no-dev --extra gpu --group benchmark"
+            ) from exc
+    nv.nvmlInit()
+    try:
+        return run_series(nv, engine, dest, packages)
+    finally:
+        nv.nvmlShutdown()
+
+
+def run_series(nv: ModuleType, engine: Path, dest: Path, packages: dict[str, str]) -> bool:
     if nv.nvmlDeviceGetCount() != 1:
         raise ValueError("Expected a single dedicated GPU")
     gpu = nv.nvmlDeviceGetHandleByIndex(0)
@@ -245,22 +299,13 @@ def run(nv: ModuleType, engine: Path, dest: Path) -> bool:
         "interval_ms": INTERVAL_MS,
         "require_identical_mp4_per_length": True,
         "require_lower_median_peak_process_vram": True,
+        "require_continuous_process_memory": True,
         "gpu": nv.nvmlDeviceGetName(gpu),
-        "uuid": nv.nvmlDeviceGetUUID(gpu),
         "power_limit_mw": nv.nvmlDeviceGetPowerManagementLimit(gpu),
         "driver": nv.nvmlSystemGetDriverVersion(),
         "python": sys.version,
         "ffmpeg": subprocess.check_output(["ffmpeg", "-version"], text=True).splitlines()[0],
-        "packages": {
-            name: version(name)
-            for name in (
-                "tensorrt-cu13",
-                "cvcuda-cu13",
-                "nvidia-cuda-nvrtc",
-                "PyNvVideoCodec",
-                "nvidia-ml-py",
-            )
-        },
+        "packages": packages,
     }
     dest.mkdir(parents=True)
     write_json(dest / "protocol.json", protocol)
@@ -283,10 +328,13 @@ def run(nv: ModuleType, engine: Path, dest: Path) -> bool:
             if hashes.setdefault(frames, row["output_sha256"]) != row["output_sha256"]:
                 raise ValueError(f"Output mismatch: {work}")
             rows[arm] = row
+        fused_ns = rows[FUSED]["wall_ns"]
+        delta_ns = fused_ns - rows[CONTROL]["wall_ns"]
         if phase == "cold":
-            cold.append((rows[FUSED]["wall_ns"] - rows[CONTROL]["wall_ns"]) / 1e6)
+            cold.append(delta_ns / 1e6)
         elif phase == "long":
-            gains.append(100 * (rows[FUSED]["fps"] / rows[CONTROL]["fps"] - 1))
+            # Equal frame counts cancel. Use the raw times, not displayed FPS.
+            gains.append(-100 * delta_ns / fused_ns)
             for arm in order:
                 peaks[arm].append(rows[arm]["peak_process_mib"])
     if sources(engine) != identity:
@@ -306,13 +354,12 @@ def main() -> int:
         nv = importlib.import_module("pynvml")
     except ModuleNotFoundError:
         parser.error("Use a native GPU environment with the benchmark dependency group")
-    nv.nvmlInit()
     try:
-        return 0 if run(nv, args.engine.resolve(), args.output_dir.resolve()) else 1
+        return 0 if run(nv, args.engine.resolve(), args.output_dir) else 1
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
-    finally:
-        nv.nvmlShutdown()
+    except nv.NVMLError as exc:
+        parser.error(f"NVML: {exc}")
 
 
 if __name__ == "__main__":
