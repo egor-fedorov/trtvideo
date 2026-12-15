@@ -91,12 +91,22 @@ repository-relative path and SHA-256. The exporter uses the workflow matrix
 from the measured checkout (`--contract-root`, default: current directory)
 instead of a single `--tuning-contract`. Each resolution's search state must
 match that contract, and measured candidates must use its stage frame counts.
-The diagnostics exporter requires four valid Madrid
-`trtexec` suites, the matching
-clean environment, a valid Nsight output contract, and retained trace/SQLite
-evidence; overlap and copy findings are recomputed from SQLite. Publish from a
-completed, stationary copy of the archive. Every input, including a symlink's
-target, must resolve inside that copy. The SQLite export must be standalone:
+
+The diagnostics exporter requires four valid Madrid `trtexec` suites, the
+matching clean environment, a valid Nsight output contract and retained
+trace/SQLite evidence. It recomputes QPS statistics from the numbered runs
+and overlap and copy findings from SQLite.
+
+Both exporters default to the current checkout for workload contracts.
+To use the measured checkout copied under `artefacts/session-contracts/`,
+append `-- --contract-root artefacts/session-contracts` to the corresponding
+`benchmarks step` command. Diagnostics need `benchmarks/workloads/` under
+that root. Tuned publication also needs the workflow matrix and tuning
+contracts from the same revision.
+
+Publish from a completed, stationary copy of the archive. Every archived
+input, including a symlink's target, must resolve inside that copy. The
+SQLite export must be standalone:
 if journal or WAL sidecars are present, obtain a finalized export rather than
 discarding the sidecars.
 
@@ -142,9 +152,10 @@ for a full campaign.
   generation of a shared acceptance table.
 
 `run-trtexec` stores each suite under
-`artefacts/benchmarks/diagnostics/trtexec/<workload>-<variant>/`, preventing
-results for different models at the same resolution from overwriting each
-other.
+`artefacts/benchmarks/diagnostics/trtexec/<workload>-<variant>/`. A direct
+run requires a new or empty directory. To keep an earlier attempt, use a
+different `--output-dir` under `artefacts/`. For a stopped workflow use
+`benchmarks/bin/run-benchmark.sh diagnostics --resume` instead.
 
 `profile-nsight` wraps one ordinary unprofiled `trtvideo` process. It does not
 contribute FPS values to a campaign. The canonical diagnostic trace uses SPAN

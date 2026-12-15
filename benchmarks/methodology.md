@@ -714,6 +714,13 @@ the runner checks the engine and ONNX hashes, asset lock, static input and
 output dimensions and FP32 bindings. Keep the suite's `engine.json` and
 `assets.json` with its raw run manifests. Publication verifies these copies
 against the workload and recorded hashes without requiring model binaries.
+For each suite the exporter checks consecutive, unique `run-NN/manifest.json`
+references, run indices and the positive, finite QPS recorded in both places.
+The initial spread determines whether two additional measurements are
+required. The final spread must satisfy the measured workload's limit.
+Values, median, extrema and relative spread are recalculated from the run
+manifests. A disagreement with the suite invalidates publication; a stored
+`publishable` flag is not sufficient. JSON digests cover the bytes parsed.
 
 One representative run includes an Nsight Systems trace for checking H2D/D2H
 copies, stream gaps, CPU waits, PCIe traffic, and NVDEC/TensorRT/NVENC overlap.

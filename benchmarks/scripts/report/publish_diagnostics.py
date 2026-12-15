@@ -14,10 +14,16 @@ from benchmarks.scripts.contracts.engine import (
     locked_onnx_sha256,
     validate_static_engine_metadata,
 )
-from benchmarks.scripts.runtime.environment import sha256_file
-from benchmarks.scripts.runtime.io import read_verified_json
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
+from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json, sha256_file
 from benchmarks.scripts.runtime.nvml import valid_sampling_window
+from benchmarks.scripts.runtime.suite import (
+    canonical_suite_errors,
+    compute_suite_statistics,
+    should_extend_suite,
+)
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_model_variant
+from trtvideo.artifacts import write_atomic_text
 
 CANONICAL_ROOT = PurePosixPath("artefacts/benchmarks/diagnostics")
 DEFAULT_OUTPUT = Path("benchmarks/results/rtx-3090/diagnostics.json")
@@ -45,16 +51,6 @@ class DiagnosticPublicationError(RuntimeError):
     """Diagnostic evidence is incomplete, inconsistent, or invalid."""
 
 
-def _load(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise DiagnosticPublicationError(f"Cannot load {path}: {exc}") from exc
-    if not isinstance(value, dict):
-        raise DiagnosticPublicationError(f"Expected a JSON object: {path}")
-    return value
-
-
 def _digest(path: Path) -> str:
     try:
         return sha256_file(path)
@@ -68,7 +64,8 @@ def _require(condition: bool, message: str) -> None:
 
 
 def _source_is_clean(environment: dict[str, Any]) -> bool:
-    return environment["image"].get("source_dirty") in (False, "0")
+    image = environment.get("image")
+    return isinstance(image, dict) and image.get("source_dirty") in (False, "0")
 
 
 class EvidenceSource:
@@ -288,8 +285,13 @@ def _environment_contract(environment: dict[str, Any]) -> dict[str, Any]:
 
 
 def _verify_trtexec_assets(
-    directory: Path, source: EvidenceSource, base: str, variant: str, assets: dict[str, Any]
-) -> None:
+    directory: Path,
+    source: EvidenceSource,
+    base: str,
+    variant: str,
+    assets: dict[str, Any],
+    contract_root: Path = Path("."),
+) -> dict[str, Any]:
     def verified(key: str, path: Path, expected: str) -> dict[str, Any]:
         record = assets.get(key)
         if not isinstance(record, dict) or record.get("path") != expected:
@@ -299,9 +301,7 @@ def _verify_trtexec_assets(
         )
 
     workload_path = f"benchmarks/workloads/{base}.json"
-    manifest = verified(
-        "workload_manifest", Path(__file__).resolve().parents[3] / workload_path, workload_path
-    )
+    manifest = verified("workload_manifest", contract_root / workload_path, workload_path)
     archive = PurePosixPath(source.canonical(directory))
     sidecar = verified(
         "engine_manifest", source.resolve(archive / "engine.json"), str(archive / "engine.json")
@@ -328,6 +328,107 @@ def _verify_trtexec_assets(
         and engine["sha256"] == sidecar.get("engine_sha256"),
         "trtexec engine identity changed",
     )
+    return manifest
+
+
+def _trtexec_statistics(
+    suite: dict[str, Any], workload: dict[str, Any], values: list[float]
+) -> dict[str, Any]:
+    parameters = suite["parameters"]
+    benchmark = workload.get("benchmark")
+    _require(
+        workload.get("id") == suite["workload_id"]
+        and isinstance(benchmark, dict)
+        and benchmark.get("contract_version") == suite["benchmark_contract_version"],
+        "Wrong trtexec workload contract",
+    )
+    errors = canonical_suite_errors(parameters, benchmark, include_warmup_frames=False)
+    _require(not errors, f"Noncanonical trtexec parameters: {errors}")
+    initial = parameters["initial_runs"]
+    extra = parameters["extra_runs_on_spread"]
+    _require(
+        is_integer(initial) and initial > 0 and is_integer(extra) and extra >= 0,
+        "Invalid trtexec run counts",
+    )
+    # Replay the extension decision on the initial runs, not the final distribution.
+    expected = initial
+    if should_extend_suite(values[:initial], parameters["spread_threshold"]):
+        expected += extra
+    _require(len(values) == expected, f"Expected {expected} trtexec runs, got {len(values)}")
+    statistics = compute_suite_statistics(values)
+    _require(
+        statistics["relative_spread"] <= parameters["max_relative_spread"],
+        "Unstable trtexec suite",
+    )
+    reported = suite.get("statistics")
+    _require(
+        reported == statistics
+        and all(is_finite_number(v) for v in reported["values_fps"])
+        and all(is_finite_number(v) for k, v in reported.items() if k != "values_fps"),
+        "trtexec statistics differ from raw runs",
+    )
+    return statistics
+
+
+def _read_trtexec_run(
+    source: EvidenceSource,
+    directory: PurePosixPath,
+    suite: dict[str, Any],
+    index: int,
+    run: dict[str, Any],
+) -> tuple[dict[str, Any], str]:
+    expected = directory / f"run-{index:02d}" / "manifest.json"
+    _require(
+        isinstance(run, dict)
+        and is_integer(run.get("index"))
+        and run["index"] == index
+        and run.get("status") == "valid"
+        and run.get("manifest") == str(expected),
+        f"Expected consecutive trtexec run {index}: {expected}",
+    )
+    path = source.resolve(expected)
+    _require(source.canonical(path) == str(expected), f"Aliased trtexec manifest: {expected}")
+    manifest, digest = read_json_snapshot(path, error=DiagnosticPublicationError)
+    artifacts = manifest.get("artifacts")
+    _require(
+        is_integer(manifest.get("run_index"))
+        and manifest["run_index"] == index
+        and isinstance(artifacts, dict)
+        and artifacts.get("manifest") == str(expected),
+        f"Wrong trtexec run identity: {path}",
+    )
+    for key in (
+        "product",
+        "backend",
+        "implementation",
+        "workload_id",
+        "variant",
+        "benchmark_contract_version",
+        "parameters",
+        "status",
+        "errors",
+    ):
+        _require(manifest.get(key) == suite.get(key), f"trtexec run {key} drift: {path}")
+    reproducibility = manifest.get("reproducibility")
+    _require(
+        isinstance(reproducibility, dict)
+        and reproducibility.get("publishable") is True
+        and reproducibility.get("errors") == [],
+        f"Run is not reproducible: {path}",
+    )
+    metrics = manifest.get("metrics")
+    if not isinstance(metrics, dict):
+        raise DiagnosticPublicationError(f"Missing trtexec metrics: {path}")
+    qps = metrics.get("throughput_qps")
+    _require(
+        is_finite_number(qps)
+        and qps > 0
+        and is_finite_number(run.get("throughput_qps"))
+        and run["throughput_qps"] == qps
+        and metrics.get("processed_iterations") == suite["parameters"]["frames"],
+        f"Invalid or inconsistent trtexec throughput: {path}",
+    )
+    return manifest, digest
 
 
 def _compact_trtexec(
@@ -336,9 +437,12 @@ def _compact_trtexec(
     workload_name: str,
     workload_id: str,
     variant: str,
+    contract_root: Path = Path("."),
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    suite_path = source.resolve(CANONICAL_ROOT / "trtexec" / f"{base}-{variant}" / "suite.json")
-    suite = _load(suite_path)
+    directory = CANONICAL_ROOT / "trtexec" / f"{base}-{variant}"
+    suite_path = source.resolve(directory / "suite.json")
+    _require(source.canonical(suite_path) == str(directory / "suite.json"), "Aliased trtexec suite")
+    suite, suite_sha = read_json_snapshot(suite_path, error=DiagnosticPublicationError)
     _require(suite.get("document_type") == "benchmark-result", f"Invalid suite: {suite_path}")
     _require(suite.get("product") == "trtexec", f"Unexpected product: {suite_path}")
     _require(suite.get("status") == "valid", f"Invalid trtexec suite: {suite_path}")
@@ -347,39 +451,36 @@ def _compact_trtexec(
     _require(suite.get("workload_id") == workload_id, f"Wrong workload: {suite_path}")
     _require(suite.get("variant") == variant, f"Wrong variant: {suite_path}")
     _require(suite.get("benchmark_contract_version") == 2, f"Wrong contract: {suite_path}")
-    parameters = suite.get("parameters", {})
+    parameters = suite.get("parameters")
+    if not isinstance(parameters, dict):
+        raise DiagnosticPublicationError(f"Invalid trtexec parameters: {suite_path}")
     _require(parameters.get("frames") == 1000, f"Wrong trtexec frame count: {suite_path}")
     _require(parameters.get("cuda_graph") is False, f"CUDA Graph enabled: {suite_path}")
     _require(parameters.get("data_transfers") is False, f"Transfers enabled: {suite_path}")
 
-    manifests = []
-    manifest_paths = []
-    for run in suite.get("runs", []):
-        _require(run.get("status") == "valid", f"Invalid trtexec run in {suite_path}")
-        manifest_path = source.resolve(str(run["manifest"]))
-        manifest = _load(manifest_path)
-        _require(manifest.get("status") == "valid", f"Invalid run manifest: {manifest_path}")
-        _require(manifest.get("errors") == [], f"Run manifest has errors: {manifest_path}")
-        _require(
-            manifest.get("reproducibility", {}).get("publishable") is True,
-            f"Run is not reproducible: {manifest_path}",
+    runs = suite.get("runs")
+    if not isinstance(runs, list) or not runs:
+        raise DiagnosticPublicationError(f"trtexec suite has no runs: {suite_path}")
+    snapshots = [
+        _read_trtexec_run(source, directory, suite, index, run) for index, run in enumerate(runs, 1)
+    ]
+    manifests = [manifest for manifest, _ in snapshots]
+    environment = manifests[0].get("environment")
+    if not isinstance(environment, dict) or not _source_is_clean(environment):
+        raise DiagnosticPublicationError(
+            f"Missing environment or dirty trtexec source: {suite_path}"
         )
-        _require(manifest.get("workload_id") == workload_id, f"Wrong run workload: {manifest_path}")
-        _require(manifest.get("variant") == variant, f"Wrong run variant: {manifest_path}")
-        _require(manifest.get("parameters") == parameters, f"Run parameters drift: {manifest_path}")
-        _require(_source_is_clean(manifest["environment"]), f"Dirty run source: {manifest_path}")
-        manifests.append(manifest)
-        manifest_paths.append(manifest_path)
-    _require(bool(manifests), f"trtexec suite has no runs: {suite_path}")
-
-    environment = manifests[0]["environment"]
     assets = manifests[0].get("assets")
     if not isinstance(assets, dict):
         raise DiagnosticPublicationError("Missing trtexec model evidence")
-    _verify_trtexec_assets(suite_path.parent, source, base, variant, assets)
-    for manifest, manifest_path in zip(manifests[1:], manifest_paths[1:], strict=True):
-        _require(manifest["environment"] == environment, f"Run environment drift: {manifest_path}")
-        _require(manifest["assets"] == assets, f"Run asset drift: {manifest_path}")
+    workload = _verify_trtexec_assets(
+        suite_path.parent, source, base, variant, assets, contract_root
+    )
+    for manifest in manifests[1:]:
+        _require(manifest.get("environment") == environment, f"Run environment drift: {suite_path}")
+        _require(manifest.get("assets") == assets, f"Run asset drift: {suite_path}")
+    values = [float(manifest["metrics"]["throughput_qps"]) for manifest in manifests]
+    statistics = _trtexec_statistics(suite, workload, values)
 
     nvml = [manifest.get("metrics", {}).get("nvml") for manifest in manifests]
     _require(
@@ -395,11 +496,11 @@ def _compact_trtexec(
         "benchmark_contract_version": 2,
         "status": "valid",
         "publishable": True,
-        "suite": {"path": source.canonical(suite_path), "sha256": _digest(suite_path)},
-        "run_manifest_sha256": [_digest(path) for path in manifest_paths],
+        "suite": {"path": source.canonical(suite_path), "sha256": suite_sha},
+        "run_manifest_sha256": [digest for _, digest in snapshots],
         "assets": assets,
         "parameters": parameters,
-        "statistics": suite["statistics"],
+        "statistics": statistics,
         "session_observations": {
             "peak_temperature_c": max(item["temperature"]["peak_c"] for item in nvml),
             "power_cap_observed": any(item["power"]["power_cap_observed"] for item in nvml),
@@ -420,7 +521,7 @@ def _compact_nsight(
     manifest_path = source.resolve(
         CANONICAL_ROOT / "nsight" / f"{base}-{variant}" / "manifest.json"
     )
-    manifest = _load(manifest_path)
+    manifest, manifest_sha = read_json_snapshot(manifest_path, error=DiagnosticPublicationError)
     _require(manifest.get("document_type") == "nsight-diagnostic", "Wrong Nsight document")
     _require(manifest.get("scope") == "diagnostic", "Wrong Nsight scope")
     _require(manifest.get("status") == "valid", "Nsight diagnostic is invalid")
@@ -465,7 +566,7 @@ def _compact_nsight(
         "evidence": {
             "manifest": {
                 "path": source.canonical(manifest_path),
-                "sha256": _digest(manifest_path),
+                "sha256": manifest_sha,
             },
             "trace": {
                 "path": source.canonical(trace_path),
@@ -485,7 +586,7 @@ def _compact_nsight(
     return result, str(manifest["started_at_utc"])[:10], environment
 
 
-def build_document(source: EvidenceSource) -> dict[str, Any]:
+def build_document(source: EvidenceSource, contract_root: Path = Path(".")) -> dict[str, Any]:
     trtexec = []
     environments = []
     for base, workload_name, workload_id, variant in TRTEXEC_WORKLOADS:
@@ -495,6 +596,7 @@ def build_document(source: EvidenceSource) -> dict[str, Any]:
             workload_name,
             workload_id,
             variant,
+            contract_root,
         )
         trtexec.append(result)
         environments.append(environment)
@@ -547,15 +649,20 @@ def build_document(source: EvidenceSource) -> dict[str, Any]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-dir", type=Path, required=True)
+    parser.add_argument(
+        "--contract-root",
+        type=Path,
+        default=Path("."),
+        help="Checkout containing the workload manifests used for the measurements",
+    )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    document = build_document(EvidenceSource(args.source_dir))
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    document = build_document(EvidenceSource(args.source_dir), args.contract_root)
+    write_atomic_text(args.output, json.dumps(document, indent=2, allow_nan=False) + "\n")
     print(f"Published diagnostic results: {args.output}")
 
 

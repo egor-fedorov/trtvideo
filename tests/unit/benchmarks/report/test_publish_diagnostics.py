@@ -15,6 +15,7 @@ from benchmarks.scripts.report.publish_diagnostics import (
     _overlap_duration,
     analyze_nsight_sqlite,
 )
+from benchmarks.scripts.runtime.io import write_json
 
 
 def _write_trace_database(path: Path) -> None:
@@ -113,7 +114,9 @@ def test_fixed_entry_is_checked_before_loading_json(tmp_path, monkeypatch, kind)
     root = tmp_path / "copy"
     root.mkdir()
     (root / kind).symlink_to(tmp_path, target_is_directory=True)
-    monkeypatch.setattr(publish_diagnostics, "_load", lambda _: pytest.fail("unchecked read"))
+    monkeypatch.setattr(
+        publish_diagnostics, "read_json_snapshot", lambda *a, **k: pytest.fail("unchecked read")
+    )
     source = EvidenceSource(root)
     with pytest.raises(DiagnosticPublicationError, match="escapes diagnostics root"):
         if kind == "trtexec":
@@ -160,8 +163,8 @@ def test_unhashed_sqlite_sidecars_are_rejected_before_open(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("checks", [None, {}, [], {"frame_count": 1}, {"packets": False}])
-def test_nsight_requires_nonempty_boolean_checks(tmp_path, monkeypatch, checks):
-    _, workload_id, variant = publish_diagnostics.NSIGHT_WORKLOAD
+def test_nsight_requires_nonempty_boolean_checks(tmp_path, checks):
+    base, workload_id, variant = publish_diagnostics.NSIGHT_WORKLOAD
     manifest = {
         "document_type": "nsight-diagnostic",
         "scope": "diagnostic",
@@ -173,6 +176,6 @@ def test_nsight_requires_nonempty_boolean_checks(tmp_path, monkeypatch, checks):
         "benchmark_contract_version": 2,
         "profile": {"returncode": 0, "output_validation": {"valid": True, "checks": checks}},
     }
-    monkeypatch.setattr(publish_diagnostics, "_load", lambda _: manifest)
+    write_json(tmp_path / "nsight" / f"{base}-{variant}" / "manifest.json", manifest)
     with pytest.raises(DiagnosticPublicationError, match="Nsight output checks"):
         publish_diagnostics._compact_nsight(EvidenceSource(tmp_path), {}, "")
