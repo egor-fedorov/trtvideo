@@ -240,16 +240,18 @@ def decision(
         raise ValueError("Incomplete SDR pairs")
     memory = {arm: median(values) for arm, values in peaks.items()}
     positive = sum(gain > 0 for gain in gains)
+    cold_delta = median(cold)
+    fps_gain = median(gains)
     return {
         "paired_cold_delta_ms": cold,
-        "median_cold_delta_ms": median(cold),
+        "median_cold_delta_ms": cold_delta,
         "paired_fps_gain_pct": gains,
-        "median_paired_fps_gain_pct": median(gains),
+        "median_paired_fps_gain_pct": fps_gain,
         "positive_pairs": positive,
         "median_peak_process_mib": memory,
         "passed": (
-            median(cold) <= THRESHOLDS["max_median_cold_delta_ms"]
-            and median(gains) >= THRESHOLDS["min_median_paired_fps_gain_pct"]
+            cold_delta <= THRESHOLDS["max_median_cold_delta_ms"]
+            and fps_gain >= THRESHOLDS["min_median_paired_fps_gain_pct"]
             and positive >= THRESHOLDS["min_positive_pairs"]
             and memory[FUSED] < memory[CONTROL]
         ),
@@ -326,10 +328,13 @@ def run_series(nv: ModuleType, engine: Path, dest: Path, packages: dict[str, str
             if hashes.setdefault(frames, row["output_sha256"]) != row["output_sha256"]:
                 raise ValueError(f"Output mismatch: {work}")
             rows[arm] = row
+        fused_ns = rows[FUSED]["wall_ns"]
+        delta_ns = fused_ns - rows[CONTROL]["wall_ns"]
         if phase == "cold":
-            cold.append((rows[FUSED]["wall_ns"] - rows[CONTROL]["wall_ns"]) / 1e6)
+            cold.append(delta_ns / 1e6)
         elif phase == "long":
-            gains.append(100 * (rows[FUSED]["fps"] / rows[CONTROL]["fps"] - 1))
+            # Equal frame counts cancel. Use the raw times, not displayed FPS.
+            gains.append(-100 * delta_ns / fused_ns)
             for arm in order:
                 peaks[arm].append(rows[arm]["peak_process_mib"])
     if sources(engine) != identity:

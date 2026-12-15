@@ -174,6 +174,7 @@ def test_wrong_backend_rejects_an_otherwise_successful_child(tmp_path, monkeypat
     ("delay", "gains", "peak", "passed"),
     [
         (100, [0, 1, 1, 1], 99, True),
+        (100.000001, [0, 1, 1, 1], 99, False),
         (101, [0, 1, 1, 1], 99, False),
         (100, [0, 0, 3, 3], 99, False),
         (100, [0, 0.9, 1, 3], 99, False),
@@ -187,9 +188,9 @@ def test_thresholds_apply_to_complete_pairs_only(delay, gains, peak, passed):
         ab.decision([delay] * 3, gains, memory)
 
 
-@pytest.mark.parametrize("mismatch", [None, "output", "source"])
+@pytest.mark.parametrize("scenario", ["pass", "below_threshold", "output", "source"])
 def test_protocol_precedes_trials_and_decision_requires_matching_evidence(
-    tmp_path, monkeypatch, mismatch
+    tmp_path, monkeypatch, scenario
 ):
     dest = tmp_path / "ab"
     nv = Mock()
@@ -209,21 +210,26 @@ def test_protocol_precedes_trials_and_decision_requires_matching_evidence(
         assert (dest / "protocol.json").is_file()
         calls.append((frames, arm, cache))
         fused = arm == ab.FUSED
+        if frames == 1000:
+            control_ns = 10_099_999_999 if scenario == "below_threshold" else 10_100_000_000
+            wall_ns = 10_000_000_000 if fused else control_ns
+        else:
+            wall_ns = 10_000_000 if fused else 9_000_000
         return {
-            "output_sha256": "other" if mismatch == "output" and fused else str(frames),
-            "processor_sha256": "changed" if mismatch == "source" and fused else "source",
+            "output_sha256": "other" if scenario == "output" and fused else str(frames),
+            "processor_sha256": "changed" if scenario == "source" and fused else "source",
             "peak_process_mib": 80 if fused else 100,
-            "wall_ns": 10_000_000 if fused else 9_000_000,
-            "fps": 102 if fused else 100,
+            "wall_ns": wall_ns,
+            "fps": round(frames * 1e9 / wall_ns, 2),
         }
 
     monkeypatch.setattr(ab, "trial", trial)
-    if mismatch:
+    if scenario in ("output", "source"):
         with pytest.raises(ValueError, match="Output mismatch|module changed"):
             ab.run(nv, tmp_path / "engine", dest)
         assert not (dest / "decision.json").exists()
         return
-    assert ab.run(nv, tmp_path / "engine", dest)
+    assert ab.run(nv, tmp_path / "engine", dest) is (scenario == "pass")
     protocol = json.loads((dest / "protocol.json").read_text())
     assert "uuid" not in protocol
     assert protocol["require_continuous_process_memory"] is True
@@ -237,6 +243,7 @@ def test_protocol_precedes_trials_and_decision_requires_matching_evidence(
     assert {cache for _, _, cache in calls[8:]} == {dest / "warm-cache"}
     result = json.loads((dest / "decision.json").read_text())
     assert result["median_cold_delta_ms"] == 1
-    assert result["median_paired_fps_gain_pct"] == pytest.approx(2)
+    assert result["median_paired_fps_gain_pct"] == (1 if scenario == "pass" else 0.99999999)
+    assert result["passed"] is (scenario == "pass")
     with pytest.raises(FileExistsError):
         ab.run(nv, tmp_path / "engine", dest)
