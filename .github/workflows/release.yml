@@ -51,6 +51,16 @@ jobs:
             echo "Released revision is not contained in origin/main." >&2
             exit 2
           }
+          # A reused runner may still have the event tag after it disappeared on origin.
+          git fetch --quiet --no-tags --no-recurse-submodules origin "refs/tags/$RELEASE_TAG" || {
+            echo "Cannot fetch release tag $RELEASE_TAG from origin." >&2
+            exit 2
+          }
+          remote_revision=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+          if [[ "$remote_revision" != "$GITHUB_SHA" ]]; then
+            echo "Release source mismatch: event=$GITHUB_SHA origin tag=$remote_revision" >&2
+            exit 2
+          fi
           status=$(git status --porcelain)
           if [[ -n "$status" ]]; then
             echo "Release checkout is dirty." >&2
@@ -118,7 +128,6 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-      artifact-metadata: write
     env:
       HAS_NGC_KEY: ${{ secrets.NGC_API_KEY != '' }}
 
@@ -313,11 +322,12 @@ jobs:
             command -v prepare-compatibility-input
             command -v build-engine
             if command -v benchmark-trtvideo; then echo "Unexpected benchmark command" >&2; exit 2; fi
-            python3 -c "import torch, spandrel, onnxruntime; print(torch.__version__)"
             test -f /usr/share/doc/trtvideo/LICENSE
             test -f /usr/share/doc/trtvideo/THIRD_PARTY_NOTICES.md
             test -f /usr/share/doc/trtvideo/LICENSING.md
+            test -f /opt/nvidia/entrypoint.d/30-container-license.txt
           '
+          docker run --rm -i "$reference" python3 -I - < .github/scripts/check-export-runtime.py
           docker run --rm "$reference" sh -ec '
             touch /tmp/model.pth
             trtvideo compatibility-check \

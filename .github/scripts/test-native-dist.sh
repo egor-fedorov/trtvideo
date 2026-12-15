@@ -27,5 +27,5 @@ venv/bin/python -B "$root/tests/gpu/check_native_wheel.py" -v
 uv pip install --no-config --default-index https://pypi.org/simple --torch-backend cpu \
     --python venv/bin/python "${wheels[0]}[demo]"
 uv pip check --python venv/bin/python
-venv/bin/python -I -c 'import torch, torchvision, spandrel, onnxruntime; assert torch.version.cuda is None; assert torchvision.__version__.endswith("+cpu")'
+venv/bin/python -I "$root/.github/scripts/check-export-runtime.py"
 venv/bin/python -B "$root/tests/gpu/check_native_wheel.py" NativeWheelTest.test_installed_gpu_profile -v

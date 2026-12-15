@@ -6,14 +6,21 @@
 
 import hashlib
 import os
+import runpy
+import shlex
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/release.yml"
 JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
 TAG = "v1.2.3"
 
@@ -35,7 +42,9 @@ class SourceTest(unittest.TestCase):
         self.git("commit", "--allow-empty", "-qm", "Release")
         self.revision = self.git("rev-parse", "HEAD")
         self.git("tag", TAG)
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("init", "--bare", "-q", "../origin.git")
+        self.git("remote", "add", "origin", "../origin.git")
+        self.git("push", "-q", "origin", "main", f"refs/tags/{TAG}")
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
@@ -81,10 +90,24 @@ class SourceTest(unittest.TestCase):
     def test_annotated_tag_and_older_commit_on_main(self):
         self.git("tag", "-fa", TAG, "-m", "Annotated")
         self.git("commit", "--allow-empty", "-qm", "Next")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("push", "-q", "origin", "main", f"+refs/tags/{TAG}")
         self.git("checkout", "-q", "--detach", self.revision)
         self.verify("prepare")
         self.verify("publish")
+
+    def test_deleted_remote_tag_rejects_retry_with_stale_local_tag(self):
+        self.verify("prepare")
+        self.git("push", "-q", "origin", f":refs/tags/{TAG}", f"HEAD:refs/heads/{TAG}")
+        self.assertEqual(self.git("rev-parse", f"refs/tags/{TAG}"), self.revision)
+        self.verify("publish", error="Cannot fetch release tag")
+
+    def test_retargeted_remote_tag_rejects_retry_with_stale_local_tag(self):
+        self.verify("prepare")
+        self.git("commit", "--allow-empty", "-qm", "Moved")
+        self.git("push", "-q", "origin", "main", f"+HEAD:refs/tags/{TAG}")
+        self.git("checkout", "-q", "--detach", self.revision)
+        self.assertEqual(self.git("rev-parse", f"refs/tags/{TAG}"), self.revision)
+        self.verify("publish", error="source mismatch")
 
     def test_tag_moved_between_jobs_even_with_same_named_branch(self):
         self.verify("prepare")
@@ -134,6 +157,36 @@ class SourceTest(unittest.TestCase):
                     capture_output=True,
                 )
                 self.assertEqual(result.returncode == 0, valid, result.stderr)
+
+
+class ExportRuntimeTest(unittest.TestCase):
+    def test_cpu_install_example_matches_export_pins(self):
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+        pins = [
+            req.split(";")[0] for req in project["optional-dependencies"]["export"] if "+cpu" in req
+        ]
+        docs = (ROOT / "docs/TESTING.md").read_text().splitlines()
+        command = next(line for line in docs if "https://download.pytorch.org/whl/cpu" in line)
+        self.assertCountEqual([arg for arg in shlex.split(command) if "+cpu" in arg], pins)
+
+    def test_rejects_cuda_runtime_and_wrong_wheel_variants(self):
+        for cuda, torch, vision, package in (
+            ("13.5", "1+cpu", "1+cpu", "torch"),
+            (None, "1+cu135", "1+cpu", "torch"),
+            (None, "1+cpu", "1+cu135", "torchvision"),
+        ):
+            modules = {
+                "torch": SimpleNamespace(__version__=torch, version=SimpleNamespace(cuda=cuda)),
+                "torchvision": SimpleNamespace(__version__=vision),
+                "spandrel": SimpleNamespace(__name__="spandrel"),
+                "onnxruntime": SimpleNamespace(__name__="onnxruntime"),
+            }
+            with (
+                self.subTest(cuda=cuda, torch=torch, torchvision=vision),
+                patch.dict(sys.modules, modules),
+                self.assertRaisesRegex(SystemExit, f"CPU-only {package} build"),
+            ):
+                runpy.run_path(str(ROOT / ".github/scripts/check-export-runtime.py"))
 
 
 class DistributionTest(unittest.TestCase):
