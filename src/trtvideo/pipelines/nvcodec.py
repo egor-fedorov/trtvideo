@@ -33,7 +33,7 @@ from trtvideo.video.color import ColorContractError, ColorTags, SdrColorContract
 from trtvideo.video.hdr import HLG, HdrContract, hdr_contract
 from trtvideo.video.hevc_hdr import StaticHdr, inspect_hdr
 from trtvideo.video.metadata import VideoMetadata
-from trtvideo.video.nvcodec.bitrate import auto_bitrate_from_source
+from trtvideo.video.nvcodec.bitrate import MAX_NVENC_BITRATE_BPS, auto_bitrate_from_source
 from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
 from trtvideo.video.nvcodec.encoder import (
     NvencCbrContract,
@@ -251,9 +251,10 @@ class NvcodecPipeline:
                     skip_warmup=self.config.warmup_frames,
                 )
 
+            bitrate = self._resolve_bitrate(runtime)
             self._setup_decoder()
             self._lifecycle.mark_phase("decoder_initialized")
-            self._setup_encoder()
+            self._setup_encoder(bitrate)
             self._lifecycle.mark_phase("encoder_initialized")
 
             if self._total_frames is None:
@@ -336,7 +337,7 @@ class NvcodecPipeline:
             output_color_type=nvc.OutputColorType.NATIVE,
         )
 
-    def _setup_encoder(self) -> None:
+    def _setup_encoder(self, bitrate: int) -> None:
         import PyNvVideoCodec as nvc
 
         runtime = self._runtime()
@@ -359,7 +360,6 @@ class NvcodecPipeline:
             if self._lifecycle.enabled:
                 self._lifecycle.sdr_conversion = sdr_conversion(self._frame_processor)
             self._log(f"SDR color conversion: {self._frame_processor.backend}")
-        bitrate = self._resolve_bitrate(runtime)
         try:
             encoder_fps = format_nvenc_fps(info.fps_str)
             gop_size = gop_size_for_one_second(info.fps_str)
@@ -425,6 +425,12 @@ class NvcodecPipeline:
                 output_fps=info.fps,
             )
             source = "video stream" if info.video_bit_rate else "container"
+            if not 1 <= bitrate <= MAX_NVENC_BITRATE_BPS:
+                raise PipelineError(
+                    f"Automatic NVENC bitrate from {source} ({bitrate} bps) is outside "
+                    f"1..{MAX_NVENC_BITRATE_BPS} bps for the two-second VBV buffer. "
+                    "Pass --bitrate-mbps explicitly."
+                )
             self._log(
                 "NVENC bitrate auto: "
                 f"source={source_bitrate / 1e6:.1f} Mbps ({source}), "

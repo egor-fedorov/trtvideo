@@ -1,6 +1,9 @@
 """NVENC target-bitrate estimation."""
 
 AUTO_BITRATE_COMPLEXITY_EXPONENT = 0.6
+# NVENC's VBV buffer size is an unsigned 32-bit count of bits.
+VBV_SECONDS = 2
+MAX_NVENC_BITRATE_BPS = (2**32 - 1) // VBV_SECONDS
 
 
 def auto_bitrate_from_source(

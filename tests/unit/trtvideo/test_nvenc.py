@@ -78,9 +78,14 @@ def test_nvenc_cbr_contract_serializes_all_comparative_fields() -> None:
     }
 
 
+def test_largest_two_second_vbv_fits_unsigned_32_bits() -> None:
+    contract = NvencCbrContract(bitrate_bps=2**31 - 1, gop_frames=24)
+    assert contract.pynvcodec_options()["vbvbufsize"] == 2**32 - 2
+
+
 @pytest.mark.parametrize(
     ("bitrate", "gop", "codec"),
-    [(0, 24, "h264"), (1, 0, "h264"), (1, 24, "av1")],
+    [(0, 24, "h264"), (2**31, 24, "h264"), (1, 0, "h264"), (1, 24, "av1")],
 )
 def test_nvenc_cbr_contract_rejects_invalid_values(
     bitrate: int,

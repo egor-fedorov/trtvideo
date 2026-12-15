@@ -87,8 +87,8 @@ class VideoTimestampsTest(unittest.TestCase):
 
     def test_completed_pipeline_does_not_keep_gpu_sessions_alive(self):
         class ObservedPipeline(NvcodecPipeline):
-            def _setup_encoder(self):
-                super()._setup_encoder()
+            def _setup_encoder(self, bitrate):
+                super()._setup_encoder(bitrate)
                 self.sessions = {
                     "decoder": weakref.ref(self._decoder_instance()),
                     "encoder": weakref.ref(self._encoder_instance()),
