@@ -161,7 +161,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> No
         "--size",
         action="append",
         default=[],
-        help="Target input size WIDTHxHEIGHT. Can be repeated. Default: 1280x720 and 1920x1080.",
+        help=(
+            "Target input size WIDTHxHEIGHT. Can be repeated. Defaults: 1280x720 and "
+            "1920x1080, subject to fixed dimensions and shared ONNX symbols."
+        ),
     )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
@@ -177,11 +180,12 @@ def _check_graph(path: Path) -> None:
     import onnx
 
     try:
-        # A structural check alone accepts e.g. an Identity declared as a 2x upscaler.
         onnx.checker.check_model(str(path), full_check=True)
+        model = onnx.load(path, load_external_data=False)
+        # full_check does not propagate Shape values into Reshape or Resize.
+        onnx.shape_inference.infer_shapes(model, strict_mode=True, data_prop=True)
     except (onnx.checker.ValidationError, onnx.shape_inference.InferenceError) as exc:
         raise OnnxBundleError(f"ONNX validation failed for {path.name}: {exc}") from exc
-    model = onnx.load(path, load_external_data=False)
     if any(op.domain not in ("", "ai.onnx") for op in model.opset_import):
         print(
             "WARNING: ONNX cannot verify all custom operator shapes; "

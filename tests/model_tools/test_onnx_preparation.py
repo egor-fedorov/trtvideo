@@ -1,0 +1,75 @@
+"""Exercise prepared shapes with the real FP16 converter and CPU ONNX Runtime."""
+
+import numpy as np
+import onnx
+import onnxruntime as ort
+import pytest
+
+from tests.integration.onnx_fixtures import shape_preserving_model
+from trtvideo.cli import prepare_onnx
+from trtvideo.models.onnx_bundle import inspect_onnx_bundle
+from trtvideo.models.onnx_preparation import preparation_path, read_preparation
+
+
+@pytest.mark.parametrize("op", ["Reshape", "Resize"])
+@pytest.mark.parametrize("precision", ["fp32", "fp16"])
+def test_computed_size_matches_execution(tmp_path, op, precision):
+    source = shape_preserving_model(tmp_path, op)
+    out = tmp_path / "out"
+    args = [
+        str(source),
+        "--output-dir",
+        str(out),
+        "--size",
+        "64x48",
+        "--precision",
+        precision,
+        "--scale",
+    ]
+    prepare_onnx.main([*args, "1"])
+    (graph,) = out.glob("*.onnx")
+    receipt = read_preparation(graph, inspect_onnx_bundle(graph).identity())
+    assert receipt is not None and receipt["scale"] == 1
+    assert receipt["precision"] == precision
+    session_options = ort.SessionOptions()
+    session_options.intra_op_num_threads = 1
+    session = ort.InferenceSession(str(graph), session_options, providers=["CPUExecutionProvider"])
+    (result,) = session.run(None, {"x": np.ones((1, 3, 48, 64), np.float32)})
+    assert result.shape == tuple(session.get_outputs()[0].shape) == (1, 3, 48, 64)
+    np.testing.assert_array_equal(result, 0.5)
+
+    before = graph.read_bytes(), preparation_path(graph).read_bytes()
+    with pytest.raises(SystemExit, match="ONNX validation failed"):
+        prepare_onnx.main([*args, "2"])
+    assert before == (graph.read_bytes(), preparation_path(graph).read_bytes())
+
+
+def test_preparation_checks_the_converted_graph_before_publication(tmp_path, monkeypatch):
+    source = shape_preserving_model(tmp_path, "Reshape")
+    out = tmp_path / "out"
+    convert = prepare_onnx.convert_to_mixed_precision
+
+    def wrong_height(src, dst):
+        convert(src, dst)
+        converted = onnx.load(dst)
+        # Leave no cached intermediate shape to contradict the final Cast directly.
+        del converted.graph.value_info[:]
+        converted.graph.output[0].type.tensor_type.shape.dim[2].dim_value = 128
+        onnx.save(converted, dst)
+
+    monkeypatch.setattr(prepare_onnx, "convert_to_mixed_precision", wrong_height)
+    with pytest.raises(SystemExit, match="ONNX validation failed"):
+        prepare_onnx.main(
+            [
+                str(source),
+                "--output-dir",
+                str(out),
+                "--size",
+                "64x64",
+                "--precision",
+                "fp16",
+                "--scale",
+                "1",
+            ]
+        )
+    assert not list(out.iterdir())
