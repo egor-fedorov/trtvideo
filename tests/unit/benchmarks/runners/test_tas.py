@@ -33,6 +33,7 @@ RUNTIME = {
     "tensorrt": "11.0.0",
     "nelux": "0.9.0",
     "ffmpeg": "ffmpeg version test",
+    "ffmpeg_sha256": "f" * 64,
 }
 
 
@@ -237,6 +238,7 @@ def test_tas_runtime_evidence_retains_actual_runtime_versions(tmp_path) -> None:
         ({"runtime": None}, "version object"),
         ({"runtime": {**RUNTIME, "nelux": "unknown"}}, "nelux version"),
         ({"runtime": {**RUNTIME, "tensorrt": "different"}}, "tensorrt differs"),
+        ({"runtime": {**RUNTIME, "ffmpeg_sha256": "0" * 64}}, "ffmpeg_sha256 differs"),
     ],
 )
 def test_tas_runtime_evidence_rejects_fallback_rebuild_or_incomplete_provenance(
@@ -317,7 +319,6 @@ def suite(tmp_path, monkeypatch, implementation):
         lambda *_args, **_kwargs: {"valid": True, "errors": [], "power": {"limit_w": 350}},
     )
     monkeypatch.setattr(tas_suite, "collect_environment", lambda _gpu: {})
-    monkeypatch.setattr(tas_suite, "adapter_sha256", lambda: "d" * 64)
     monkeypatch.setenv("TRTVIDEO_IMAGE_ID", "sha256:test")
     monkeypatch.setenv("TRTVIDEO_BUILD_REVISION", "clean-test-revision")
     monkeypatch.setenv("TRTVIDEO_BUILD_DIRTY", "0")
@@ -350,6 +351,7 @@ def suite(tmp_path, monkeypatch, implementation):
             "bitrate_validation": True,
             "encoder": encoder,
         },
+        adapter_sha256="d" * 64,
         runtime_versions=RUNTIME,
         command=lambda path, frames: command_spec(["tas-test", str(path), str(frames)]),
     )

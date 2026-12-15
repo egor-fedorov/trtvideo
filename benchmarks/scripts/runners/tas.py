@@ -215,6 +215,7 @@ def main() -> None:
             gpu_id=args.gpu_id,
             profile=profile,
             implementation_parameters=suite_implementation_parameters(parameters),
+            adapter_sha256=sidecar["adapter_sha256"],
             runtime_versions=sidecar["runtime"],
             command=lambda path, frames: build_tas_command(
                 args, manifest, output_path=path, frames=frames, profile=profile

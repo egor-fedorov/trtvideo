@@ -43,7 +43,15 @@ def upstream(tmp_path, monkeypatch):
         ]
     )
     write_json(args.encoder_contract, NvencCbrContract(35_000_000, 24).as_dict())
-    write_json(Path(f"{args.engine}.json"), {"engine_sha256": "e" * 64, "model_sha256": "c" * 64})
+    write_json(
+        Path(f"{args.engine}.json"),
+        {
+            "engine_sha256": "e" * 64,
+            "model_sha256": "c" * 64,
+            "adapter_sha256": "a" * 64,
+            "runtime": {"ffmpeg_sha256": "f" * 64, "torch": "build-time"},
+        },
+    )
     state = SimpleNamespace(
         scenario="valid",
         args=args,
@@ -137,7 +145,10 @@ def upstream(tmp_path, monkeypatch):
         DependencyChecker=type("Checker", (), {"ensureDependencies": lambda _self: False}),
         installDependencies=lambda: pytest.fail("installation must never be executed"),
     )
-    ffmpeg = SimpleNamespace(getFFMPEG=lambda: pytest.fail("download must never be executed"))
+    ffmpeg = SimpleNamespace(
+        getFFMPEG=lambda: pytest.fail("download must never be executed"),
+        FFMPEG_AV_VERSION_INFO="observed FFmpeg",
+    )
     for name, module in {
         "src.io.ffmpegSettings": buffers,
         "src.upscale.tensorrt": SimpleNamespace(UniversalTensorRT=Model),
@@ -146,8 +157,6 @@ def upstream(tmp_path, monkeypatch):
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(process, "load_upstream", lambda _gpu: native_module)
-    monkeypatch.setattr(process, "adapter_sha256", lambda: "a" * 64)
-    monkeypatch.setattr(process, "runtime_identity", lambda: {"tensorrt": "test"})
     monkeypatch.setattr(process.importlib.metadata, "version", lambda _name: "test")
 
     def pin(_engine, _onnx, evidence, *, patches):
@@ -180,6 +189,19 @@ def upstream(tmp_path, monkeypatch):
     state.dependencies = dependencies
     state.ffmpeg = ffmpeg
     return state
+
+
+def test_timed_adapter_observes_versions_without_hashing_static_files(upstream, monkeypatch):
+    def forbidden(*args):
+        pytest.fail("file hashing must be outside the timed child")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr("benchmarks.scripts.runners.tas_runtime.sha256_file", forbidden)
+    evidence = process.run(upstream.args)
+    assert evidence["adapter_sha256"] == "a" * 64
+    assert evidence["runtime"]["ffmpeg_sha256"] == "f" * 64
+    assert evidence["runtime"]["ffmpeg"] == "observed FFmpeg"
+    assert evidence["runtime"]["torch"] == "test"
 
 
 def test_native_arguments_keep_full_video_static_fp32_execution(upstream) -> None:

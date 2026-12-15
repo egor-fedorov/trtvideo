@@ -145,10 +145,12 @@ def validate_tas_engine_contract(
         raise EngineContractError("TAS engine is missing FFmpeg provenance")
     if re.fullmatch(r"[0-9a-f]{64}", str(sidecar.get("adapter_sha256", ""))) is None:
         raise EngineContractError("TAS engine is missing adapter SHA256 provenance")
-    from benchmarks.scripts.runners.tas_runtime import adapter_sha256
+    from benchmarks.scripts.runners.tas_runtime import adapter_sha256, ffmpeg_sha256
 
     if sidecar["adapter_sha256"] != adapter_sha256():
         raise EngineContractError("TAS engine adapter SHA256 changed; rebuild the engine")
+    if runtime.get("ffmpeg_sha256") != ffmpeg_sha256():
+        raise EngineContractError("TAS engine FFmpeg SHA256 missing or changed; rebuild the engine")
 
     builder_base_image = sidecar.get("builder_base_image")
     runtime_base_image = os.environ.get("TRTVIDEO_BASE_IMAGE")

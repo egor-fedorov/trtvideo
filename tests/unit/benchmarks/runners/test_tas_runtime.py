@@ -163,7 +163,8 @@ def test_build_engine_passes_static_fp32_contract_to_native_builder(native, monk
 
     native.handler.tensorRTEngineCreator = create
     monkeypatch.setattr(runtime, "load_upstream", lambda gpu_id: calls.append(gpu_id))
-    monkeypatch.setattr(runtime, "runtime_identity", lambda: {"tensorrt": "11", "torch": "test"})
+    monkeypatch.setattr(runtime, "runtime_versions", lambda: {"tensorrt": "11", "torch": "test"})
+    monkeypatch.setattr(runtime, "ffmpeg_sha256", lambda: "f" * 64)
     monkeypatch.setattr(runtime, "adapter_sha256", lambda: "a" * 64)
     sidecar = runtime.build_engine(native.onnx, native.path, 6, 4, 2)
     assert calls == [
@@ -181,6 +182,7 @@ def test_build_engine_passes_static_fp32_contract_to_native_builder(native, monk
     assert sidecar["io_precision"] == "fp32"
     assert sidecar["input_profile"] is None
     assert sidecar["builder"] == "tas-native"
+    assert sidecar["runtime"]["ffmpeg_sha256"] == "f" * 64
     assert sidecar["engine_sha256"] == sha256_file(native.path)
     assert sidecar["model_sha256"] == sha256_file(native.onnx)
 
