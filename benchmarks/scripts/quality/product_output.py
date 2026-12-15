@@ -288,6 +288,8 @@ def investigate_luma_mismatch(error: LumaMismatch, *, root: Path, directory: Pat
     try:
         paths = []
         for record in error.outputs:
+            if not isinstance(record, dict):
+                raise ProductOutputError("Missing or invalid measured MP4 record")
             path = artifact_path(root.resolve(), record.get("path"), label="Measured MP4")
             if not path.is_file() or sha256_file(path) != record.get("sha256"):
                 raise ProductOutputError(f"Missing or changed measured MP4: {path}")

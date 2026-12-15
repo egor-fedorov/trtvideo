@@ -27,7 +27,7 @@ class LumaMismatch(ManifestContractError):
         )
         self.differences = differences
         self.frames = frames
-        self.outputs = (reference["measured"]["output"], other["measured"]["output"])
+        self.outputs = (reference["measured"].get("output"), other["measured"].get("output"))
 
 
 def valid_fingerprints(values: object, frames: int) -> TypeGuard[list[str]]:

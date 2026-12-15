@@ -101,6 +101,8 @@ def probe_output(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str 
         "error",
         "-xerror",
         "-nostats",
+        "-threads:v",
+        "1",
         "-i",
         str(path),
         "-map",

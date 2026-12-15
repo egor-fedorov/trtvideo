@@ -146,6 +146,8 @@ def _run_until(
                 f"{step.implementation} round {step.round_index} failed; "
                 f"see {campaign_dir / step.manifest_path.parent}"
             )
+        # Campaign-wide luma comparisons only use the measured video.
+        (campaign_dir / step.manifest_path.with_name("warmup.mp4")).unlink(missing_ok=True)
         completed.append(event)
     return completed
 

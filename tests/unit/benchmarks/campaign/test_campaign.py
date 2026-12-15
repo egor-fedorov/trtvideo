@@ -1409,6 +1409,8 @@ def test_campaign_coordinator_records_actual_rotation(
     def round_run(implementation, round_index):
         path = campaign_dir / implementation / f"round-{round_index:02d}" / "run-01/manifest.json"
         _write_json(path, {"status": "valid"})
+        path.with_name("warmup.mp4").touch()
+        path.with_name("output.mp4").touch()
         return 0
 
     config = CampaignConfig.create(
@@ -1432,6 +1434,8 @@ def test_campaign_coordinator_records_actual_rotation(
         step.implementation for step in campaign_steps(3)
     ]
     assert all(event.status == "completed" for event in events)
+    assert not list(campaign_dir.rglob("warmup.mp4"))
+    assert len(list(campaign_dir.rglob("output.mp4"))) == len(events)
     config = json.loads((campaign_dir / CONFIG_NAME).read_text(encoding="utf-8"))
     assert config["execution_profile"] == "upstream-default"
     assert config["schema_version"] == 2
@@ -1443,6 +1447,28 @@ def test_campaign_coordinator_records_actual_rotation(
     output = capsys.readouterr().out
     assert "[campaign 1/9] trtvideo, round 1/3" in output
     assert "[campaign 9/9] vstrt, round 3/3" in output
+
+
+def test_campaign_keeps_failed_warmup_for_diagnosis(tmp_path):
+    def fail(implementation, round_index):
+        path = tmp_path / implementation / f"round-{round_index:02d}/run-01/manifest.json"
+        _write_json(path, {"status": "invalid"})
+        path.with_name("warmup.mp4").touch()
+        return 2
+
+    with pytest.raises(CampaignRunError, match="round 1 failed"):
+        run_campaign(
+            tmp_path,
+            config=CampaignConfig.create(
+                execution_profile="upstream-default",
+                implementation_arguments={"vstrt": "", "tas": ""},
+            ),
+            idle_seconds=0,
+            resume=False,
+            run_round=fail,
+            aggregate=lambda extra: pytest.fail("invalid campaign"),
+        )
+    assert (tmp_path / "trtvideo/round-01/run-01/warmup.mp4").exists()
 
 
 def test_campaign_coordinator_runs_extra_rounds_from_aggregate_status(

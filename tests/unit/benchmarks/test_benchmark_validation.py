@@ -9,9 +9,25 @@ from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
 from benchmarks.scripts.runtime.validation import (
     OutputContract,
     _final_frame_count,
+    probe_output,
     validate_output,
     validate_output_probe,
 )
+
+
+def test_luma_probe_limits_decoder_and_framehash_threads_separately(tmp_path, monkeypatch):
+    commands = []
+
+    def run(argv, **kwargs):
+        commands.append(argv)
+        return CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr("subprocess.run", run)
+    probe_output(tmp_path / "output.mp4")
+    ffmpeg = commands[0]
+    split = ffmpeg.index("-i")
+    for args in (ffmpeg[:split], ffmpeg[split + 2 :]):
+        assert args[args.index("-threads:v") + 1] == "1"
 
 
 @pytest.mark.parametrize(
