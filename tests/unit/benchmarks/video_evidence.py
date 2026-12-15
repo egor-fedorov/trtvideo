@@ -3,6 +3,8 @@
 import math
 from typing import Any
 
+from benchmarks.scripts.campaign.core import IMPLEMENTATIONS
+
 SDR_CONVERSION = {"backend": "fused-bt709-fp32", "fallback_reason": None, "nvrtc_version": "13.2"}
 
 
@@ -54,3 +56,110 @@ def telemetry(wall_sec: float = 1.0) -> dict[str, Any]:
         "memory": {"peak_delta_mib": 3000},
         "power": {"average_w": 240, "joules_per_frame": 24},
     }
+
+
+def tensors(preprocessing: bool, variant: str = "1080p") -> list[dict[str, Any]]:
+    h, w = (720, 1280) if variant == "720p" else (1080, 1920)
+    return [
+        {
+            "stage": stage,
+            "frame_index": index,
+            "status": "valid",
+            "errors": [],
+            "shape": [3, height, width],
+            "candidate_statistics": {"min": 0, "max": 1, "outside_unit_interval_fraction": 0},
+            "metrics": {
+                "elements": 3 * height * width,
+                "finite": True,
+                "exact": True,
+                "sha256_equal": True,
+                "rmse": 0,
+                "p99_abs": 0,
+                "psnr_db": None,
+            },
+        }
+        for index in (0, 499, 999)
+        for stage, height, width in (("input", h, w), ("output", 2 * h, 2 * w))
+        if stage == "input" or not preprocessing
+    ]
+
+
+def winner_reports(workload, variant, profiles, revision, captures):
+    assets = {"input_sha256": "i" * 64, "onnx_sha256": "o" * 64}
+    common = {
+        "workload_id": workload["id"],
+        "variant": variant,
+        "publishable": True,
+        "errors": [],
+    }
+    product = workload["quality"]["product_output"]
+    frames = workload["clip"]["frames"]
+    reports = {
+        "product_output": {
+            **common,
+            "document_type": "product-output-parity",
+            "assets": assets,
+            "status": "valid",
+            "frame_indices": product["frame_indices"],
+            "thresholds": product["thresholds"],
+            "reference": {"implementation": "trtvideo", "engine_sha256": "e" * 64},
+            "comparisons": [
+                {
+                    "implementation": IMPLEMENTATIONS[name],
+                    "engine_sha256": "e" * 64,
+                    "output_sha256": name * 16,
+                    "run_manifest_sha256": name * 16,
+                    "status": "valid",
+                    "metrics": {
+                        "psnr": {"exact": False, "average_db": 45, "frames": frames},
+                        "ssim": {"all": 0.99, "frames": frames},
+                    },
+                }
+                for name in profiles
+            ],
+        }
+    }
+    model = workload["quality"]["model_space"]
+    canonical = {"canonical_input_manifest_sha256": "a" * 64}
+    for kind in ("inference_parity", "preprocessing_diagnostic"):
+        gate = kind == "inference_parity"
+        status = "valid" if gate else "complete"
+
+        def capture(name):
+            return {
+                "implementation": IMPLEMENTATIONS[name],
+                "engine_sha256": "e" * 64,
+                "image": {"id": name, "repository_revision": revision, "source_dirty": "0"},
+                "capture_manifest_sha256": captures.get(name, "a" * 64),
+                "execution_profile": profiles.get(
+                    name,
+                    {
+                        "execution_profile": "tuned",
+                        "cuda_graph": False,
+                        "sdr_conversion": SDR_CONVERSION,
+                    },
+                ),
+            }
+
+        reports[kind] = {
+            **common,
+            "document_type": kind.replace("_", "-"),
+            "status": status,
+            "acceptance_gate": gate,
+            "contract_version": model["contract_version"],
+            "frame_indices": model["frame_indices"],
+            "execution_profile": "tuned",
+            "assets": {**assets, **canonical},
+            "thresholds": {"output": model["inference"]["output_thresholds"]},
+            "reference": capture("trtvideo"),
+            "comparisons": [
+                {
+                    **capture(name),
+                    **canonical,
+                    "status": status,
+                    "tensors": tensors(not gate, variant),
+                }
+                for name in profiles
+            ],
+        }
+    return reports

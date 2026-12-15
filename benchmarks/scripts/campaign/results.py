@@ -20,6 +20,7 @@ from benchmarks.scripts.contracts.manifest import (
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number
 from benchmarks.scripts.contracts.repeatability import verify_repeats
+from benchmarks.scripts.contracts.winner_quality import quality_requirements
 from benchmarks.scripts.runtime.lifecycle import median_detailed_phase_intervals
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
@@ -335,10 +336,7 @@ def _validate_common_contract(
             encoder.get("target_bitrate_bps"),
             output["bitrate_mbps"] * 1_000_000,
         )
-        shapes = {
-            "input": [3, clip["height"], clip["width"]],
-            "output": [3, output["height"], output["width"]],
-        }
+        quality = quality_requirements(workload, clip)
     except (WorkloadError, KeyError, TypeError) as exc:
         raise CampaignError(f"Invalid workload variant: {exc}") from exc
     for label, (actual, expected) in canonical_checks.items():
@@ -356,29 +354,7 @@ def _validate_common_contract(
         "frames": frames,
         "warmup_frames": warmup_frames,
         "benchmark_contract_version": contract_version,
-        "product_output_frames": workload.get("clip", {}).get("frames"),
-        "tensor_shapes": shapes,
-        "model_space_thresholds": workload.get("quality", {})
-        .get("model_space", {})
-        .get("inference", {})
-        .get("output_thresholds"),
-        "model_space_frame_indices": workload.get("quality", {})
-        .get("model_space", {})
-        .get("frame_indices"),
-        "model_space_contract_version": workload.get("quality", {})
-        .get("model_space", {})
-        .get("contract_version"),
-        "product_output_frame_indices": workload.get("quality", {})
-        .get("product_output", {})
-        .get("frame_indices"),
-        "product_output_thresholds": workload.get("quality", {})
-        .get("product_output", {})
-        .get("thresholds"),
-        "product_output_crop_names": [
-            crop.get("name")
-            for crop in workload.get("quality", {}).get("product_output", {}).get("crops", [])
-            if isinstance(crop, dict)
-        ],
+        **quality,
         "cpu_accounting": cpu_contract,
         "lifecycle_timing": lifecycle_contract,
         "sdr_conversion": conversion,

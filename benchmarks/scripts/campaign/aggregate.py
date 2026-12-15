@@ -32,15 +32,15 @@ from benchmarks.scripts.contracts.manifest import (
     validate_run_manifest,
 )
 from benchmarks.scripts.contracts.model_space import (
-    TensorComparisonExpectation,
-    TensorReportExpectation,
     validate_inference_report,
     validate_preprocessing_report,
 )
 from benchmarks.scripts.contracts.repeatability import LumaMismatch, verify_repeats
+from benchmarks.scripts.contracts.winner_quality import (
+    tensor_report_expectation,
+    validate_product_comparisons,
+)
 from benchmarks.scripts.quality.product_output import (
-    ProductOutputError,
-    ProductOutputThresholds,
     investigate_luma_mismatch,
 )
 from benchmarks.scripts.runtime.environment import (
@@ -86,45 +86,6 @@ def _load_rounds(
     return rounds, hashes
 
 
-def _tensor_report_expectation(contract: dict[str, Any]) -> TensorReportExpectation:
-    return TensorReportExpectation(
-        workload_id=contract["workload_id"],
-        variant=contract["variant"],
-        contract_version=contract["model_space_contract_version"],
-        input_sha256=contract["input_sha256"],
-        onnx_sha256=contract["onnx_sha256"],
-        comparisons=(
-            TensorComparisonExpectation(
-                implementation="vs-mlrt",
-                engine_sha256=contract["engine_hashes"]["vstrt"],
-                image_id=contract["image_ids"]["vstrt"],
-                repository_revision=contract["repository_revision"],
-                execution_profile=contract["execution_profiles"]["vstrt"],
-            ),
-            TensorComparisonExpectation(
-                implementation="TheAnimeScripter",
-                engine_sha256=contract["engine_hashes"]["tas"],
-                image_id=contract["image_ids"]["tas"],
-                repository_revision=contract["repository_revision"],
-                execution_profile=contract["execution_profiles"]["tas"],
-            ),
-        ),
-        execution_profile=contract["execution_profile"],
-        frame_indices=contract["model_space_frame_indices"],
-        tensor_shapes=contract["tensor_shapes"],
-        output_thresholds=contract["model_space_thresholds"],
-        reference_engine_sha256=contract["engine_hashes"]["trtvideo"],
-        reference_image_id=contract["image_ids"]["trtvideo"],
-        reference_revision=contract["repository_revision"],
-        reference_source_dirty="0",
-        reference_execution_profile={
-            "execution_profile": contract["execution_profile"],
-            "cuda_graph": False,
-            "sdr_conversion": contract["sdr_conversion"],
-        },
-    )
-
-
 def _validate_inference_report(
     path: Path,
     *,
@@ -134,7 +95,7 @@ def _validate_inference_report(
     report, digest = read_json_snapshot(path, error=CampaignError)
     validate_inference_report(
         report,
-        expectation=_tensor_report_expectation(contract),
+        expectation=tensor_report_expectation(contract),
     )
     return {
         "status": "valid",
@@ -153,7 +114,7 @@ def _validate_preprocessing_report(
     report, digest = read_json_snapshot(path, error=CampaignError)
     validate_preprocessing_report(
         report,
-        expectation=_tensor_report_expectation(contract),
+        expectation=tensor_report_expectation(contract),
     )
     return {
         "status": "complete",
@@ -253,40 +214,8 @@ def _validate_product_output_report(
     root: Path,
 ) -> dict[str, Any]:
     report, digest = read_json_snapshot(path, error=CampaignError)
-    checks = {
-        "document type": (report.get("document_type"), "product-output-parity"),
-        "status": (report.get("status"), "valid"),
-        "publishable": (report.get("publishable"), True),
-        "workload": (report.get("workload_id"), contract["workload_id"]),
-        "variant": (report.get("variant"), contract["variant"]),
-        "input SHA256": (
-            report.get("assets", {}).get("input_sha256"),
-            contract["input_sha256"],
-        ),
-        "ONNX SHA256": (
-            report.get("assets", {}).get("onnx_sha256"),
-            contract["onnx_sha256"],
-        ),
-        "frame indices": (
-            report.get("frame_indices"),
-            contract["product_output_frame_indices"],
-        ),
-        "thresholds": (
-            report.get("thresholds"),
-            contract["product_output_thresholds"],
-        ),
-        "reference engine": (
-            report.get("reference", {}).get("engine_sha256"),
-            contract["engine_hashes"]["trtvideo"],
-        ),
-    }
-    for label, (actual, expected) in checks.items():
-        if actual != expected:
-            raise CampaignError(f"Product-output report changed {label}")
-
-    reference = report.get("reference")
-    if not isinstance(reference, dict):
-        raise CampaignError("Product-output report has no reference")
+    by_implementation = validate_product_comparisons(report, contract)
+    reference = report["reference"]
     _validate_quality_run_manifest(
         reference,
         root=root,
@@ -296,33 +225,10 @@ def _validate_product_output_report(
         first_run=first_round["trtvideo"],
     )
 
-    comparisons = report.get("comparisons")
-    if not isinstance(comparisons, list):
-        raise CampaignError("Product-output report has no comparisons")
-    by_implementation = {
-        comparison.get("implementation"): comparison
-        for comparison in comparisons
-        if isinstance(comparison, dict)
-    }
-    expected_contracts = {
-        "vs-mlrt": ("vstrt", contract["engine_hashes"]["vstrt"]),
-        "TheAnimeScripter": ("tas", contract["engine_hashes"]["tas"]),
-    }
-    if set(by_implementation) != set(expected_contracts) or len(comparisons) != len(
-        expected_contracts
-    ):
-        raise CampaignError("Product-output report comparison set changed")
-    for implementation, (
-        campaign_implementation,
-        engine_sha256,
-    ) in expected_contracts.items():
-        comparison = by_implementation.get(implementation)
-        if not isinstance(comparison, dict):
-            raise CampaignError(f"Product-output report has no {implementation} comparison")
-        if comparison.get("status") != "valid":
-            raise CampaignError(f"Product-output report marks {implementation} as invalid")
-        if comparison.get("engine_sha256") != engine_sha256:
-            raise CampaignError(f"Product-output report changed {implementation} engine")
+    for campaign_implementation, implementation in IMPLEMENTATIONS.items():
+        if campaign_implementation == "trtvideo":
+            continue
+        comparison = by_implementation[implementation]
         _validate_quality_run_manifest(
             comparison,
             root=root,
@@ -331,17 +237,7 @@ def _validate_product_output_report(
             contract=contract,
             first_run=first_round[campaign_implementation],
         )
-        metrics = comparison.get("metrics")
-        if not isinstance(metrics, dict):
-            raise CampaignError(f"Product-output report has no {implementation} metrics")
-        try:
-            errors = ProductOutputThresholds.from_dict(
-                contract["product_output_thresholds"]
-            ).evaluate(metrics, frames=contract["product_output_frames"])
-        except ProductOutputError as exc:
-            raise CampaignError(f"Product-output {implementation}: {exc}") from exc
-        if errors or comparison.get("errors") or report.get("errors"):
-            raise CampaignError(f"Product-output {implementation} failed quality checks: {errors}")
+        metrics = comparison["metrics"]
         for metric_name in ("psnr", "ssim"):
             metric = metrics.get(metric_name)
             if not isinstance(metric, dict):

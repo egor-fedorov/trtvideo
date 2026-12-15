@@ -10,6 +10,7 @@ from benchmarks.scripts.contracts.winner_quality import (
     WINNER_QUALITY_TYPES,
     validate_selection,
     validate_winner_quality,
+    winner_contract,
 )
 from benchmarks.scripts.runtime.io import read_json_object, read_verified_json
 
@@ -47,6 +48,7 @@ def verify_matrix(
     *,
     root: Path,
     campaign_reports: dict[str, Path],
+    workload: dict[str, Any],
 ) -> dict[str, Any]:
     """Validate two final tuned resolution reports as one publication unit."""
     root = root.resolve()
@@ -99,9 +101,10 @@ def verify_matrix(
         if not isinstance(quality, dict):
             raise TunedMatrixError(f"{variant} full quality evidence is missing")
         quality_records = {}
-        tensor_quality_contract_version = campaign.get("parameters", {}).get(
-            "tensor_quality_contract_version"
-        )
+        try:
+            expected_quality = winner_contract(campaign, workload)
+        except ManifestContractError as exc:
+            raise TunedMatrixError(f"{variant}: {exc}") from exc
         for name in WINNER_QUALITY_TYPES:
             quality_path, quality_report = _verified_artifact(
                 root,
@@ -109,14 +112,7 @@ def verify_matrix(
                 label=f"{variant} {name}",
             )
             try:
-                validate_winner_quality(
-                    name,
-                    quality_report,
-                    workload_id=workload_id,
-                    variant=variant,
-                    tensor_version=tensor_quality_contract_version,
-                    sdr_conversion=campaign["parameters"].get("sdr_conversion"),
-                )
+                validate_winner_quality(name, quality_report, contract=expected_quality)
             except ManifestContractError as exc:
                 raise TunedMatrixError(f"{variant}: {exc}: {quality_path}") from exc
             quality_records[name] = {

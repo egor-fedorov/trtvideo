@@ -16,11 +16,13 @@ from benchmarks.scripts.contracts.manifest import (
     clean_build_flag,
     validate_video_measurement,
 )
+from benchmarks.scripts.contracts.numbers import is_finite_number
 from benchmarks.scripts.contracts.repeatability import verify_repeats
 from benchmarks.scripts.contracts.winner_quality import (
     WINNER_QUALITY_TYPES,
     validate_selection,
     validate_winner_quality,
+    winner_contract,
 )
 from benchmarks.scripts.runtime.io import (
     read_json_object,
@@ -374,12 +376,12 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
 
 
 def _optional_min(values: list[Any]) -> float | None:
-    numeric = [float(value) for value in values if isinstance(value, (int, float))]
+    numeric = [float(value) for value in values if is_finite_number(value)]
     return min(numeric) if numeric else None
 
 
 def _optional_max(values: list[Any]) -> float | None:
-    numeric = [float(value) for value in values if isinstance(value, (int, float))]
+    numeric = [float(value) for value in values if is_finite_number(value)]
     return max(numeric) if numeric else None
 
 
@@ -760,20 +762,17 @@ def _compact_workload(
         or campaign.get("variant") != variant
     ):
         raise PublicationError(f"Campaign is not publishable: {campaign_path}")
+    try:
+        expected_quality = winner_contract(campaign, workload)
+    except ManifestContractError as exc:
+        raise PublicationError(f"{exc}: {campaign_path}") from exc
     quality = {}
     for name in WINNER_QUALITY_TYPES:
         path, report = _verified_artifact(
             source, matrix_variant.get("quality", {}).get(name), label=name
         )
         try:
-            validate_winner_quality(
-                name,
-                report,
-                workload_id=workload_id,
-                variant=variant,
-                tensor_version=campaign["parameters"].get("tensor_quality_contract_version"),
-                sdr_conversion=campaign["parameters"].get("sdr_conversion"),
-            )
+            validate_winner_quality(name, report, contract=expected_quality)
         except ManifestContractError as exc:
             raise PublicationError(f"{exc}: {path}") from exc
         quality[name] = report
@@ -812,6 +811,12 @@ def _compact_workload(
         )
     rounds = _campaign_rounds(source, campaign_path, campaign, workload, workload_sha)
     records = matrix_variant["quality"]
+    try:
+        validate_selection(
+            selection, state, campaign, winners=matrix_variant.get("winners", {}), quality=records
+        )
+    except ManifestContractError as exc:
+        raise PublicationError(f"{selection_path}: {exc}") from exc
     compact = {
         "workload_id": selection["workload_id"],
         "workload": workload_name,
@@ -892,12 +897,6 @@ def _compact_workload(
             ],
         },
     }
-    try:
-        validate_selection(
-            selection, state, campaign, winners=matrix_variant.get("winners", {}), quality=records
-        )
-    except ManifestContractError as exc:
-        raise PublicationError(f"{selection_path}: {exc}") from exc
     identity = _output_identity(
         source, base, workload_name, variant, selection["winners"], product_report, inference_report
     )

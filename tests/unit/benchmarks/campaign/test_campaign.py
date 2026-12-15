@@ -32,7 +32,7 @@ from benchmarks.scripts.campaign.core import (
 from benchmarks.scripts.campaign.report import render_markdown
 from benchmarks.scripts.campaign.run import CampaignRunError, run_campaign
 from benchmarks.scripts.runtime.environment import sha256_file
-from tests.unit.benchmarks.video_evidence import SDR_CONVERSION, measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import SDR_CONVERSION, measured_stage, telemetry, tensors
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
@@ -251,30 +251,6 @@ def _campaign(
     return campaign_dir
 
 
-def _tensors(preprocessing):
-    return [
-        {
-            "stage": stage,
-            "frame_index": index,
-            "status": "valid",
-            "errors": [],
-            "shape": [3, height, width],
-            "metrics": {
-                "elements": 3 * height * width,
-                "finite": True,
-                "exact": True,
-                "sha256_equal": True,
-                "rmse": 0,
-                "p99_abs": 0,
-                "psnr_db": None,
-            },
-        }
-        for index in (0, 499, 999)
-        for stage, height, width in (("input", 1080, 1920), ("output", 2160, 3840))
-        if stage == "input" or not preprocessing
-    ]
-
-
 def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
     document_type = "preprocessing-diagnostic" if preprocessing else "inference-parity"
     status = "complete" if preprocessing else "valid"
@@ -316,7 +292,7 @@ def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
                 {
                     "implementation": "vs-mlrt",
                     "status": status,
-                    "tensors": _tensors(preprocessing),
+                    "tensors": tensors(preprocessing),
                     "capture_manifest_sha256": "b" * 64,
                     **({"canonical_input_manifest_sha256": "a" * 64} if not preprocessing else {}),
                     "engine_sha256": "shared-engine",
@@ -336,7 +312,7 @@ def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
                 {
                     "implementation": "TheAnimeScripter",
                     "status": status,
-                    "tensors": _tensors(preprocessing),
+                    "tensors": tensors(preprocessing),
                     "capture_manifest_sha256": "c" * 64,
                     **({"canonical_input_manifest_sha256": "a" * 64} if not preprocessing else {}),
                     "engine_sha256": "tas-engine",

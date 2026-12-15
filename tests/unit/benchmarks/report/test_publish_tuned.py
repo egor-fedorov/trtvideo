@@ -13,6 +13,8 @@ from benchmarks.scripts.report.publish_tuned import (
     PublicationError,
     _identity_interpretation,
     _intra_session_reproducibility,
+    _optional_max,
+    _optional_min,
     _run_observations,
     _tensor_set_digest,
     _workloads_for_source,
@@ -20,7 +22,12 @@ from benchmarks.scripts.report.publish_tuned import (
 )
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.matrix import verify_matrix
-from tests.unit.benchmarks.video_evidence import SDR_CONVERSION, measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import (
+    SDR_CONVERSION,
+    measured_stage,
+    telemetry,
+    winner_reports,
+)
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 
 
@@ -349,72 +356,33 @@ def tas_evidence(tmp_path: Path) -> EvidenceSource:
         )
         contract = json.loads(contract_path.read_text())
         quality_root = directory / "winner-quality/tas-nvdec-nelux__vstrt-s1-g0"
-        comparisons = []
-        inference_comparisons = []
+        captures = {}
         for name in ("vstrt", "tas"):
             capture_path = write_json(
                 quality_root / f"tensor-quality/inference/{name}/manifest.json",
                 {
-                    "implementation": name,
+                    "implementation": IMPLEMENTATIONS[name],
                     "artifacts": [{"stage": "output", "frame_index": 0, "sha256": name * 16}],
                 },
             )
-            inference_comparisons.append(
-                {
-                    "implementation": name,
-                    "status": "valid",
-                    "capture_manifest_sha256": artifact(source, capture_path)["sha256"],
-                    "tensors": [
-                        {
-                            "stage": "output",
-                            "metrics": {"p99_abs": 0.001, "rmse": 0.0001, "psnr_db": 60},
-                        }
-                    ],
-                }
-            )
-            comparisons.append(
-                {
-                    "implementation": name,
-                    "status": "valid",
-                    "output_sha256": name * 16,
-                    "run_manifest_sha256": name * 16,
-                    "metrics": {"psnr": {"average_db": 45, "frames": 1000}, "ssim": {"all": 0.99}},
-                }
-            )
-        product_path = write_json(
-            quality_root / "product-output/product-output-parity.json",
-            {
-                "document_type": "product-output-parity",
-                "errors": [],
-                "status": "valid",
-                "publishable": True,
-                "workload_id": workload_id,
-                "variant": variant,
-                "comparisons": comparisons,
-            },
+            captures[name] = artifact(source, capture_path)["sha256"]
+        reports = winner_reports(
+            workload,
+            variant,
+            {"vstrt": vstrt["execution_profile"], "tas": profile},
+            revision,
+            captures,
         )
-        tensor_paths = {}
-        for kind, status in (
-            ("inference-parity", "valid"),
-            ("preprocessing-diagnostic", "complete"),
-        ):
-            tensor_paths[kind] = write_json(
-                quality_root / f"tensor-quality/{kind}.json",
-                {
-                    "document_type": kind,
-                    "reference": {"execution_profile": {"sdr_conversion": SDR_CONVERSION}},
-                    "errors": [],
-                    "status": status,
-                    "publishable": True,
-                    "workload_id": workload_id,
-                    "variant": variant,
-                    "acceptance_gate": kind == "inference-parity",
-                    "comparisons": inference_comparisons if kind == "inference-parity" else [],
-                    "contract_version": 3,
-                    "frame_indices": [0, 499, 999],
-                    "thresholds": {},
-                },
+        product_path = write_json(
+            quality_root / "product-output/product-output-parity.json", reports["product_output"]
+        )
+        tensor_paths = {
+            report["document_type"]: write_json(
+                quality_root / f"tensor-quality/{report['document_type']}.json", report
             )
+            for name, report in reports.items()
+            if name != "product_output"
+        }
         selection = {
             "status": "valid",
             "workload_id": workload_id,
@@ -627,6 +595,86 @@ def publish(source: EvidenceSource) -> dict[str, Any]:
     return build_document(source, Path("benchmarks/implementations.json"))
 
 
+def test_optional_diagnostics_ignore_booleans_and_nonfinite_values():
+    values = [True, False, None, float("nan"), float("inf"), 0.3, 0.6]
+    assert _optional_min(values) == 0.3
+    assert _optional_max(values) == 0.6
+
+
+def replace_quality(source, kind, edit):
+    """Re-seal the complete report chain so only the contents can fail."""
+    matrix_path = source.root / "realesrgan_x2plus_madrid-matrix.json"
+    matrix = json.loads(matrix_path.read_bytes())
+    entry = matrix["variants"]["720p"]
+    path = source.resolve(entry["quality"][kind]["path"])
+    report = json.loads(path.read_bytes())
+    edit(report)
+    record = artifact(source, write_json(path.with_name("final.json"), report))
+    entry["quality"][kind] = record
+    campaign_path = source.resolve(entry["campaign"]["path"])
+    campaign = json.loads(campaign_path.read_bytes())
+    campaign["quality"][kind].update(report=record["path"], sha256=record["sha256"])
+    entry["campaign"] = artifact(source, write_json(campaign_path, campaign))
+    write_json(matrix_path, matrix)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("psnr.average_db", 1, "PSNR must"),
+        ("ssim.all", 0.1, "SSIM must"),
+        ("psnr.frames", 1, "frame count"),
+        ("ssim.frames", True, "frame count"),
+        ("psnr.average_db", None, "exact-match"),
+    ],
+)
+def test_resealed_product_quality_must_pass_workload_thresholds(tas_evidence, field, value, error):
+    def edit(report):
+        metric, key = field.split(".")
+        report["comparisons"][0]["metrics"][metric][key] = value
+
+    replace_quality(tas_evidence, "product_output", edit)
+    with pytest.raises(PublicationError, match=error):
+        publish(tas_evidence)
+
+
+def test_exact_product_match_has_null_psnr(tas_evidence):
+    def edit(report):
+        metrics = report["comparisons"][0]["metrics"]
+        metrics["psnr"].update(exact=True, average_db=None)
+        metrics["ssim"]["all"] = 1
+
+    replace_quality(tas_evidence, "product_output", edit)
+    assert publish(tas_evidence)["publishable"]
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("tensor", "rmse must"),
+        ("thresholds", "thresholds changed"),
+        ("duplicate", "comparison set changed"),
+        ("frames", "frame indices"),
+    ],
+)
+def test_resealed_inference_must_match_canonical_quality(tas_evidence, change, error):
+    def edit(report):
+        if change == "tensor":
+            report["comparisons"][0]["tensors"][1]["metrics"].update(
+                exact=False, rmse=1, psnr_db=60
+            )
+        elif change == "thresholds":
+            report["thresholds"]["output"]["rmse"] = 1
+        elif change == "duplicate":
+            report["comparisons"][1] = report["comparisons"][0]
+        else:
+            report["frame_indices"] = [0]
+
+    replace_quality(tas_evidence, "inference_parity", edit)
+    with pytest.raises(PublicationError, match=error):
+        publish(tas_evidence)
+
+
 def test_active_publication_retains_native_tas_metadata_and_selection(
     tas_evidence: EvidenceSource,
 ) -> None:
@@ -718,7 +766,14 @@ def test_publication_consumes_matrix_producer_evidence_contract(
                     "quality": entry["quality"],
                 },
             )
-        write_json(matrix_path, verify_matrix(root=tmp_path, campaign_reports=wrappers))
+        write_json(
+            matrix_path,
+            verify_matrix(
+                root=tmp_path,
+                campaign_reports=wrappers,
+                workload=json.loads(Path(f"benchmarks/workloads/{base}.json").read_text()),
+            ),
+        )
 
     document = publish(tas_evidence)
 
@@ -882,6 +937,7 @@ def test_candidate_resource_export_rejects_changed_tas_resource_summary(
     path = next(tas_evidence.root.glob("*/selection.json"))
     selection = json.loads(path.read_text())
     selection["candidates"][1]["median_cpu_cores"] += 1
+    selection["winners"]["tas"]["median_cpu_cores"] += 1
     write_json(path, selection)
     reseal_selection(tas_evidence, path.parent)
     with pytest.raises(PublicationError, match="median_cpu_cores changed"):
