@@ -76,6 +76,40 @@ def test_pipeline_import_without_site_packages():
     )
 
 
+@pytest.mark.parametrize("source", ["video_bit_rate", "container_bit_rate"])
+def test_auto_bitrate_rejects_vbv_overflow_before_opening_codecs(tmp_path, monkeypatch, source):
+    config = ProcessConfig(tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4")
+    pipeline = nvcodec.NvcodecPipeline(config)
+    pipeline._info = replace(INFO, **{source: 1_000_000_000})
+    runtime = SimpleNamespace(input_w=320, input_h=192, output_w=640, output_h=384)
+    monkeypatch.setitem(
+        sys.modules,
+        "trtvideo.runtime.cvcuda_tensorrt",
+        SimpleNamespace(CvcudaTensorRTRuntime=Mock(return_value=runtime)),
+    )
+    with (
+        patch.object(pipeline, "_setup_decoder") as decoder,
+        patch.object(pipeline, "_setup_encoder") as encoder,
+        pytest.raises(PipelineError, match=r"2297396709.*--bitrate-mbps"),
+    ):
+        pipeline._execute_pipeline(Mock(), None)
+    decoder.assert_not_called()
+    encoder.assert_not_called()
+
+
+@pytest.mark.parametrize("manual, expected", [(None, 2**31 - 1), (35.0, 35_000_000)])
+def test_auto_bitrate_accepts_limit_and_respects_override(tmp_path, manual, expected):
+    pipeline = nvcodec.NvcodecPipeline(
+        ProcessConfig(
+            tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4", bitrate_mbps=manual
+        )
+    )
+    pipeline._info = replace(INFO, video_bit_rate=2**31 - 1)
+    scale = 2 if manual else 1
+    runtime = SimpleNamespace(input_w=320, input_h=192, output_w=320 * scale, output_h=192 * scale)
+    assert pipeline._resolve_bitrate(runtime) == expected
+
+
 @pytest.mark.parametrize(
     "mode, surface, profile",
     [(None, "NV12", None), ("preserve", "P010", "main10"), ("tonemap", "NV12", None)],
@@ -106,7 +140,7 @@ def test_encoder_dispatch(tmp_path, monkeypatch, mode, surface, profile):
         patch.object(nvcodec, "HdrFrameProcessor") as hdr_processor,
         patch.object(nvcodec, "TimedVideoTrack"),
     ):
-        pipeline._setup_encoder()
+        pipeline._setup_encoder(pipeline._resolve_bitrate(runtime))
 
     if hdr:
         hdr_processor.assert_called_once_with(runtime, hdr, config.gpu_id, source_peak=1000)

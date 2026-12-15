@@ -133,8 +133,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   FFmpeg preflight uses a private directory and the same explicit muxer as
   the final output, so segmented formats cannot overwrite neighboring files.
 - H.264 and HEVC inputs with changing sequence parameters are rejected before
-  threaded decoding, including for `--max-frames`. SDR rejects unexpected NV12
-  geometry instead of guessing the UV plane offset.
+  threaded decoding, including for `--max-frames`. SDR and HDR reject unexpected
+  NV12 and P016 geometry instead of guessing the UV plane offset.
 - SDR output now signals centered chroma to match the existing 2×2 averaging
   filter. SDR input accepts left, center or unspecified chroma positions.
 - Limited-range BT.709 SDR with dense FP32 model inputs and outputs now uses
@@ -294,8 +294,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   their inputs and roll back both JSON and Markdown on publication errors.
 - Reject overlapping processing destinations, including hard links. Progress
   and lifecycle reports no longer truncate linked files. Native SDK warnings
-  go to stderr instead of corrupting JSON or JSONL on stdout. Invalid target
-  bitrates are rejected before GPU initialization.
+  go to stderr instead of corrupting JSON or JSONL on stdout. Invalid explicit
+  bitrates are rejected before GPU initialization. Automatic targets that do
+  not fit the two-second NVENC buffer are rejected before opening the codecs.
 - Container detection no longer bypasses the supported-platform check in `trtvideo doctor`.
 - Engine builds honor the same visible GPU index as processing and verify the
   GPU and runtime before reusing a builder timing cache.

@@ -8,6 +8,7 @@ from typing import Literal
 
 from trtvideo.artifacts import validate_destinations
 from trtvideo.video.hdr import HdrMode
+from trtvideo.video.nvcodec.bitrate import MAX_NVENC_BITRATE_BPS
 
 
 class PipelineError(RuntimeError):
@@ -46,9 +47,13 @@ class ProcessConfig:
             raise PipelineError("--warmup-frames must be non-negative")
         if self.log_interval <= 0:
             raise PipelineError("--log-interval must be greater than zero")
-        # NVENC stores the two-second VBV size in an unsigned 32-bit field.
-        if self.bitrate_mbps is not None and not 1 <= self.bitrate_mbps * 1_000_000 < 2**31:
-            raise PipelineError("--bitrate-mbps must specify a finite target of 1..2147483647 bps")
+        # Conversion to whole bits per second truncates the fractional part.
+        if self.bitrate_mbps is not None and not (
+            1 <= self.bitrate_mbps * 1_000_000 < MAX_NVENC_BITRATE_BPS + 1
+        ):
+            raise PipelineError(
+                f"--bitrate-mbps must specify a finite target of 1..{MAX_NVENC_BITRATE_BPS} bps"
+            )
         self.validate_outputs()
 
     def validate_outputs(self) -> None:

@@ -7,6 +7,7 @@ from fractions import Fraction
 from typing import Any, TypedDict
 
 from trtvideo.video.fps import parse_fps_fraction
+from trtvideo.video.nvcodec.bitrate import MAX_NVENC_BITRATE_BPS, VBV_SECONDS
 
 
 class NvencPacket(TypedDict):
@@ -44,8 +45,8 @@ class NvencCbrContract:
     codec: str = "h264"
 
     def __post_init__(self) -> None:
-        if self.bitrate_bps <= 0:
-            raise ValueError("NVENC bitrate must be greater than zero")
+        if not 1 <= self.bitrate_bps <= MAX_NVENC_BITRATE_BPS:
+            raise ValueError(f"NVENC bitrate must be in 1..{MAX_NVENC_BITRATE_BPS} bps")
         if self.gop_frames <= 0:
             raise ValueError("NVENC GOP must be greater than zero")
         if self.codec not in {"h264", "hevc"}:
@@ -54,7 +55,7 @@ class NvencCbrContract:
     @property
     def vbv_buffer_bits(self) -> int:
         """Use a two-second VBV buffer at the target bitrate."""
-        return self.bitrate_bps * 2
+        return self.bitrate_bps * VBV_SECONDS
 
     @property
     def vbv_initial_delay_bits(self) -> int:

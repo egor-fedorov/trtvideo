@@ -59,10 +59,11 @@ def check_sequence(
     sps = None
     with (
         TemporaryFile() as errors,
-        subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process,
+        # SPS units can be minutes apart. Do not buffer until a 64 KiB read fills.
+        subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, bufsize=0) as process,
     ):
         assert process.stdout is not None
-        with process.stdout:
+        try:
             for nal in _headers(process.stdout):
                 kind = nal[0] & 31 if codec == "h264" else (nal[0] >> 1) & 63
                 if kind == sps_type:
@@ -74,6 +75,11 @@ def check_sequence(
                     sps = nal
                 elif hdr_metadata is not None:
                     hdr_metadata(kind, nal)
+        except BaseException:
+            # Closing the pipe alone only stops FFmpeg at its next write. This
+            # scan has no output file to finalize; Popen reaps the child on exit.
+            process.kill()
+            raise
         if process.wait() or not sps:
             errors.seek(0)
             detail = errors.read(2048).decode(errors="replace").strip() or "missing SPS"

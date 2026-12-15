@@ -28,7 +28,8 @@ def make_matroska_pair(root: Path) -> tuple[Path, Path]:
             "-map",
             "1:a:0",
             "-vf",
-            r"select=not(eq(n\,7)+eq(n\,23))",
+            r"select=not(eq(n\,7)+eq(n\,23)),"
+            "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
             "-fps_mode",
             "vfr",
             "-c:v",
@@ -68,7 +69,8 @@ def make_matroska_pair(root: Path) -> tuple[Path, Path]:
                     "-select_streams",
                     "v:0",
                     "-show_entries",
-                    "stream=nb_frames,duration_ts:format=duration",
+                    "stream=nb_frames,duration_ts,codec_name,pix_fmt,color_range,"
+                    "color_space,color_transfer,color_primaries:format=duration",
                     "-of",
                     "json",
                     str(path),
@@ -76,6 +78,10 @@ def make_matroska_pair(root: Path) -> tuple[Path, Path]:
             )
         )
         video = raw["streams"][0]
+        assert video["codec_name"] == "h264" and video["pix_fmt"] == "yuv420p", (path, raw)
+        assert video.get("color_range") == "tv", (path, raw)
+        for field in ("color_space", "color_transfer", "color_primaries"):
+            assert video.get(field) == "bt709", (path, raw)
         assert video.get("nb_frames") in (None, "N/A"), (path, raw)
         assert video.get("duration_ts") in (None, "N/A"), (path, raw)
         duration = raw["format"].get("duration")

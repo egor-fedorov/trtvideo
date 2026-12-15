@@ -894,8 +894,10 @@ explicit `--bitrate-mbps` sets the target video bitrate, not the exact file
 size. Actual bitrate can vary, particularly for short clips. Other streams
 and container overhead also contribute to the file size.
 
-If `ffprobe` cannot determine the source bitrate, the command requires an
-explicit `--bitrate-mbps` and exits with an error.
+If `ffprobe` cannot determine the source bitrate or the estimate does not fit
+NVENC's two-second VBV buffer, set `--bitrate-mbps` explicitly. The target must
+be between 1 and 2,147,483,647 bits per second. The pipeline does not silently
+cap the estimate.
 
 ## Media Contract
 

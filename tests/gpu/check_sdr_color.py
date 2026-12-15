@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import cvcuda
 import numpy as np
 import PyNvVideoCodec as nvc
-from check_binding_strides import _build_identity, _copy_planes, cudart, trt
+from check_binding_strides import _build_identity, _copy_planes, _finish_uploads, cudart, trt
 from sdr_fixtures import make_raw_clip
 from sdr_reference import MATRICES, boundary_errors, sample_boundaries
 
@@ -274,6 +274,7 @@ class SdrColorTest(unittest.TestCase):
                 ptr, nv12.ctypes.data, nv12.nbytes, cudart.cudaMemcpyKind.cudaMemcpyHostToDevice
             )
             self.assertEqual(status, cudart.cudaError_t.cudaSuccess)
+            _finish_uploads()
             for matrix, kr, kb in (
                 ("bt470bg", 0.299, 0.114),
                 ("bt709", 0.2126, 0.0722),

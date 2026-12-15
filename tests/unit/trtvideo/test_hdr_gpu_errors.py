@@ -92,6 +92,7 @@ def test_no_module_acquired_when_surface_setup_fails(monkeypatch):
     cvcuda = Mock()
     cvcuda.Tensor.side_effect = RuntimeError("surface failed")
     monkeypatch.setitem(sys.modules, "cvcuda", cvcuda)
+    monkeypatch.setitem(sys.modules, "PyNvVideoCodec", Mock())
     model = Mock(input_specs=[Mock()], output_specs=[Mock()], output_h=16, output_w=16)
     model.gpu_input.cuda.return_value.__cuda_array_interface__ = {"data": (1, False)}
     model.gpu_output.cuda.return_value.__cuda_array_interface__ = {"data": (2, False)}
@@ -154,10 +155,11 @@ def test_wrap_hdr_surface_waits_before_exposing_device_memory(
     driver.CUevent.side_effect = int
     driver.cuStreamWaitEvent.return_value = driver.cuCtxSynchronize.return_value = (status,)
     monkeypatch.setitem(sys.modules, "cuda.bindings", SimpleNamespace(driver=driver))
-    monkeypatch.setitem(sys.modules, "cvcuda", api.cvcuda)
-    monkeypatch.setitem(sys.modules, "PyNvVideoCodec", SimpleNamespace(Pixel_Format=Mock(P016=1)))
-    raw = SimpleNamespace(format=1 if format_ok else 2, decoder_stream_event=event)
+    raw = SimpleNamespace(format=1 if format_ok else 2, shape=(6, 8), decoder_stream_event=event)
     processor = object.__new__(hdr_processor.HdrFrameProcessor)
+    processor.runtime = SimpleNamespace(input_w=8, input_h=4)
+    processor._as_tensor = api.cvcuda.as_tensor
+    processor._p016 = 1
     processor.kernels = object.__new__(hdr_kernels.HdrKernels)
     processor.kernels.stream = 11
 
@@ -175,6 +177,35 @@ def test_wrap_hdr_surface_waits_before_exposing_device_memory(
     if not expected_error:
         calls.append(call.cvcuda.as_tensor(raw))
     assert api.mock_calls == calls
+
+
+@pytest.mark.parametrize("shape", [(6, 10), (6, 6), (9, 8), (3, 8)])
+def test_hdr_rejects_wrong_decoded_geometry_before_gpu_access(shape):
+    processor = object.__new__(hdr_processor.HdrFrameProcessor)
+    processor.runtime = SimpleNamespace(input_w=8, input_h=4)
+    processor._p016 = 1
+    raw = SimpleNamespace(format=1, shape=shape)
+    with pytest.raises(ColorContractError, match="Expected P016/P010 for 8x4"):
+        processor.wrap_surface(raw)
+
+
+def test_light_scan_requires_output_geometry_even_if_input_geometry_matches(monkeypatch):
+    driver = Mock()
+    driver.cuMemAlloc.return_value = (0, 256)
+    driver.cuMemsetD8Async.return_value = driver.cuMemFree.return_value = (0,)
+    monkeypatch.setitem(sys.modules, "cuda.bindings", SimpleNamespace(driver=driver))
+    processor = object.__new__(hdr_processor.HdrFrameProcessor)
+    processor.runtime = SimpleNamespace(input_w=8, input_h=4, output_w=16, output_h=8)
+    processor._p016 = 1
+    processor.kernels = Mock()
+    raw = SimpleNamespace(format=1, shape=(6, 8))
+    with (
+        patch.object(processor, "_finished_frames", return_value=nullcontext(iter([raw]))),
+        pytest.raises(ColorContractError, match="Expected P016/P010 for 16x8"),
+    ):
+        processor.measure_light(Path("encoded.mp4"), 1)
+    processor.kernels.wait_for_decoder.assert_not_called()
+    driver.cuMemFree.assert_called_once_with(256)
 
 
 @pytest.mark.parametrize(
