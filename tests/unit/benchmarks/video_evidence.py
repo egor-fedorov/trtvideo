@@ -1,11 +1,22 @@
 """Shared successful run fragments for campaign and search evidence tests."""
 
+import math
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+
+from benchmarks.scripts.campaign.core import (
+    EVENT_LOG_NAME,
+    IMPLEMENTATIONS,
+    CampaignEvent,
+    append_event,
+    campaign_steps,
+)
 
 SDR_CONVERSION = {"backend": "fused-bt709-fp32", "fallback_reason": None, "nvrtc_version": "13.2"}
 
 
-def stage(frames: int, *, bitrate: bool = False) -> dict[str, Any]:
+def stage(frames: int, *, bitrate: bool = False, variant: str = "1080p") -> dict[str, Any]:
     validation = {
         "valid": True,
         "errors": [],
@@ -13,10 +24,14 @@ def stage(frames: int, *, bitrate: bool = False) -> dict[str, Any]:
             "full_decode": True,
             "frame_count": True,
             "packet_count": True,
+            "width": True,
+            "height": True,
             **({"bitrate": True} if bitrate else {}),
         },
         "observed": {
             "frame_count": frames,
+            "width": 2560 if variant == "720p" else 3840,
+            "height": 1440 if variant == "720p" else 2160,
             "luma_murmur3": ["a" * 32] * frames,
             "packet_count": frames,
             "video_bitrate_bps": 60_000_000,
@@ -25,18 +40,165 @@ def stage(frames: int, *, bitrate: bool = False) -> dict[str, Any]:
     return {"returncode": 0, "validation": validation}
 
 
-def measured_stage(frames: int, *, bitrate: bool = True) -> dict[str, Any]:
+def measured_stage(frames: int, *, bitrate: bool = True, variant: str = "1080p") -> dict[str, Any]:
     return {
-        **stage(frames, bitrate=bitrate),
+        **stage(frames, bitrate=bitrate, variant=variant),
         "output": {"kind": "output", "size_bytes": 300 * 1024 * 1024, "sha256": "f" * 64},
     }
 
 
-def telemetry() -> dict[str, Any]:
+def telemetry(wall_sec: float = 1.0) -> dict[str, Any]:
     return {
         "valid": True,
         "errors": [],
         "throttle_reasons": [],
-        "sample_count": 11,
+        "sample_count": max(3, math.ceil(wall_sec * 10) + 1),
         "max_sample_gap_ms": 105,
+        "processes": {
+            "max_compute_count": 1,
+            "compute_count_limit": 1,
+            "max_graphics_count": 0,
+            "graphics_count_limit": 0,
+        },
+        "utilization": {"average_gpu_percent": 90},
+        "memory": {"peak_delta_mib": 3000},
+        "power": {"average_w": 240, "joules_per_frame": 24},
     }
+
+
+def tensors(preprocessing: bool, variant: str = "1080p") -> list[dict[str, Any]]:
+    h, w = (720, 1280) if variant == "720p" else (1080, 1920)
+    return [
+        {
+            "stage": stage,
+            "frame_index": index,
+            "status": "valid",
+            "errors": [],
+            "shape": [3, height, width],
+            "candidate_statistics": {"min": 0, "max": 1, "outside_unit_interval_fraction": 0},
+            "metrics": {
+                "elements": 3 * height * width,
+                "finite": True,
+                "exact": True,
+                "sha256_equal": True,
+                "rmse": 0,
+                "p99_abs": 0,
+                "psnr_db": None,
+            },
+        }
+        for index in (0, 499, 999)
+        for stage, height, width in (("input", h, w), ("output", 2 * h, 2 * w))
+        if stage == "input" or not preprocessing
+    ]
+
+
+def write_campaign_events(campaign_dir: Path, rounds: int) -> None:
+    previous_finished: datetime | None = None
+    events_path = campaign_dir / EVENT_LOG_NAME
+    for attempt_index, step in enumerate(campaign_steps(rounds), start=1):
+        started = (
+            datetime(2026, 1, 1, tzinfo=UTC)
+            if previous_finished is None
+            else previous_finished + timedelta(seconds=10)
+        )
+        finished = started + timedelta(seconds=100)
+        append_event(
+            events_path,
+            CampaignEvent(
+                schema_version=1,
+                attempt_index=attempt_index,
+                sequence_index=step.sequence_index,
+                round_index=step.round_index,
+                implementation=step.implementation,
+                status="completed",
+                returncode=0,
+                required_idle_seconds=0 if previous_finished is None else 10,
+                observed_idle_seconds=0 if previous_finished is None else 10,
+                started_at_utc=started.isoformat(),
+                finished_at_utc=finished.isoformat(),
+                duration_seconds=100,
+                manifest=step.manifest_path.as_posix(),
+            ),
+        )
+        previous_finished = finished
+
+
+def winner_reports(workload, variant, profiles, revision, captures):
+    assets = {"input_sha256": "i" * 64, "onnx_sha256": "o" * 64}
+    common = {
+        "workload_id": workload["id"],
+        "variant": variant,
+        "publishable": True,
+        "errors": [],
+    }
+    product = workload["quality"]["product_output"]
+    frames = workload["clip"]["frames"]
+    reports = {
+        "product_output": {
+            **common,
+            "document_type": "product-output-parity",
+            "assets": assets,
+            "status": "valid",
+            "frame_indices": product["frame_indices"],
+            "thresholds": product["thresholds"],
+            "reference": {"implementation": "trtvideo", "engine_sha256": "e" * 64},
+            "comparisons": [
+                {
+                    "implementation": IMPLEMENTATIONS[name],
+                    "engine_sha256": "e" * 64,
+                    "output_sha256": name * 16,
+                    "run_manifest_sha256": name * 16,
+                    "status": "valid",
+                    "metrics": {
+                        "psnr": {"exact": False, "average_db": 45, "frames": frames},
+                        "ssim": {"all": 0.99, "frames": frames},
+                    },
+                }
+                for name in profiles
+            ],
+        }
+    }
+    model = workload["quality"]["model_space"]
+    canonical = {"canonical_input_manifest_sha256": "a" * 64}
+    for kind in ("inference_parity", "preprocessing_diagnostic"):
+        gate = kind == "inference_parity"
+        status = "valid" if gate else "complete"
+
+        def capture(name):
+            return {
+                "implementation": IMPLEMENTATIONS[name],
+                "engine_sha256": "e" * 64,
+                "image": {"id": name, "repository_revision": revision, "source_dirty": "0"},
+                "capture_manifest_sha256": captures.get(name, "a" * 64),
+                "execution_profile": profiles.get(
+                    name,
+                    {
+                        "execution_profile": "tuned",
+                        "cuda_graph": False,
+                        "sdr_conversion": SDR_CONVERSION,
+                    },
+                ),
+            }
+
+        reports[kind] = {
+            **common,
+            "document_type": kind.replace("_", "-"),
+            "status": status,
+            "acceptance_gate": gate,
+            "contract_version": model["contract_version"],
+            "frame_indices": model["frame_indices"],
+            "execution_profile": "tuned",
+            "assets": {**assets, **canonical},
+            "thresholds": {"output": model["inference"]["output_thresholds"]},
+            "reference": capture("trtvideo"),
+            "comparisons": [
+                {
+                    **capture(name),
+                    **canonical,
+                    "status": status,
+                    "tensors": tensors(not gate, variant),
+                }
+                for name in profiles
+            ],
+        }
+    return reports

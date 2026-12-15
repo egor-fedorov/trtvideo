@@ -12,7 +12,8 @@ from typing import Any
 from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_object
-from benchmarks.scripts.runtime.nvml import valid_sampling_window
+from benchmarks.scripts.runtime.nvml import valid_measured_sampling
+from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
 
 PROFILE_PARAMETER_KEYS = (
     "execution_profile",
@@ -232,7 +233,7 @@ class RunExpectation:
     execution_profile: dict[str, Any] | None = None
     require_reproducible: bool = True
     require_media_validation: bool = False
-    require_canonical_measurement: bool = False
+    canonical_output_size: tuple[int, int] | None = None
     require_workload_identity: bool = True
     require_warmup_frames: bool = True
     require_hardware_environment: bool = False
@@ -357,8 +358,16 @@ def validate_sdr_conversion(value: object) -> dict[str, str | None]:
     raise ManifestContractError("Invalid SDR conversion evidence")
 
 
+def benchmark_output_size(workload: dict[str, Any], variant: str) -> tuple[int, int]:
+    try:
+        output = find_clip_variant(workload, variant)["benchmark_output"]
+        return output["width"], output["height"]
+    except (WorkloadError, KeyError, TypeError) as exc:
+        raise ManifestContractError(f"Invalid workload output: {exc}") from exc
+
+
 def _validate_video_stage(
-    stage: Any, *, name: str, frames: int, bitrate_bps: int | None
+    stage: Any, *, name: str, frames: int, bitrate_bps: int | None, output_size: tuple[int, int]
 ) -> dict[str, Any]:
     if (
         not isinstance(stage, dict)
@@ -387,6 +396,13 @@ def _validate_video_stage(
         )
     ):
         raise ManifestContractError(f"{name} media checks or frame count changed")
+    for key, expected in zip(("width", "height"), output_size, strict=True):
+        if (
+            checks.get(key) is not True
+            or not is_integer(observed.get(key))
+            or observed[key] != expected
+        ):
+            raise ManifestContractError(f"{name} output {key} differs from the workload")
     if bitrate_bps is not None:
         rate = observed.get("video_bitrate_bps")
         if (
@@ -398,7 +414,34 @@ def _validate_video_stage(
     return stage
 
 
-def validate_video_measurement(manifest: dict[str, Any], *, bitrate_validation: bool) -> float:
+def _validate_resources(metrics: dict[str, Any]) -> None:
+    cpu = metrics.get("cpu")
+    if not isinstance(cpu, dict):
+        raise ManifestContractError("Missing CPU accounting")
+    available = cpu.get("available_logical_cpus")
+    if not is_integer(available) or available <= 0:
+        raise ManifestContractError("Invalid CPU count")
+    nvml = metrics["nvml"]
+    for group, field, maximum in (
+        (cpu, "average_cores", available),
+        (cpu, "capacity_percent", 100),
+        (nvml.get("utilization"), "average_gpu_percent", 100),
+        (nvml.get("power"), "average_w", None),
+        (nvml.get("power"), "joules_per_frame", None),
+        (nvml.get("memory"), "peak_delta_mib", None),
+    ):
+        value = group.get(field) if isinstance(group, dict) else None
+        if (
+            not is_finite_number(value)
+            or value < 0
+            or (maximum is not None and value > maximum and not math.isclose(value, maximum))
+        ):
+            raise ManifestContractError(f"Invalid measured resource: {field}")
+
+
+def validate_video_measurement(
+    manifest: dict[str, Any], *, bitrate_validation: bool, output_size: tuple[int, int]
+) -> float:
     """Recheck a full video run before ranking or publishing cached results."""
     params = manifest["parameters"]
     if manifest.get("errors") != [] or manifest.get("reproducibility", {}).get("errors") != []:
@@ -409,10 +452,18 @@ def validate_video_measurement(manifest: dict[str, Any], *, bitrate_validation: 
     if bitrate_validation and (not is_integer(target) or target <= 0):
         raise ManifestContractError("Missing canonical bitrate")
     _validate_video_stage(
-        manifest.get("warmup"), name="Warmup", frames=params["warmup_frames"], bitrate_bps=None
+        manifest.get("warmup"),
+        name="Warmup",
+        frames=params["warmup_frames"],
+        bitrate_bps=None,
+        output_size=output_size,
     )
     measured = _validate_video_stage(
-        manifest.get("measured"), name="Measured", frames=params["frames"], bitrate_bps=target
+        manifest.get("measured"),
+        name="Measured",
+        frames=params["frames"],
+        bitrate_bps=target,
+        output_size=output_size,
     )
     output = measured.get("output")
     if (
@@ -441,8 +492,15 @@ def validate_video_measurement(manifest: dict[str, Any], *, bitrate_validation: 
         or not math.isclose(fps, params["frames"] / wall, rel_tol=1e-12)
     ):
         raise ManifestContractError("Performance run FPS does not match its full-process wall time")
-    if not valid_sampling_window(metrics.get("nvml"), params.get("nvml_sample_interval_ms")):
+    if not valid_measured_sampling(
+        metrics.get("nvml"),
+        params.get("nvml_sample_interval_ms"),
+        wall,
+        max_compute_processes=params.get("max_compute_processes", 1),
+        max_graphics_processes=params.get("max_graphics_processes", 0),
+    ):
         raise ManifestContractError("Unverified NVML sampling or invalid throttle reasons")
+    _validate_resources(metrics)
     return params["frames"] / wall
 
 
@@ -494,6 +552,8 @@ def validate_run_manifest(
         require_warmup_frames=expectation.require_warmup_frames,
         require_hardware_environment=expectation.require_hardware_environment,
     )
-    if expectation.require_canonical_measurement:
-        validate_video_measurement(manifest, bitrate_validation=True)
+    if expectation.canonical_output_size is not None:
+        validate_video_measurement(
+            manifest, bitrate_validation=True, output_size=expectation.canonical_output_size
+        )
     return identity

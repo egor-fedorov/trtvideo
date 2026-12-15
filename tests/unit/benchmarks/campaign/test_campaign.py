@@ -32,7 +32,13 @@ from benchmarks.scripts.campaign.core import (
 from benchmarks.scripts.campaign.report import render_markdown
 from benchmarks.scripts.campaign.run import CampaignRunError, run_campaign
 from benchmarks.scripts.runtime.environment import sha256_file
-from tests.unit.benchmarks.video_evidence import SDR_CONVERSION, measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import (
+    SDR_CONVERSION,
+    measured_stage,
+    telemetry,
+    tensors,
+    write_campaign_events,
+)
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
@@ -186,7 +192,7 @@ def _campaign(
                             "steady_state_frames": measured_frames - 1,
                         },
                         "nvml": {
-                            **telemetry(),
+                            **telemetry(wall_time_sec),
                             "utilization": {"average_gpu_percent": 90.0},
                             "power": {"average_w": 240.0, "joules_per_frame": 24.0},
                             "memory": {"peak_delta_mib": 4000.0},
@@ -220,59 +226,8 @@ def _campaign(
                 manifest,
             )
     rounds = len(next(iter(fps.values())))
-    previous_finished: datetime | None = None
-    events_path = campaign_dir / EVENT_LOG_NAME
-    for attempt_index, step in enumerate(campaign_steps(rounds), start=1):
-        started = (
-            datetime(2026, 1, 1, tzinfo=UTC)
-            if previous_finished is None
-            else previous_finished + timedelta(seconds=10)
-        )
-        finished = started + timedelta(seconds=100)
-        append_event(
-            events_path,
-            CampaignEvent(
-                schema_version=1,
-                attempt_index=attempt_index,
-                sequence_index=step.sequence_index,
-                round_index=step.round_index,
-                implementation=step.implementation,
-                status="completed",
-                returncode=0,
-                required_idle_seconds=0 if previous_finished is None else 10,
-                observed_idle_seconds=0 if previous_finished is None else 10,
-                started_at_utc=started.isoformat(),
-                finished_at_utc=finished.isoformat(),
-                duration_seconds=100,
-                manifest=step.manifest_path.as_posix(),
-            ),
-        )
-        previous_finished = finished
+    write_campaign_events(campaign_dir, rounds)
     return campaign_dir
-
-
-def _tensors(preprocessing):
-    return [
-        {
-            "stage": stage,
-            "frame_index": index,
-            "status": "valid",
-            "errors": [],
-            "shape": [3, height, width],
-            "metrics": {
-                "elements": 3 * height * width,
-                "finite": True,
-                "exact": True,
-                "sha256_equal": True,
-                "rmse": 0,
-                "p99_abs": 0,
-                "psnr_db": None,
-            },
-        }
-        for index in (0, 499, 999)
-        for stage, height, width in (("input", 1080, 1920), ("output", 2160, 3840))
-        if stage == "input" or not preprocessing
-    ]
 
 
 def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
@@ -316,7 +271,7 @@ def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
                 {
                     "implementation": "vs-mlrt",
                     "status": status,
-                    "tensors": _tensors(preprocessing),
+                    "tensors": tensors(preprocessing),
                     "capture_manifest_sha256": "b" * 64,
                     **({"canonical_input_manifest_sha256": "a" * 64} if not preprocessing else {}),
                     "engine_sha256": "shared-engine",
@@ -336,7 +291,7 @@ def _tensor_report(root: Path, *, preprocessing: bool) -> Path:
                 {
                     "implementation": "TheAnimeScripter",
                     "status": status,
-                    "tensors": _tensors(preprocessing),
+                    "tensors": tensors(preprocessing),
                     "capture_manifest_sha256": "c" * 64,
                     **({"canonical_input_manifest_sha256": "a" * 64} if not preprocessing else {}),
                     "engine_sha256": "tas-engine",
@@ -446,7 +401,12 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                     "lifecycle": {"sdr_conversion": SDR_CONVERSION}
                     if implementation == "trtvideo"
                     else {},
-                    "nvml": telemetry(),
+                    "nvml": telemetry(100),
+                    "cpu": {
+                        "average_cores": 1,
+                        "available_logical_cpus": 16,
+                        "capacity_percent": 6.25,
+                    },
                 },
             },
         }
@@ -697,6 +657,19 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
         ("measured.validation.observed.luma_murmur3", ["z" * 32] * 1000),
         ("measured.validation.observed.packet_count", 1),
         ("measured.validation.observed.frame_count", 1),
+        ("measured.validation.observed.width", 1),
+        ("warmup.validation.observed.height", 1440),
+        ("measured.metrics.cpu.average_cores", -20),
+        ("measured.metrics.cpu.capacity_percent", 101),
+        ("measured.metrics.nvml.sample_count", 3),
+        ("measured.metrics.nvml.processes.max_graphics_count", 1),
+        ("measured.metrics.nvml.processes.max_compute_count", 2),
+        ("measured.metrics.nvml.processes.compute_count_limit", 2),
+        ("measured.metrics.nvml.processes.max_compute_count", False),
+        ("measured.metrics.nvml.utilization.average_gpu_percent", 101),
+        ("measured.metrics.nvml.power.average_w", -900),
+        ("measured.metrics.nvml.power.joules_per_frame", -1),
+        ("measured.metrics.nvml.memory.peak_delta_mib", -1),
         ("measured.output.sha256", None),
         ("measured.output.size_bytes", 0),
         ("measured.metrics.nvml.valid", False),

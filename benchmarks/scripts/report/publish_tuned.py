@@ -8,24 +8,39 @@ import json
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from benchmarks.scripts.campaign.core import CONFIG_NAME, EVENT_LOG_NAME
+from benchmarks.scripts.campaign.core import (
+    CONFIG_NAME,
+    EVENT_LOG_NAME,
+    ROUND_ORDERS,
+    CampaignEventError,
+    load_campaign_config_snapshot,
+    load_events_snapshot,
+    validate_complete_event_log,
+)
 from benchmarks.scripts.campaign.results import summarize_rounds
 from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
+    benchmark_output_size,
     clean_build_flag,
     validate_video_measurement,
 )
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.contracts.repeatability import verify_repeats
 from benchmarks.scripts.contracts.winner_quality import (
     WINNER_QUALITY_TYPES,
     validate_selection,
     validate_winner_quality,
+    winner_contract,
+)
+from benchmarks.scripts.quality.preflight_tas import (
+    PROFILES,
+    PreflightError,
+    validate_preflight_summary,
 )
 from benchmarks.scripts.runtime.io import (
     read_json_object,
     read_json_snapshot,
     read_verified_json,
-    sha256_file,
 )
 from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.adaptive import resource_medians
@@ -129,6 +144,7 @@ def _candidate_measurement(
     stage: str,
     campaign: dict[str, Any],
     policy: dict[str, Any],
+    output_size: tuple[int, int],
 ) -> dict[str, Any]:
     """Bind resource medians to the exact runs that produced the candidate FPS."""
     suite_path = source.resolve(value.get("evidence", {}).get("suite", ""))
@@ -194,7 +210,9 @@ def _candidate_measurement(
         ):
             raise PublicationError(f"Candidate resource accounting is invalid: {path}")
         try:
-            rate = validate_video_measurement(run, bitrate_validation=policy["bitrate_validation"])
+            rate = validate_video_measurement(
+                run, bitrate_validation=policy["bitrate_validation"], output_size=output_size
+            )
         except ManifestContractError as exc:
             raise PublicationError(f"Candidate run {path}: {exc}") from exc
         if entry.get("end_to_end_fps") != rate:
@@ -242,6 +260,7 @@ def _compact_candidate(
     stage: str,
     campaign: dict[str, Any],
     policy: dict[str, Any],
+    output_size: tuple[int, int],
 ) -> dict[str, Any]:
     result = {
         "candidate_id": value["candidate_id"],
@@ -259,45 +278,90 @@ def _compact_candidate(
     if value["status"] == "eligible":
         result.update(
             _candidate_measurement(
-                source, value, directory=directory, stage=stage, campaign=campaign, policy=policy
+                source,
+                value,
+                directory=directory,
+                stage=stage,
+                campaign=campaign,
+                policy=policy,
+                output_size=output_size,
             )
         )
     return result
 
 
-def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> dict[str, Any]:
-    path, report = _verified_artifact(source, record, label="TAS preflight")
-    profiles = report.get("profiles")
-    expected_profiles = {
-        f"tas-{decode}-{writer}": {
-            "execution_profile": "tuned",
-            "decode_method": decode,
-            "writer": writer,
-            "cuda_graph": True,
-        }
-        for decode in ("cpu", "nvdec")
-        for writer in ("ffmpeg", "nelux")
+def _check_preflight_identity(
+    identity: dict[str, Any],
+    first: dict[str, dict[str, Any]],
+) -> None:
+    project = first["trtvideo"]
+    session = {
+        **identity["environment"],
+        "repository_revision": identity.get("repository_revision"),
     }
-    if (
-        report.get("schema_version") not in (1, 2)
-        or report.get("document_type") != "tas-quality-preflight"
-        or report.get("status") != "valid"
-        or not isinstance(profiles, dict)
-        or set(profiles) != set(expected_profiles)
+    _check_session_environment(
+        session,
+        {
+            **project["environment"],
+            "repository_revision": project["environment"]["image"]["repository_revision"],
+        },
+        label="TAS preflight",
+    )
+    native = first["tas"]["measured"]["validation"].get("runtime_evidence", {})
+    if not isinstance(native, dict):
+        raise PublicationError("TAS result lacks native runtime evidence")
+    for key, expected in (
+        ("workload_id", project["workload_id"]),
+        ("variant", project["variant"]),
     ):
-        raise PublicationError(f"TAS preflight is incomplete or has an unsupported schema: {path}")
+        if not expected or identity.get(key) != expected:
+            raise PublicationError(f"TAS preflight {key} differs from campaign")
+    for key, expected in (
+        ("tas_revision", native.get("source_revision")),
+        ("adapter_sha256", native.get("adapter_sha256")),
+    ):
+        if not expected or identity.get(key) != expected:
+            raise PublicationError(f"TAS preflight {key} differs from native runtime evidence")
+    # Runner parameters use container device zero; only NVML records the host index.
+    gpu = identity.get("gpu_id")
+    if not is_integer(gpu) or gpu < 0 or gpu != project["environment"]["gpu"].get("index"):
+        raise PublicationError("TAS preflight GPU id differs from campaign")
+    images, files = identity.get("images"), identity.get("files")
+    if not isinstance(images, dict) or not isinstance(files, dict):
+        raise PublicationError("TAS preflight lacks image or file identities")
+    for name, run in first.items():
+        image = images.get(name)
+        if not isinstance(image, dict) or image.get("id") != run["environment"]["image"]["id"]:
+            raise PublicationError(f"TAS preflight {name} image differs from campaign")
+        for key in ("workload_manifest", "input", "onnx", "engine", "engine_manifest"):
+            file_key = "tas_" + key if name == "tas" and key.startswith("engine") else key
+            record = files.get(file_key)
+            expected = run["assets"].get(key, {}).get("sha256")
+            if not expected or not isinstance(record, dict) or record.get("sha256") != expected:
+                raise PublicationError(f"TAS preflight {file_key} SHA256 differs from campaign")
+
+
+def _compact_tas_preflight(
+    source: EvidenceSource,
+    record: dict[str, Any],
+    *,
+    directory: Path,
+    first: dict[str, dict[str, Any]],
+    winner: str,
+) -> dict[str, Any]:
+    path, report = _verified_artifact(source, record, label="TAS preflight")
+    if path != directory / "tas-preflight/preflight.json":
+        raise PublicationError(f"Unexpected TAS preflight path: {path}")
+    try:
+        identity = validate_preflight_summary(report)
+    except PreflightError as exc:
+        raise PublicationError(f"TAS preflight: {exc}: {path}") from exc
+    _check_preflight_identity(identity, first)
+    if winner not in report["eligible_candidates"]:
+        raise PublicationError("TAS preflight did not qualify the selected winner")
     candidates = []
-    eligible = []
-    control_sources: dict[str, Any] = {}
-    for candidate_id, expected_profile in expected_profiles.items():
-        profile = profiles[candidate_id]
-        if (
-            not isinstance(profile, dict)
-            or profile.get("candidate_id") != candidate_id
-            or profile.get("execution_profile") != expected_profile
-            or profile.get("status") not in {"valid", "disqualified"}
-        ):
-            raise PublicationError(f"TAS preflight profile changed: {candidate_id}")
+    for candidate_id in PROFILES:
+        profile = report["profiles"][candidate_id]
         result_path, result = _verified_artifact(
             source, profile.get("result"), label=f"TAS preflight {candidate_id} result"
         )
@@ -306,10 +370,6 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
         }:
             raise PublicationError(f"TAS preflight profile summary changed: {candidate_id}")
         valid = profile["status"] == "valid"
-        if valid:
-            eligible.append(candidate_id)
-        if profile.get("returncode") != (0 if valid else 2) or bool(profile.get("errors")) == valid:
-            raise PublicationError(f"TAS preflight profile outcome changed: {candidate_id}")
         quality = {}
         for name, public_name, status in (
             ("preprocessing", "preprocessing_diagnostic", "complete"),
@@ -327,20 +387,6 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
                     f"TAS preflight quality status changed: {candidate_id}/{name}"
                 )
             quality[public_name] = evidence
-        if report["schema_version"] == 2:
-            expected_sources = {
-                stage: owner
-                for stage, owner in control_sources.items()
-                if stage != "product-output" or "product_output" in quality
-            }
-            if (
-                result.get("schema_version") != 2
-                or result.get("control_sources") != expected_sources
-            ):
-                raise PublicationError(f"TAS preflight control source changed: {candidate_id}")
-        control_sources.setdefault("tensor-quality", profile["result"])
-        if "product_output" in quality:
-            control_sources.setdefault("product-output", profile["result"])
         candidates.append(
             {
                 "candidate_id": candidate_id,
@@ -351,24 +397,22 @@ def _compact_tas_preflight(source: EvidenceSource, record: dict[str, Any]) -> di
                 "result": profile["result"],
             }
         )
-    if not eligible or report.get("eligible_candidates") != eligible:
-        raise PublicationError(f"TAS preflight eligibility changed: {path}")
     return {
         "path": source.canonical(path),
         "sha256": record["sha256"],
         "status": report["status"],
-        "eligible_candidates": eligible,
+        "eligible_candidates": report["eligible_candidates"],
         "candidates": candidates,
     }
 
 
 def _optional_min(values: list[Any]) -> float | None:
-    numeric = [float(value) for value in values if isinstance(value, (int, float))]
+    numeric = [float(value) for value in values if is_finite_number(value)]
     return min(numeric) if numeric else None
 
 
 def _optional_max(values: list[Any]) -> float | None:
-    numeric = [float(value) for value in values if isinstance(value, (int, float))]
+    numeric = [float(value) for value in values if is_finite_number(value)]
     return max(numeric) if numeric else None
 
 
@@ -450,26 +494,72 @@ def _compact_product_output(
     }
 
 
+def _verify_campaign_execution(
+    source: EvidenceSource,
+    directory: Path,
+    campaign: dict[str, Any],
+    winners: dict[str, Any],
+    *,
+    rounds: int,
+    idle_seconds: float,
+) -> None:
+    execution = campaign.get("execution")
+    config_path, log_path = directory / CONFIG_NAME, directory / EVENT_LOG_NAME
+    if not isinstance(execution, dict) or (
+        execution.get("config") != source.canonical(config_path)
+        or execution.get("event_log") != source.canonical(log_path)
+    ):
+        raise PublicationError("Unexpected campaign execution evidence paths")
+    try:
+        config, config_digest = load_campaign_config_snapshot(config_path)
+        events, log_digest = load_events_snapshot(log_path)
+        for key, digest in (("config", config_digest), ("event_log", log_digest)):
+            if execution.get(f"{key}_sha256") != digest:
+                raise PublicationError(f"Campaign {key} SHA256 changed: {directory}")
+        validate_complete_event_log(events, rounds=rounds, idle_seconds=idle_seconds)
+    except CampaignEventError as exc:
+        raise PublicationError(f"Invalid campaign execution: {exc}") from exc
+    if (
+        config.execution_profile != "tuned"
+        or execution.get("runner_arguments") != config.implementation_arguments
+        or any(
+            not isinstance(winners.get(name), dict)
+            or winners[name].get("runner_arguments") != arguments
+            for name, arguments in config.implementation_arguments.items()
+        )
+    ):
+        raise PublicationError("Campaign execution profile or runner arguments changed")
+
+
 def _campaign_rounds(
     source: EvidenceSource,
     path: Path,
     campaign: dict[str, Any],
     workload: dict[str, Any],
     workload_sha: str,
+    winners: dict[str, Any],
 ) -> list[dict[str, dict[str, Any]]]:
-    execution = campaign.get("execution", {})
-    for key, filename in (("config", CONFIG_NAME), ("event_log", EVENT_LOG_NAME)):
-        record_path = path.parent / filename
-        if (
-            execution.get(key) != source.canonical(record_path)
-            or not record_path.is_file()
-            or execution.get(f"{key}_sha256") != sha256_file(record_path)
-        ):
-            raise PublicationError(f"Campaign {key} SHA256 changed or is missing: {record_path}")
+    rows = campaign.get("rounds")
+    if not isinstance(rows, list):
+        raise PublicationError("Campaign has no round records")
+    _verify_campaign_execution(
+        source,
+        path.parent,
+        campaign,
+        winners,
+        rounds=len(rows),
+        idle_seconds=workload["benchmark"]["idle_seconds"],
+    )
     rounds = []
-    for index, row in enumerate(campaign["rounds"], 1):
-        if row.get("index") != index or set(row.get("manifests", {})) != set(
-            ACTIVE_IMPLEMENTATIONS
+    for index, row in enumerate(rows, 1):
+        if (
+            not isinstance(row, dict)
+            or not is_integer(row.get("index"))
+            or row["index"] != index
+            or row.get("order") != list(ROUND_ORDERS[index])
+            or not isinstance(row.get("manifests"), dict)
+            or set(row["manifests"]) != set(ACTIVE_IMPLEMENTATIONS)
+            or not isinstance(row.get("manifest_sha256"), dict)
         ):
             raise PublicationError(f"Campaign round {index} is incomplete or out of order")
         runs = {}
@@ -749,20 +839,17 @@ def _compact_workload(
         or campaign.get("variant") != variant
     ):
         raise PublicationError(f"Campaign is not publishable: {campaign_path}")
+    try:
+        expected_quality = winner_contract(campaign, workload)
+    except ManifestContractError as exc:
+        raise PublicationError(f"{exc}: {campaign_path}") from exc
     quality = {}
     for name in WINNER_QUALITY_TYPES:
         path, report = _verified_artifact(
             source, matrix_variant.get("quality", {}).get(name), label=name
         )
         try:
-            validate_winner_quality(
-                name,
-                report,
-                workload_id=workload_id,
-                variant=variant,
-                tensor_version=campaign["parameters"].get("tensor_quality_contract_version"),
-                sdr_conversion=campaign["parameters"].get("sdr_conversion"),
-            )
+            validate_winner_quality(name, report, contract=expected_quality)
         except ManifestContractError as exc:
             raise PublicationError(f"{exc}: {path}") from exc
         quality[name] = report
@@ -799,8 +886,16 @@ def _compact_workload(
         raise PublicationError(
             f"Workload tuning contract does not match search evidence: {search_state_path}"
         )
-    rounds = _campaign_rounds(source, campaign_path, campaign, workload, workload_sha)
+    rounds = _campaign_rounds(
+        source, campaign_path, campaign, workload, workload_sha, selection["winners"]
+    )
     records = matrix_variant["quality"]
+    try:
+        validate_selection(
+            selection, state, campaign, winners=matrix_variant.get("winners", {}), quality=records
+        )
+    except ManifestContractError as exc:
+        raise PublicationError(f"{selection_path}: {exc}") from exc
     compact = {
         "workload_id": selection["workload_id"],
         "workload": workload_name,
@@ -823,7 +918,13 @@ def _compact_workload(
                 ),
             },
             "winners": selection["winners"],
-            "tas_preflight": _compact_tas_preflight(source, selection["tas_preflight"]),
+            "tas_preflight": _compact_tas_preflight(
+                source,
+                selection["tas_preflight"],
+                directory=directory,
+                first=rounds[0],
+                winner=selection["winners"]["tas"]["candidate_id"],
+            ),
             **{
                 key: [
                     _compact_candidate(
@@ -833,6 +934,7 @@ def _compact_workload(
                         stage=stage,
                         campaign=campaign,
                         policy=contract["search"][stage],
+                        output_size=benchmark_output_size(workload, variant),
                     )
                     for item in selection[key]
                 ]
@@ -880,12 +982,6 @@ def _compact_workload(
             ],
         },
     }
-    try:
-        validate_selection(
-            selection, state, campaign, winners=matrix_variant.get("winners", {}), quality=records
-        )
-    except ManifestContractError as exc:
-        raise PublicationError(f"{selection_path}: {exc}") from exc
     identity = _output_identity(
         source, base, workload_name, variant, selection["winners"], product_report, inference_report
     )

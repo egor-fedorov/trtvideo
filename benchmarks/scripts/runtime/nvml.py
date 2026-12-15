@@ -124,6 +124,40 @@ def valid_sampling_window(
     )
 
 
+def valid_measured_sampling(
+    nvml: Any,
+    interval_ms: object,
+    wall_time_sec: object,
+    *,
+    max_compute_processes: object = 1,
+    max_graphics_processes: object = 0,
+) -> bool:
+    """Recheck necessary coverage and isolation conditions for a successful process."""
+    if not valid_sampling_window(nvml, interval_ms):
+        return False
+    # The first and last samples bracket the process. Allow one microsecond for rounding.
+    if (
+        not is_finite_number(wall_time_sec)
+        or wall_time_sec <= 0
+        or wall_time_sec * 1000 > (nvml["sample_count"] - 1) * nvml["max_sample_gap_ms"] + 0.001
+    ):
+        return False
+    processes = nvml.get("processes")
+    if not isinstance(processes, dict):
+        return False
+    for kind, allowed in (("compute", max_compute_processes), ("graphics", max_graphics_processes)):
+        limit = processes.get(f"{kind}_count_limit")
+        observed = processes.get(f"max_{kind}_count")
+        if (
+            not is_integer(allowed)
+            or not is_integer(limit)
+            or not is_integer(observed)
+            or not 0 <= observed <= limit == allowed
+        ):
+            return False
+    return True
+
+
 def _complete_sample(sample: NvmlSample) -> bool:
     return (
         is_finite_number(sample.power_w)

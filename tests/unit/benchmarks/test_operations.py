@@ -249,13 +249,16 @@ def test_tuning_operations_forward_selection(tmp_path, monkeypatch, op, entry):
 
 def test_verify_matrix_uses_both_variants_and_writes_report(tmp_path, monkeypatch):
     from benchmarks.scripts.tuning import matrix
+    from benchmarks.scripts.workloads import manifest
 
     seen = []
 
-    def verify(*, root, campaign_reports):
+    def verify(*, root, campaign_reports, workload):
+        assert workload == {"manifest": tmp_path / JOB.manifest}
         seen.append(campaign_reports)
         return {"status": "valid"}
 
+    monkeypatch.setattr(manifest, "load_manifest", lambda path: {"manifest": path})
     monkeypatch.setattr(matrix, "verify_matrix", verify)
     assert (
         ops.run(tmp_path, "verify-tuned-matrix", replace(JOB, output_dir="artefacts/matrix.json"))

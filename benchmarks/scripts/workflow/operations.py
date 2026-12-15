@@ -491,9 +491,11 @@ def _tuning(root: Path, op: str, job: Job) -> int:
         )
     elif op == "verify-tuned-matrix":
         from benchmarks.scripts.tuning.matrix import REQUIRED_VARIANTS, verify_matrix
+        from benchmarks.scripts.workloads.manifest import load_manifest
 
         report = verify_matrix(
             root=root,
+            workload=load_manifest(root / job.manifest),
             campaign_reports={
                 variant: root
                 / replace(job, variant=variant).directory("tuning")

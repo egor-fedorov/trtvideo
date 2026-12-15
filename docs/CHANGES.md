@@ -189,10 +189,12 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Benchmark GPU utilization excludes exact start and exit readings. NVML
   reports board limits, reliability and unknown clock bits without changing
   which slowdown reasons invalidate a measurement.
-- Tuned publication binds selection, search state, quality reports and run
-  manifests to the matrix. Export checks the winning profiles and recomputes
-  campaign statistics from verified measurements. Existing published snapshots
-  remain readable, but raw evidence without those hashes cannot be republished.
+- Tuned publication binds selection, search state, TAS preflight, quality
+  reports and run manifests to the campaign. Matrix verification and export
+  recheck winner quality against the workload. Export verifies round order
+  and recomputes statistics from measurements with consistent output dimensions,
+  resource usage and NVML coverage. Existing published snapshots remain
+  readable, but incomplete raw evidence cannot be republished.
 - Benchmark preparation verifies each cached FP16 model against its FP32
   export, conversion settings and tool versions. Rerun asset preparation once
   for older caches; an unchanged verified resolution is not reconverted.

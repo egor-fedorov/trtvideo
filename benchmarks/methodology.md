@@ -549,6 +549,14 @@ A stable campaign becomes publishable only when
 inference and product-output gates are valid, preprocessing evidence is
 complete, and every referenced artifact is unchanged.
 
+Both the tuned matrix and the offline exporter recheck the final reports
+against the workload, not just their status and hashes. They verify the
+participants, capture profiles, SDR conversion, frame coverage and numerical
+thresholds. A valid preflight cannot substitute for the final winner checks.
+The exporter also validates the campaign configuration and replays the event
+log against the required round order and idle times. Failed attempts do not
+count as completed steps.
+
 ## Timing Contract
 
 Each warmup or measured video invocation and each diagnostic trtexec invocation
@@ -760,6 +768,10 @@ Docker/NVML probe checks it before cached preflight reuse and before starting
 or resuming a sweep, including when the workflow skips a completed preflight
 step. A mismatch or unavailable probe stops execution before the first search
 measurement. Recorded evidence can still be validated without a live GPU.
+The export must use the preflight referenced by both selection and search
+state. Its host GPU index, CPU/GPU contract, revisions, image IDs, adapter and
+asset hashes must match the measured campaign. The container's local device
+index is not a host identity.
 This allowlisted contract cannot distinguish two physically different GPUs
 with identical recorded fields; moving to another host still requires a fresh
 session rather than reusing preflight or search results.
@@ -773,6 +785,15 @@ throttle mask. Real timestamps must increase. A gap above five nominal intervals
 (500 ms at the default 100 ms cadence) invalidates the run. The maximum gap
 is recorded before clipping timestamps for integration. Missing coverage cannot
 establish energy or peak VRAM, even if the boundary readings agree.
+
+For saved measurements, the process duration in milliseconds cannot exceed
+`(sample_count - 1) * max_sample_gap_ms` apart from a 0.001 ms rounding
+allowance. This necessary condition does not replace checking the original
+timestamps. Recorded process counts must respect the run's isolation limits.
+Video evidence must also match both output dimensions during warmup and
+measurement, and resource values must be finite and within their physical
+ranges. A short CUDA OOM is never a successful measurement.
+
 Average and peak GPU utilization use only readings strictly between process
 start and exit. The time-weighted trapezoidal mean holds the nearest interior
 value to each edge. Isolation and baseline VRAM

@@ -133,8 +133,15 @@ def _candidate_evidence(
                         "end_to_end_fps": fps,
                         "processed_frames": policy.measured_frames,
                         "wall_time_sec": policy.measured_frames / fps,
-                        "nvml": {**telemetry(), "memory": {"peak_delta_mib": peak_vram_mib}},
-                        "cpu": {"average_cores": cpu_cores},
+                        "nvml": {
+                            **telemetry(policy.measured_frames / fps),
+                            "memory": {"peak_delta_mib": peak_vram_mib},
+                        },
+                        "cpu": {
+                            "average_cores": cpu_cores,
+                            "available_logical_cpus": 12,
+                            "capacity_percent": cpu_cores / 12 * 100,
+                        },
                     },
                 },
             },
@@ -499,6 +506,7 @@ def confirmation_evidence(tmp_path, request):
             {
                 "root": tmp_path,
                 "suite_path": suite_path,
+                "output_size": (3840, 2160),
                 "workload_id": workload["id"],
                 "variant": "1080p",
                 "contract_version": workload["benchmark"]["contract_version"],
