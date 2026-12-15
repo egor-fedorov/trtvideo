@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = """\
-from typing import assert_type
+from typing import Literal, assert_type
 import cvcuda
 import cuda.bindings.runtime as cudart
 from cuda.bindings import driver, nvrtc
@@ -29,14 +29,16 @@ from numpy.typing import NDArray
 import numpy as np
 from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
 from trtvideo.video.nvcodec.frame_processor import NvcodecFrameProcessor
-from trtvideo.video.nvcodec.kernel_module import _checked as checked_hdr
+from trtvideo.video.nvcodec.kernel_module import KernelModule, _checked as checked_cuda
 from trtvideo.video.nvcodec.hdr_processor import HdrFrameProcessor, surface_layout
-from trtvideo.video.nvcodec.surface import nv12_plane_views
+from trtvideo.video.nvcodec.sdr_processor import FusedSdrFrameProcessor, create_sdr_processor
+from trtvideo.video.nvcodec.surface import check_nv12_frame, nv12_plane_views
 from trtvideo.video.hevc_hdr import StaticHdr
 from trtvideo.video.output.hdr_track import write_hdr_packet
 from trtvideo.video.output.timed_track import TimedVideoTrack
 
 def probe(runtime: CvcudaTensorRTRuntime, processor: NvcodecFrameProcessor,
+          fused: FusedSdrFrameProcessor, program: nvrtc.nvrtcProgram,
           decoder: nvc.ThreadedDecoder, encoder: nvc.PyNvEncoder,
           context: trt.IExecutionContext, frame: nvc.DecodedFrame,
           builder: trt.Builder, config: trt.IBuilderConfig, network: trt.INetworkDefinition,
@@ -58,6 +60,20 @@ VALID = """\
     packed = cvcuda.Tensor((1, 3, 8, 8), cvcuda.Type.F32, layout="NCHW", rowalign=1)
     assert_type(processor._convertto_into(packed, tensor, 1.0, 0.0), cvcuda.Tensor)
     assert_type(processor.buffers.rgb_in_u8, cvcuda.Tensor)
+    selected = create_sdr_processor(runtime, gpu=0, color_spec_name="bt709", limited_range=True)
+    assert_type(selected, FusedSdrFrameProcessor | NvcodecFrameProcessor)
+    assert_type(nvc.Pixel_Format.NV12, Literal[nvc.Pixel_Format.NV12])
+    check_nv12_frame(frame, nvc.Pixel_Format.NV12, 8, 8)
+    assert_type(fused.wrap_surface(frame), cvcuda.Tensor)
+    assert_type(fused.preprocess(tensor), cvcuda.Tensor)
+    assert_type(fused.infer(), cvcuda.Tensor)
+    assert_type(fused.postprocess(), cvcuda.Tensor)
+    assert_type(fused.kernels, KernelModule)
+    assert_type(fused.kernels.stream, driver.CUstream)
+    assert_type(fused.nvrtc_version, str)
+    fused.kernels.wait_for_decoder(frame.decoder_stream_event)
+    fused.kernels.launch("sdr_output", 4, 4, *fused.output_args)
+    fused.close()
     assert_type(decoder.get_batch_frames(1), list[nvc.DecodedFrame])
     assert_type(frame.getPTS(), int)
     assert_type(encoder.Encode(tensor, nvc.NV_ENC_PIC_PARAMS()), list[NvencPacket])
@@ -76,7 +92,9 @@ VALID = """\
     assert_type(driver.cuInit(0), tuple[driver.CUresult])
     assert_type(driver.cuMemcpyDtoH(0, scratch, 0), tuple[driver.CUresult])
     assert_type(driver.cuMemFree(scratch), tuple[driver.CUresult])
-    assert_type(checked_hdr(nvrtc.nvrtcVersion(), "version"), tuple[int, int])
+    assert_type(checked_cuda(nvrtc.nvrtcVersion(), "version"), tuple[int, int])
+    assert_type(nvrtc.nvrtcGetCUBINSize(program), tuple[nvrtc.nvrtcResult, int])
+    assert_type(nvrtc.nvrtcGetCUBIN(program, bytearray(32)), tuple[nvrtc.nvrtcResult])
     hdr.kernels.wait_for_decoder(frame.decoder_stream_event)
     assert_type(surface_layout(hdr.wrap_surface(frame), 8, 8, 2), tuple[int, int])
     packet = encoder.EndEncode()[0]
@@ -109,6 +127,13 @@ INVALID = """\
     decoder.get_batch_frames("eight")
     encoder.Encode(123)
     processor.preprocess(b"not a tensor")
+    check_nv12_frame(frame, "NV12", 8, 8)
+    fused.wrap_surface(runtime.gpu_input)
+    fused.preprocess(frame)
+    fused.kernels.launch("sdr_input", 4, 4, 123)
+    KernelModule(runtime.stream_handle, 0, "sdr_bt709.cu", cubin="yes")
+    nvrtc.nvrtcGetCUBINSize(fused.kernels.stream)
+    nvrtc.nvrtcGetCUBIN(program, bytes(32))
     runtime.execute({"input": 123})
     nv12_plane_views(123, height=8, width=8)
     config.set_timing_cache(b"cache", False)
@@ -185,6 +210,7 @@ def test_type_only_imports_do_not_require_gpu_libraries() -> None:
             import trtvideo.runtime.buffers
             import trtvideo.video.nvcodec.surface
             import trtvideo.video.nvcodec.frame_processor
+            import trtvideo.video.nvcodec.kernel_module
             import trtvideo.video.nvcodec.sdr_processor
             import trtvideo.video.nvcodec.hdr_processor
             from trtvideo.video.nvcodec.encoder import NvencPacket
