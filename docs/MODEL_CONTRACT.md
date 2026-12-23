@@ -320,6 +320,11 @@ For a static graph, `prepare-onnx --precision fp16` only rewrites precision. If
 the graph is already static with the intended precision and bindings, pass it
 directly to `build-engine`.
 
+ONNX nodes may be unnamed. Before FP16 conversion, `prepare-onnx` assigns
+unique names to those nodes in memory so that generated casts have distinct
+outputs. Existing node names and the source file are unchanged. The new
+conversion policy invalidates older managed FP16 caches on their next use.
+
 When preparation produces an ONNX file, keep the accompanying
 `<output>.onnx.prepare.json` beside it until the engine is built. It records
 the input and output bundle identities, resolution, scale and precision.

@@ -306,6 +306,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   replace a prepared variant with another scale at the same path. Use a
   different `--output-dir` for the new scale.
   Concurrent demos must use separate cache roots.
+- Fixed duplicate cast outputs when multiple unnamed ONNX nodes consume
+  the same input during FP16 conversion. Managed FP16 caches from the
+  previous conversion policy are regenerated on demand.
 - Publish model sidecars and process result/profile files without shared
   temporary names. Compatibility reports reject destinations that overlap
   their inputs and roll back both JSON and Markdown on publication errors.

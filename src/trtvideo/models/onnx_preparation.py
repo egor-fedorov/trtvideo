@@ -34,7 +34,7 @@ class Converter(TypedDict):
 def current_fp16_converter() -> Converter:
     try:
         return Converter(
-            policy_version=1,
+            policy_version=2,
             onnx=version("onnx"),
             onnxconverter_common=version("onnxconverter-common"),
             keep_io_types=KEEP_IO_TYPES_FOR_FP16,

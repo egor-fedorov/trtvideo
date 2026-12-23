@@ -10,17 +10,22 @@ Usage:
     prepare-onnx models/onnx/model.onnx --size 1280x720 --precision fp16
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import sys
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
 from trtvideo.models.onnx_contract import read_onnx_contract
 from trtvideo.models.onnx_preparation import KEEP_IO_TYPES_FOR_FP16, record_preparation
+
+if TYPE_CHECKING:
+    from onnx import GraphProto, NodeProto
 
 
 class TargetSpec(TypedDict):
@@ -92,12 +97,37 @@ def _fp16_converter() -> Any:
     return float16
 
 
+def _graph_nodes(graph: GraphProto) -> Iterator[NodeProto]:
+    for node in graph.node:
+        yield node
+        for attr in node.attribute:
+            if attr.HasField("g"):
+                yield from _graph_nodes(attr.g)
+            for subgraph in attr.graphs:
+                yield from _graph_nodes(subgraph)
+
+
+def _name_unnamed_nodes(graph: GraphProto) -> None:
+    # The converter derives Cast outputs from both tensor and consumer node names.
+    nodes = list(_graph_nodes(graph))
+    if all(node.name for node in nodes):
+        return
+    names = {name for node in nodes for name in (node.name, *node.input, *node.output)}
+    prefix = "trtvideo_node_"
+    while any(prefix in name for name in names):
+        prefix = "_" + prefix
+    for index, node in enumerate(nodes):
+        if not node.name:
+            node.name = f"{prefix}{index}"
+
+
 def convert_to_mixed_precision(source_path: str, output_path: str) -> None:
     """Convert FP32 ONNX to mixed-precision FP16 without running inference."""
     import onnx
 
     float16 = _fp16_converter()
     model = onnx.load(source_path)
+    _name_unnamed_nodes(model.graph)
     with warnings.catch_warnings():
         # These messages report the expected clamping of constants below FP16 range.
         warnings.filterwarnings(
