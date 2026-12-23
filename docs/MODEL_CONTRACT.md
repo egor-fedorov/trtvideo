@@ -320,6 +320,11 @@ For a static graph, `prepare-onnx --precision fp16` only rewrites precision. If
 the graph is already static with the intended precision and bindings, pass it
 directly to `build-engine`.
 
+ONNX nodes may be unnamed. Before FP16 conversion, `prepare-onnx` assigns
+unique names to those nodes in memory so that generated casts have distinct
+outputs. Existing node names and the source file are unchanged. The new
+conversion policy invalidates older managed FP16 caches on their next use.
+
 When preparation produces an ONNX file, keep the accompanying
 `<output>.onnx.prepare.json` beside it until the engine is built. It records
 the input and output bundle identities, resolution, scale and precision.
@@ -331,9 +336,16 @@ when the conflict appears after FP16 conversion.
 
 The scale in the receipt is the target, not proof of execution. ONNX cannot
 infer every shape, especially for custom operators. The builder checks the
-TensorRT network dimensions against the receipt before compiling. Use
-separate output directories to keep both variants when preparing different
-models with the same filename.
+TensorRT network dimensions against the receipt before compiling.
+
+Variant filenames encode input size and precision, not scale. To prepare
+another scale, choose a different `--output-dir`. For example, a request
+for 2x cannot replace a prepared 1x graph at the same path. For dynamic
+sources, the existing graph and weights must match their preparation
+receipt before refreshing the same target. Use a new directory if the
+receipt is missing or stale. Use separate directories for different
+models with the same filename and scale as well.
+
 When rebuilding, the engine, requested timing cache and optional manifest
 are staged before replacing the previous files. A cache serialization or
 publication error does not invalidate a previously successful build.

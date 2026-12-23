@@ -7,7 +7,7 @@ import onnx
 import pytest
 from onnx import TensorProto, helper
 
-from tests.integration.onnx_fixtures import shape_preserving_model
+from tests.integration.onnx_fixtures import resize_to_input, shape_preserving_model
 from trtvideo.cli import prepare_onnx
 from trtvideo.cli.export_onnx import _set_export_metadata
 from trtvideo.compatibility.workflow import (
@@ -196,6 +196,29 @@ def test_computed_output_cannot_replace_previous_graph_and_receipt(tmp_path, op)
     assert previous == (graph.read_bytes(), receipt.read_bytes())
     assert set(out.iterdir()) == {graph, receipt}
     assert inspect_onnx_bundle(source) == original
+
+
+@pytest.mark.parametrize("old_receipt", ["valid", "missing", "corrupt", "mismatched"])
+def test_computed_resize_cannot_overwrite_another_scale(tmp_path, old_receipt):
+    source = resize_to_input(tmp_path, round_down=True)
+    out = tmp_path / "out"
+    args = [str(source), "--output-dir", str(out), "--size", "64x64", "--scale"]
+    prepare_onnx.main([*args, "1"])
+    prepare_onnx.main([*args, "1"])  # Refreshing the same variant is allowed.
+    graph = out / "resize_64x64.onnx"
+    receipt = preparation_path(graph)
+    if old_receipt == "missing":
+        receipt.unlink()
+    elif old_receipt == "corrupt":
+        receipt.write_bytes(b"corrupt")
+    elif old_receipt == "mismatched":
+        model = onnx.load(graph)
+        model.doc_string = "changed after preparation"
+        onnx.save(model, graph)
+    before = {path: path.read_bytes() for path in out.iterdir()}
+    with pytest.raises(SystemExit, match="--output-dir"):
+        prepare_onnx.main([*args, "2"])
+    assert {path: path.read_bytes() for path in out.iterdir()} == before
 
 
 def test_unverifiable_custom_shapes_warn_instead_of_claiming_proof(tmp_path, capsys):

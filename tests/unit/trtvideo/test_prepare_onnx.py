@@ -6,7 +6,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -162,6 +162,27 @@ def test_concurrent_dynamic_conversions_keep_each_graph_bound_to_its_source(
     assert set(directory.iterdir()) == {result, preparation_path(result)}
 
 
+def test_scale_guard_sees_a_variant_published_during_conversion(tmp_path, make_weighted_onnx):
+    from trtvideo.models.onnx_preparation import record_preparation
+
+    source = make_weighted_onnx(tmp_path / "source.onnx", dynamic=True)
+    before = inspect_onnx_bundle(source).identity()
+    output = tmp_path / "out" / "source_64x64.onnx"
+    with (
+        pytest.raises(OnnxBundleError, match="--output-dir"),
+        record_preparation(
+            source, before, output, width=64, height=64, scale=2, precision="fp32"
+        ) as staged,
+    ):
+        make_weighted_onnx(staged, weight=0.25)
+        # A second writer finishes first, while the other graph is still private.
+        prepare_onnx.main(
+            [str(source), "--output-dir", str(output.parent), "--size", "64x64", "--scale", "1"]
+        )
+        original = output.read_bytes(), preparation_path(output).read_bytes()
+    assert (output.read_bytes(), preparation_path(output).read_bytes()) == original
+
+
 def test_export_filename_uses_explicit_model_name() -> None:
     assert (
         export_filename_for_target("liveaction_span", {"name": "1080p", "h": 1080, "w": 1920})
@@ -259,11 +280,34 @@ def test_channel_major_export_rejects_onnx_space_to_depth() -> None:
         _validate_channel_major_unshuffle_graph(model)
 
 
+def test_fp16_names_avoid_existing_cast_outputs_and_cover_subgraphs():
+    from onnx import helper
+
+    occupied = "x_cast_to_trtvideo_node_0"
+    branch = helper.make_graph([helper.make_node("Identity", ["x"], ["y"])], "branch", [], [])
+    graph = helper.make_graph(
+        [
+            helper.make_node("Shape", ["x"], ["shape"]),
+            helper.make_node("Identity", ["x"], [occupied], name="keep"),
+            helper.make_node("If", ["cond"], ["z"], then_branch=branch, else_branch=branch),
+        ],
+        "root",
+        [],
+        [],
+    )
+    prepare_onnx._name_unnamed_nodes(graph)
+    names = [node.name for node in graph.node]
+    names.extend(attr.g.node[0].name for attr in graph.node[2].attribute)
+    assert all(names) and len(set(names)) == 5
+    assert names[1] == "keep"
+    assert f"x_cast_to_{names[0]}" != occupied
+
+
 def test_fp16_conversion_suppresses_only_expected_truncation_warnings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source_model = object()
+    source_model = SimpleNamespace(graph=SimpleNamespace(node=[]))
     converted_model = object()
     saved: list[tuple[object, str]] = []
 
