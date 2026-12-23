@@ -306,7 +306,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   Concurrent demos must use separate cache roots.
 - Publish model sidecars and process result/profile files without shared
   temporary names. Compatibility reports reject destinations that overlap
-  their inputs and roll back both JSON and Markdown on publication errors.
+  their inputs, including external weights of incomplete ONNX bundles and
+  checkpoint exports. If input paths cannot be determined, use a fresh
+  report directory. Publication errors roll back both JSON and Markdown.
 - Reject overlapping processing destinations, including hard links. Progress
   and lifecycle reports no longer truncate linked files. Native SDK warnings
   go to stderr instead of corrupting JSON or JSONL on stdout. Invalid explicit
