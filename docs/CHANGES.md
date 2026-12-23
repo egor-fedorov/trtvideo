@@ -142,7 +142,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   Replace low-level `make -C benchmarks` recipes with `python3.12 -m benchmarks step --help`;
   the existing workflow launcher and root figure targets remain available.
   GPU-free plans work before asset preparation and print JSON on stdout.
-  Resume verifies completed outputs and image IDs under a single-writer lock
+  Resume verifies completed outputs, linked quality evidence, Nsight trace
+  and database hashes, and image IDs under a single-writer lock
   and archives unfinished project, diagnostic and comparative quality attempts.
   Start a fresh workflow for older journals without output hashes.
 - Benchmark output validation and lifecycle analysis now live in the repository
@@ -191,10 +192,12 @@ Before `1.0.0`, use pragmatic semantic versioning:
   which slowdown reasons invalidate a measurement.
 - Tuned publication binds selection, search state, TAS preflight, quality
   reports and run manifests to the campaign. Matrix verification and export
-  recheck winner quality against the workload. Export verifies round order
-  and recomputes statistics from measurements with consistent output dimensions,
-  resource usage and NVML coverage. Existing published snapshots remain
-  readable, but incomplete raw evidence cannot be republished.
+  recheck winner quality against the workload. Export replays candidate
+  selection, TAS preflight gates and round order, then checks process timing,
+  video format, CPU and energy accounting before computing statistics.
+  Diagnostic export verifies the recorded `trtexec` command, GPU telemetry
+  and Nsight frame counts. Existing published snapshots remain readable,
+  but incomplete raw evidence cannot be republished.
 - Benchmark preparation verifies each cached FP16 model against its FP32
   export, conversion settings and tool versions. Rerun asset preparation once
   for older caches; an unchanged verified resolution is not reconverted.

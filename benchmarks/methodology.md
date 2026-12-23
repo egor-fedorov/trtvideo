@@ -252,7 +252,10 @@ most resource-efficient configuration that preserves its peak throughput.
 Selection completion is proven by `search-state.json`: it records every
 reconnaissance point, the stop reason, sentinel or resource-limit evidence,
 shortlist, confirmation evidence, and graph probe. Missing evidence or an
-unproven stop invalidates the search.
+unproven stop invalidates the search. Offline export replays this selection
+from the recorded suites and individual run manifests. It checks the required
+run counts, reproducibility, spread rule, shortlist and winner rather than
+accepting a median computed from an arbitrary subset.
 
 TAS first checks full quality for all four I/O configurations, then measures
 each eligible point once during reconnaissance. The top three eligible points
@@ -275,6 +278,9 @@ its own captures, retained output (when inference passed), and comparisons.
 No controls are shared across workload variants, sessions, or the independent
 winner check. Completed schema-1 preflights remain readable as self-contained
 evidence; do not mix partially completed layouts.
+For each admitted TAS profile the exporter checks the controls, numerical
+thresholds and frame coverage again. A profile disqualified at inference
+does not need a product-output comparison.
 
 During the 300-frame RealESRGAN reconnaissance pass, NVENC rate control does not
 reliably converge. The observed bitrate is recorded but not validated. The
@@ -557,6 +563,13 @@ The exporter also validates the campaign configuration and replays the event
 log against the required round order and idle times. Failed attempts do not
 count as completed steps.
 
+Before computing medians, check the observed codec, pixel format, B-frame
+count and color tags on both warmup and measured outputs. Each lifecycle
+duration must be non-negative, even if the three phases add up to wall time.
+Per run, CPU time must reconcile with the user and system counters, core use
+and available capacity. Mean power and energy per frame must agree with the
+same integrated energy divided by process wall time and frame count, respectively.
+
 ## Timing Contract
 
 Each warmup or measured video invocation and each diagnostic trtexec invocation
@@ -724,6 +737,11 @@ output dimensions and FP32 bindings. Keep the suite's `engine.json` and
 against the workload and recorded hashes without requiring model binaries.
 For each suite the exporter checks consecutive, unique `run-NN/manifest.json`
 references, run indices and the positive, finite QPS recorded in both places.
+The recorded command must use the verified engine, device, timing output,
+warmup, flags and requested iteration count. When `trtexec` reports a timing
+trace, its measured query count must match the request. The command itself
+is not an observation. Each run must agree with the environment's power limit
+and have consistent temperature readings.
 The initial spread determines whether two additional measurements are
 required. The final spread must satisfy the measured workload's limit.
 Values, median, extrema and relative spread are recalculated from the run
@@ -739,7 +757,10 @@ label initialization, the frame loop, decode batches, color conversion,
 TensorRT, NVENC, and mux. Collection uses CUDA, NVTX, OS-runtime, and NvVideo
 tracing plus the selected GPU's video accelerator trace. CPU IP sampling and
 scheduler context-switch tracing are disabled to avoid privileged container
-execution. Profiler-affected FPS is never published.
+execution. Profiler-affected FPS is never published. Collection records SHA-256
+for both the trace and standalone SQLite database. Resume and export verify
+these digests and require the requested frame count to match both decoded
+frames and packets before using it as a denominator.
 
 ## Environment Contract
 
@@ -828,7 +849,9 @@ timestamps for the start of the idle wait, step start and step end. A new
 step after a completed one waits the full configured interval, including on
 resume: unobserved downtime is not credited. UTC is descriptive, not a duration
 clock. Do not resume across a reboot: a regressing monotonic clock or
-overlapping steps are rejected. Version 1 events retain their original UTC
+overlapping steps are rejected. Each completed step must contain at least
+the recorded wall time of its measured process, allowing one nanosecond
+for timer precision. Version 1 events retain their original UTC
 validation. The immutable config records the
 execution profile and runner arguments used by every round. A campaign is
 publishable only after product-output and tensor-space evidence match the same
