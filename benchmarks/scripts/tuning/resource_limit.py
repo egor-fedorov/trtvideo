@@ -10,13 +10,13 @@ from typing import Any
 from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
 from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
-    artifact_path,
     execution_profile,
     load_json,
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number
 from benchmarks.scripts.runtime.nvml import valid_sampling_window
 from benchmarks.scripts.tuning.contract import Candidate, MeasurementPolicy, TunedCandidate
+from benchmarks.scripts.tuning.evidence import EvidencePaths, RepositoryEvidence
 
 _CUDA_OOM_MARKERS = (
     "Error Code 2: OutOfMemory",
@@ -49,10 +49,6 @@ class ResourceLimitEvidence:
             "stderr": self.stderr_path,
             "stderr_sha256": self.stderr_sha256,
         }
-
-
-def _relative(path: Path, root: Path) -> str:
-    return path.resolve().relative_to(root.resolve()).as_posix()
 
 
 def _contains_cuda_oom(stderr: str) -> bool:
@@ -118,9 +114,13 @@ def detect_cuda_oom(
     suite_path: Path,
 ) -> ResourceLimitEvidence | None:
     """Return hashed CUDA OOM evidence from an invalid benchmark suite."""
-    resolved_root = root.resolve()
-    resolved_suite = suite_path.resolve()
-    suite = load_json(resolved_suite)
+    resolved = suite_path.resolve()
+    return _detect_cuda_oom(RepositoryEvidence(root), resolved, load_json(resolved))
+
+
+def _detect_cuda_oom(
+    source: EvidencePaths, resolved_suite: Path, suite: dict[str, Any]
+) -> ResourceLimitEvidence | None:
     if suite.get("status") != "invalid" or suite.get("errors"):
         return None
     runs = suite.get("runs")
@@ -131,17 +131,17 @@ def detect_cuda_oom(
     for index, run in enumerate(runs, 1):
         if not isinstance(run, dict):
             return None
-        manifest_path = artifact_path(
-            resolved_root,
-            run.get("manifest"),
-            label="resource-limit run manifest",
-        )
+        manifest_path = source.resolve(run.get("manifest", ""))
         if manifest_path != resolved_suite.parent / f"run-{index:02d}/manifest.json":
             return None
         manifest = load_json(manifest_path)
         if manifest.get("status") == "valid":
             nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml")
-            if manifest.get("errors") or not valid_sampling_window(nvml, interval):
+            if (
+                manifest.get("errors")
+                or manifest.get("reproducibility", {}).get("publishable") is not True
+                or not valid_sampling_window(nvml, interval)
+            ):
                 return None
             continue
         if manifest.get("status") != "invalid" or evidence is not None:
@@ -152,7 +152,7 @@ def detect_cuda_oom(
             manifest,
             stage,
             interval,
-            manifest_path.with_name(output_name).relative_to(resolved_root).as_posix(),
+            source.canonical(manifest_path.with_name(output_name)),
         ):
             return None
         artifact_name = f"{stage}_stderr"
@@ -162,7 +162,7 @@ def detect_cuda_oom(
         value = artifacts.get(artifact_name)
         if not isinstance(value, str):
             return None
-        stderr_path = artifact_path(resolved_root, value, label=f"resource-limit {artifact_name}")
+        stderr_path = source.resolve(value)
         expected_name = f"{stage}.stderr.log"
         if stderr_path != manifest_path.parent / expected_name or not stderr_path.is_file():
             return None
@@ -171,9 +171,9 @@ def detect_cuda_oom(
             return None
         evidence = ResourceLimitEvidence(
             kind="cuda-out-of-memory",
-            suite_path=_relative(resolved_suite, resolved_root),
-            run_manifest_path=_relative(manifest_path, resolved_root),
-            stderr_path=_relative(stderr_path, resolved_root),
+            suite_path=source.canonical(resolved_suite),
+            run_manifest_path=source.canonical(manifest_path),
+            stderr_path=source.canonical(stderr_path),
             stderr_sha256=hashlib.sha256(stderr).hexdigest(),
         )
     return evidence
@@ -187,11 +187,13 @@ def validate_cuda_oom_record(
     workload_id: str,
     variant: str,
     contract_version: int,
-    root: Path,
+    source: EvidencePaths,
     suite_path: Path,
 ) -> None:
     """Revalidate a persisted resource-ceiling record from raw artifacts."""
     try:
+        if source.resolve(record.get("suite", "")) != suite_path:
+            raise ResourceLimitError("Resource-limit evidence changed")
         suite = load_json(suite_path)
         parameters = suite.get("parameters")
         if not isinstance(parameters, dict):
@@ -203,17 +205,7 @@ def validate_cuda_oom_record(
             "variant": variant,
         }
         changed = [key for key, value in expected_suite.items() if suite.get(key) != value]
-        expected_parameters = {
-            **candidate.execution_profile(),
-            "frames": policy.measured_frames,
-            "warmup_frames": policy.warmup_frames,
-            "initial_runs": policy.initial_runs,
-            "extra_runs_on_spread": policy.extra_runs_on_spread,
-            "spread_threshold": policy.spread_threshold,
-            "max_relative_spread": policy.max_relative_spread,
-            "idle_seconds": policy.idle_seconds,
-            "bitrate_validation": policy.bitrate_validation,
-        }
+        expected_parameters = {**candidate.execution_profile(), **policy.suite_parameters()}
         changed.extend(
             key for key, value in expected_parameters.items() if parameters.get(key) != value
         )
@@ -223,7 +215,7 @@ def validate_cuda_oom_record(
             raise ResourceLimitError(
                 "Resource-limit contract changed: " + ", ".join(sorted(set(changed)))
             )
-        detected = detect_cuda_oom(root=root, suite_path=suite_path)
+        detected = _detect_cuda_oom(source, suite_path, suite)
     except (ManifestContractError, OSError) as exc:
         raise ResourceLimitError(f"Invalid resource-limit artifact: {exc}") from exc
     expected_record = (

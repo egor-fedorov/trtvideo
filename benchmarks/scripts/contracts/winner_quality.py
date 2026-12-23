@@ -1,5 +1,7 @@
 """Identity shared by the matrix producer and consumer of final quality reports."""
 
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.campaign.core import IMPLEMENTATIONS, PARTICIPANTS
@@ -12,6 +14,7 @@ from benchmarks.scripts.contracts.model_space import (
 )
 from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.quality.product_output import ProductOutputError, ProductOutputThresholds
+from benchmarks.scripts.runtime.io import verify_file
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
 
 WINNER_QUALITY_TYPES = {
@@ -179,6 +182,32 @@ def validate_product_comparisons(
                 f"Product-output {implementation} failed quality checks: {errors}"
             )
     return by_implementation
+
+
+def verify_product_output_files(report: dict[str, Any], *, resolve: Callable[[str], Path]) -> None:
+    """Follow the run, metric and crop references without reopening any MP4."""
+    reference = report["reference"]
+    verify_file(resolve(reference["run_manifest"]), reference["run_manifest_sha256"])
+    comparisons = report["comparisons"]
+    expected = set(IMPLEMENTATIONS.values()) - {"trtvideo"}
+    if (
+        not isinstance(comparisons, list)
+        or len(comparisons) != len(expected)
+        or {item["implementation"] for item in comparisons} != expected
+    ):
+        raise ValueError("Incomplete product-output comparisons")
+    for comparison in comparisons:
+        verify_file(resolve(comparison["run_manifest"]), comparison["run_manifest_sha256"])
+        for key in ("psnr", "ssim"):
+            metric = comparison["metrics"][key]
+            verify_file(resolve(metric["stats_path"]), metric["stats_sha256"])
+            verify_file(resolve(metric["ffmpeg_log"]), metric["ffmpeg_log_sha256"])
+    for product in IMPLEMENTATIONS.values():
+        crops = report["visual_crops"][product]
+        if not isinstance(crops, list) or not crops:
+            raise ValueError(f"Missing product-output crops for {product}")
+        for crop in crops:
+            verify_file(resolve(crop["path"]), crop["sha256"])
 
 
 def validate_winner_quality(

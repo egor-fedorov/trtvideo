@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sqlite3
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -15,6 +14,11 @@ from benchmarks.scripts.contracts.engine import (
     validate_static_engine_metadata,
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
+from benchmarks.scripts.diagnostics.nsight_evidence import (
+    require_standalone_sqlite,
+    verify_nsight_evidence,
+)
+from benchmarks.scripts.runners.trtexec import build_trtexec_command
 from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json, sha256_file
 from benchmarks.scripts.runtime.nvml import valid_measured_sampling
 from benchmarks.scripts.runtime.suite import (
@@ -27,6 +31,8 @@ from trtvideo.artifacts import write_atomic_text
 
 CANONICAL_ROOT = PurePosixPath("artefacts/benchmarks/diagnostics")
 DEFAULT_OUTPUT = Path("benchmarks/results/rtx-3090/diagnostics.json")
+# A sanity bound for the recorded sensor values. Thermal throttling is checked separately.
+MAX_TRTEXEC_TEMPERATURE_C = 125
 TRTEXEC_WORKLOADS = (
     ("realesrgan_x2plus_madrid", "RealESRGAN_x2plus", "realesrgan-x2plus-madrid-v1", "720p"),
     ("realesrgan_x2plus_madrid", "RealESRGAN_x2plus", "realesrgan-x2plus-madrid-v1", "1080p"),
@@ -185,15 +191,11 @@ def _copy_rows(
 
 def analyze_nsight_sqlite(path: Path, *, frames: int) -> dict[str, Any]:
     """Derive frame-loop overlap and copy findings from an Nsight SQLite export."""
-    _require(frames > 0, "Nsight frame count must be positive")
-    # A published digest covers the finalized database only, not a live journal.
-    for suffix in ("-wal", "-shm", "-journal"):
-        _require(
-            not os.path.lexists(f"{path}{suffix}"),
-            f"Nsight SQLite is not standalone: {path}{suffix}",
-        )
+    _require(is_integer(frames) and frames > 0, "Nsight frame count must be a positive integer")
+    path = path.resolve()
+    require_standalone_sqlite(path, error=DiagnosticPublicationError)
     try:
-        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
     except sqlite3.Error as exc:
         raise DiagnosticPublicationError(f"Cannot open Nsight SQLite {path}: {exc}") from exc
     try:
@@ -284,6 +286,20 @@ def _environment_contract(environment: dict[str, Any]) -> dict[str, Any]:
     return {key: environment[key] for key in ("cpu", "gpu", "image")}
 
 
+def _trtexec_path(value: str) -> str:
+    """Compare full checkout paths without resolving unarchived model binaries."""
+    path = PurePosixPath(value.removeprefix("/app/"))
+    _require(
+        bool(path.parts)
+        and not path.is_absolute()
+        and ".." not in path.parts
+        and "\x00" not in value
+        and not value.endswith(("/", "/.")),
+        f"Invalid trtexec command path: {value!r}",
+    )
+    return str(path)
+
+
 def _verify_trtexec_assets(
     directory: Path,
     source: EvidenceSource,
@@ -323,6 +339,8 @@ def _verify_trtexec_assets(
     engine = assets.get("engine")
     _require(
         isinstance(engine, dict)
+        and isinstance(engine.get("path"), str)
+        and engine["path"] == _trtexec_path(engine["path"])
         and isinstance(engine.get("sha256"), str)
         and len(engine["sha256"]) == 64
         and engine["sha256"] == sidecar.get("engine_sha256"),
@@ -368,6 +386,84 @@ def _trtexec_statistics(
         "trtexec statistics differ from raw runs",
     )
     return statistics
+
+
+def _verify_trtexec_command(
+    manifest: dict[str, Any], run_dir: PurePosixPath, gpu: dict[str, Any]
+) -> None:
+    parameters = manifest["parameters"]
+    # Older coordinator runs only recorded the host index. The exposed device was zero.
+    device = parameters.get("gpu_id", 0)
+    warmup = parameters.get("warmup_ms")
+    _require(
+        is_integer(device)
+        and device >= 0
+        and (device == 0 or device == gpu.get("index"))
+        and is_integer(warmup)
+        and warmup >= 0
+        and is_integer(parameters["frames"])
+        and parameters["cuda_graph"] is False
+        and parameters["data_transfers"] is False,
+        f"Invalid trtexec command parameters: {run_dir}",
+    )
+    times = run_dir / "trtexec.times.json"
+    _require(
+        manifest["artifacts"].get("times") == str(times),
+        f"Wrong trtexec timing artifact: {run_dir}",
+    )
+    expected = build_trtexec_command(
+        argparse.Namespace(
+            engine=manifest["assets"]["engine"]["path"],
+            gpu_id=device,
+            warmup_ms=warmup,
+            cuda_graph=parameters["cuda_graph"],
+        ),
+        export_times=Path(times),
+        iterations=parameters["frames"],
+    )
+    command = manifest.get("command")
+    if not isinstance(command, list) or not all(isinstance(arg, str) for arg in command):
+        raise DiagnosticPublicationError(f"Invalid trtexec command: {run_dir}")
+    options = []
+    for arg in command[1:]:
+        name, _, value = arg.partition("=")
+        if name in ("--loadEngine", "--exportTimes"):
+            arg = f"{name}={_trtexec_path(value)}"
+        options.append(arg)
+    # Preserve multiplicity so even identical duplicate options fail closed.
+    _require(
+        command[:1] == expected[:1] and sorted(options) == sorted(expected[1:]),
+        f"Recorded trtexec command differs from contract: {run_dir}",
+    )
+
+
+def _trtexec_nvml(manifest: dict[str, Any], power_limit: float) -> dict[str, Any]:
+    path = manifest["artifacts"]["manifest"]
+    metrics = manifest["metrics"]
+    nvml = metrics.get("nvml")
+    if not isinstance(nvml, dict) or not valid_measured_sampling(
+        nvml,
+        manifest["parameters"].get("nvml_sample_interval_ms"),
+        metrics.get("process_wall_time_sec"),
+    ):
+        raise DiagnosticPublicationError(f"Invalid trtexec NVML coverage: {path}")
+    power = nvml.get("power")
+    _require(
+        isinstance(power, dict)
+        and is_finite_number(power.get("limit_w"))
+        and power["limit_w"] == power_limit
+        and power.get("power_cap_observed") is ("sw_power_cap" in nvml["throttle_reasons"]),
+        f"Inconsistent trtexec GPU power limit or cap: {path}",
+    )
+    temperature = nvml.get("temperature")
+    _require(
+        isinstance(temperature, dict)
+        and is_integer(temperature.get("peak_c"))
+        and is_integer(temperature.get("start_c"))
+        and 0 <= temperature["start_c"] <= temperature["peak_c"] <= MAX_TRTEXEC_TEMPERATURE_C,
+        f"Invalid trtexec GPU temperature: {path}",
+    )
+    return nvml
 
 
 def _read_trtexec_run(
@@ -424,10 +520,16 @@ def _read_trtexec_run(
         is_finite_number(qps)
         and qps > 0
         and is_finite_number(run.get("throughput_qps"))
-        and run["throughput_qps"] == qps
-        and metrics.get("processed_iterations") == suite["parameters"]["frames"],
+        and run["throughput_qps"] == qps,
         f"Invalid or inconsistent trtexec throughput: {path}",
     )
+    # Legacy processed_iterations echoed --iterations. Only a timing trace is an observation.
+    for key in ("processed_iterations", "timing_trace_queries"):
+        if key in metrics:
+            _require(
+                is_integer(metrics[key]) and metrics[key] == suite["parameters"]["frames"],
+                f"Inconsistent trtexec {key}: {path}",
+            )
     return manifest, digest
 
 
@@ -454,7 +556,10 @@ def _compact_trtexec(
     parameters = suite.get("parameters")
     if not isinstance(parameters, dict):
         raise DiagnosticPublicationError(f"Invalid trtexec parameters: {suite_path}")
-    _require(parameters.get("frames") == 1000, f"Wrong trtexec frame count: {suite_path}")
+    _require(
+        is_integer(parameters.get("frames")) and parameters["frames"] == 1000,
+        f"Wrong trtexec frame count: {suite_path}",
+    )
     _require(parameters.get("cuda_graph") is False, f"CUDA Graph enabled: {suite_path}")
     _require(parameters.get("data_transfers") is False, f"Transfers enabled: {suite_path}")
 
@@ -476,24 +581,25 @@ def _compact_trtexec(
     workload = _verify_trtexec_assets(
         suite_path.parent, source, base, variant, assets, contract_root
     )
-    for manifest in manifests[1:]:
+    gpu = environment.get("gpu")
+    if not isinstance(gpu, dict):
+        raise DiagnosticPublicationError(f"Missing trtexec GPU environment: {suite_path}")
+    if "index" in gpu:
+        _require(
+            is_integer(gpu["index"]) and gpu["index"] >= 0,
+            f"Invalid trtexec host GPU index: {suite_path}",
+        )
+    power_limit = gpu.get("power_limit_w")
+    if not is_finite_number(power_limit) or power_limit <= 0:
+        raise DiagnosticPublicationError(f"Invalid trtexec GPU power limit: {suite_path}")
+    for index, manifest in enumerate(manifests, 1):
         _require(manifest.get("environment") == environment, f"Run environment drift: {suite_path}")
         _require(manifest.get("assets") == assets, f"Run asset drift: {suite_path}")
+        _verify_trtexec_command(manifest, directory / f"run-{index:02d}", gpu)
     values = [float(manifest["metrics"]["throughput_qps"]) for manifest in manifests]
     statistics = _trtexec_statistics(suite, workload, values)
 
-    nvml = [manifest.get("metrics", {}).get("nvml") for manifest in manifests]
-    _require(
-        all(
-            valid_measured_sampling(
-                item,
-                parameters.get("nvml_sample_interval_ms"),
-                manifest["metrics"].get("process_wall_time_sec"),
-            )
-            for item, manifest in zip(nvml, manifests, strict=True)
-        ),
-        f"Invalid trtexec NVML coverage: {suite_path}",
-    )
+    nvml = [_trtexec_nvml(manifest, power_limit) for manifest in manifests]
     result = {
         "workload_id": workload_id,
         "workload": workload_name,
@@ -527,22 +633,15 @@ def _compact_nsight(
         CANONICAL_ROOT / "nsight" / f"{base}-{variant}" / "manifest.json"
     )
     manifest, manifest_sha = read_json_snapshot(manifest_path, error=DiagnosticPublicationError)
-    _require(manifest.get("document_type") == "nsight-diagnostic", "Wrong Nsight document")
-    _require(manifest.get("scope") == "diagnostic", "Wrong Nsight scope")
-    _require(manifest.get("status") == "valid", "Nsight diagnostic is invalid")
-    _require(manifest.get("publishable") is False, "Nsight trace cannot be a performance result")
-    _require(manifest.get("errors") == [], "Nsight diagnostic has errors")
     _require(manifest.get("workload_id") == workload_id, "Wrong Nsight workload")
     _require(manifest.get("variant") == variant, "Wrong Nsight variant")
     _require(manifest.get("benchmark_contract_version") == 2, "Wrong Nsight contract")
-    _require(manifest.get("profile", {}).get("returncode") == 0, "Nsight command failed")
-    validation = manifest.get("profile", {}).get("output_validation", {})
-    _require(validation.get("valid") is True, "Nsight output validation failed")
-    checks = validation.get("checks")
-    _require(
-        isinstance(checks, dict) and bool(checks) and all(v is True for v in checks.values()),
-        "Nsight output checks are incomplete",
-    )
+    try:
+        frames, trace_path, sqlite_path = verify_nsight_evidence(
+            manifest, directory=manifest_path.parent, resolve=source.resolve, digest=_digest
+        )
+    except (OSError, ValueError) as exc:
+        raise DiagnosticPublicationError(str(exc)) from exc
 
     environment = manifest["environment"]
     _require(_source_is_clean(environment), "Nsight source is dirty")
@@ -554,11 +653,6 @@ def _compact_nsight(
     for key, value in expected_environment["software"].items():
         _require(environment["software"].get(key) == value, f"Nsight software drift: {key}")
 
-    trace_path = source.resolve(str(manifest["artifacts"]["trace"]))
-    sqlite_path = source.resolve(str(manifest["artifacts"]["sqlite"]))
-    _require(trace_path.is_file() and trace_path.stat().st_size > 0, "Nsight trace is missing")
-    _require(sqlite_path.is_file() and sqlite_path.stat().st_size > 0, "Nsight SQLite is missing")
-    frames = int(manifest["parameters"]["frames"])
     findings = analyze_nsight_sqlite(sqlite_path, frames=frames)
 
     result = {
@@ -575,12 +669,12 @@ def _compact_nsight(
             },
             "trace": {
                 "path": source.canonical(trace_path),
-                "sha256": _digest(trace_path),
+                "sha256": manifest["artifacts"]["trace_sha256"],
                 "size_bytes": trace_path.stat().st_size,
             },
             "sqlite": {
                 "path": source.canonical(sqlite_path),
-                "sha256": _digest(sqlite_path),
+                "sha256": manifest["artifacts"]["sqlite_sha256"],
                 "size_bytes": sqlite_path.stat().st_size,
             },
         },

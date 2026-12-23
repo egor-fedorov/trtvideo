@@ -18,6 +18,7 @@ from benchmarks.scripts.contracts.manifest import (
     validate_run_manifest,
     validate_video_measurement,
 )
+from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.contracts.repeatability import verify_repeats
 from benchmarks.scripts.quality.preflight_tas import PreflightError, load_preflight_report
 from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json
@@ -26,7 +27,6 @@ from benchmarks.scripts.tuning.adaptive import (
     CandidatePoint,
     has_confirmed_decline,
     resource_medians,
-    resource_order,
     select_peak_equivalent,
     sentinel_recovers,
     shortlist,
@@ -41,6 +41,7 @@ from benchmarks.scripts.tuning.contract import (
     TunedCandidate,
     TuningContract,
 )
+from benchmarks.scripts.tuning.evidence import EvidencePaths, RepositoryEvidence
 from benchmarks.scripts.tuning.resource_limit import (
     ResourceLimitError,
     validate_cuda_oom_record,
@@ -81,6 +82,7 @@ class CandidateAssessment:
     suite_path: str | None = None
     suite_sha256: str | None = None
     run_sha256: list[str] = field(default_factory=list)
+    run_paths: list[str] = field(default_factory=list)
     median_peak_vram_mib: float | None = None
     median_cpu_cores: float | None = None
 
@@ -120,6 +122,15 @@ class CandidateAssessment:
             },
             "errors": [*self.errors, *([self.spread_exclusion] if self.spread_exclusion else [])],
         }
+
+
+@dataclass(frozen=True)
+class TunedRanking:
+    """Selection and the measurements used to produce it, from one read of each run."""
+
+    selection: dict[str, Any]
+    reconnaissance: list[CandidateAssessment]
+    confirmation: list[CandidateAssessment]
 
 
 def candidate_directory(sweep_dir: Path, candidate: Candidate) -> Path:
@@ -261,6 +272,8 @@ def load_disqualifications(
             raise TuningEvidenceError(f"Disqualification {candidate_id} has no reason")
         if not isinstance(evidence, str) or not evidence:
             raise TuningEvidenceError(f"Disqualification {candidate_id} has no evidence path")
+        if candidate_id in result:
+            raise TuningEvidenceError(f"Duplicate disqualification: {candidate_id}")
         result[str(candidate_id)] = {
             "reason": reason,
             "evidence": evidence,
@@ -290,7 +303,7 @@ def _performance_run_fps(
 def _validate_suite(
     assessment: CandidateAssessment,
     *,
-    root: Path,
+    source: EvidencePaths,
     suite_path: Path,
     workload_id: str,
     variant: str,
@@ -300,7 +313,7 @@ def _validate_suite(
     output_size: tuple[int, int],
     allow_unstable: bool = False,
 ) -> None:
-    assessment.suite_path = suite_path.relative_to(root).as_posix()
+    assessment.suite_path = source.canonical(suite_path)
     if not suite_path.is_file():
         assessment.reject("Performance suite evidence is missing", evidence_complete=False)
         return
@@ -339,15 +352,11 @@ def _validate_suite(
         for run_index, run in enumerate(runs, start=1):
             if not isinstance(run, dict):
                 raise TuningEvidenceError("Performance suite run entry is invalid")
-            manifest_path = artifact_path(
-                root,
-                run.get("manifest"),
-                label="Performance run",
-            )
+            manifest_path = source.resolve(run.get("manifest", ""))
             if manifest_path in manifest_paths:
                 raise TuningEvidenceError("Performance suite repeats a run manifest")
             manifest_paths.add(manifest_path)
-            if run.get("index") != run_index or isinstance(run.get("index"), bool):
+            if not is_integer(run.get("index")) or run["index"] != run_index:
                 raise TuningEvidenceError("Performance suite run indices must be consecutive")
             expected_path = suite_path.parent.resolve() / f"run-{run_index:02d}" / "manifest.json"
             if manifest_path != expected_path:
@@ -357,7 +366,10 @@ def _validate_suite(
             if not manifest_path.is_file():
                 raise TuningEvidenceError(f"Performance run manifest is missing: {manifest_path}")
             manifest, digest = read_json_snapshot(manifest_path, error=TuningEvidenceError)
+            assessment.run_paths.append(source.canonical(manifest_path))
             assessment.run_sha256.append(digest)
+            if not is_integer(manifest.get("run_index")):
+                raise TuningEvidenceError("Run manifest changed run index")
             if unstable:
                 nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml", {})
                 if manifest.get("errors") or nvml.get("valid") is not True or nvml.get("errors"):
@@ -423,10 +435,13 @@ def _validate_suite(
         ):
             assessment.reject("Performance runs changed immutable evidence")
         assessment.identity = first_identity
-        if isinstance(assessment.candidate, TasCandidate):
-            assessment.median_peak_vram_mib, assessment.median_cpu_cores = resource_medians(
-                manifests
-            )
+        assessment.median_peak_vram_mib, assessment.median_cpu_cores = resource_medians(manifests)
+        if not all(
+            cpu.get("accounting") == "getrusage(RUSAGE_CHILDREN)"
+            and cpu.get("scope") == "measured-child-process-tree"
+            for cpu in (run["measured"]["metrics"]["cpu"] for run in manifests)
+        ):
+            assessment.reject("Candidate resource accounting is invalid")
     except (ManifestContractError, TuningEvidenceError, ValueError) as exc:
         assessment.reject(str(exc), evidence_complete=False)
 
@@ -499,16 +514,12 @@ def _validate_disqualification(
     assessment: CandidateAssessment,
     rejection: dict[str, str],
     *,
-    root: Path,
+    source: EvidencePaths,
     workload_id: str,
     variant: str,
     contract_version: int,
 ) -> None:
-    evidence_path = artifact_path(
-        root,
-        rejection["evidence"],
-        label=f"{assessment.candidate.candidate_id} disqualification",
-    )
+    evidence_path = source.resolve(rejection["evidence"])
     if not evidence_path.is_file():
         raise TuningEvidenceError(f"Disqualification evidence is missing: {evidence_path}")
     report = load_json(evidence_path)
@@ -540,17 +551,22 @@ def _validate_disqualification(
         )
     comparison = matching[0]
     profile = comparison.get("execution_profile")
-    if profile is not None and profile != assessment.candidate.execution_profile():
+    if (
+        report["document_type"] == "inference-parity" or profile is not None
+    ) and profile != assessment.candidate.execution_profile():
         raise TuningEvidenceError("Candidate disqualification execution profile changed")
     run_manifest_value = comparison.get("run_manifest")
+    if report["document_type"] == "product-output-parity" and not run_manifest_value:
+        raise TuningEvidenceError("Candidate disqualification has no product-output run")
     if run_manifest_value is not None:
-        run_manifest_path = artifact_path(
-            root,
-            run_manifest_value,
-            label="Disqualified product-output run",
-        )
+        run_manifest_path = source.resolve(run_manifest_value)
         identity = validate_run_manifest(
-            load_json(run_manifest_path),
+            read_verified_json(
+                run_manifest_path,
+                sha256=comparison.get("run_manifest_sha256"),
+                label="Disqualified product-output run",
+                error=TuningEvidenceError,
+            ),
             expectation=RunExpectation(
                 product=PRODUCTS[assessment.candidate.implementation],
                 workload_id=workload_id,
@@ -587,15 +603,17 @@ def _assessment_point(assessment: CandidateAssessment) -> CandidatePoint:
         or assessment.suite_path is None
     ):
         raise TuningEvidenceError(
-            f"Candidate {assessment.candidate.candidate_id} has incomplete statistics"
+            f"Candidate {assessment.candidate.candidate_id} has incomplete statistics: "
+            + ", ".join(assessment.errors)
         )
+    tas = isinstance(assessment.candidate, TasCandidate)
     return CandidatePoint(
         candidate=assessment.candidate,
         median_fps=assessment.median_fps,
         relative_spread=assessment.relative_spread,
         suite_path=assessment.suite_path,
-        median_peak_vram_mib=assessment.median_peak_vram_mib,
-        median_cpu_cores=assessment.median_cpu_cores,
+        median_peak_vram_mib=assessment.median_peak_vram_mib if tas else None,
+        median_cpu_cores=assessment.median_cpu_cores if tas else None,
     )
 
 
@@ -613,7 +631,7 @@ def verify_unstable_confirmation(
     _validate_suite(
         assessment,
         suite_path=suite_path,
-        root=root,
+        source=RepositoryEvidence(root),
         policy=policy,
         workload_id=workload["id"],
         contract_version=workload["benchmark"]["contract_version"],
@@ -639,7 +657,7 @@ def _validate_state_stage(
     variant: str,
     contract_version: int,
     sweep_dir: Path,
-    root: Path,
+    source: EvidencePaths,
     policy: MeasurementPolicy,
     output_size: tuple[int, int],
 ) -> list[CandidateAssessment]:
@@ -661,12 +679,12 @@ def _validate_state_stage(
         suite_value = entry.get("suite")
         if not isinstance(suite_value, str):
             raise TuningEvidenceError(f"Adaptive search {candidate_id} has no suite path")
-        if artifact_path(root, suite_value, label=f"{candidate_id} suite") != expected_suite:
+        if source.resolve(suite_value) != expected_suite:
             raise TuningEvidenceError(f"Adaptive search {candidate_id} changed its suite path")
         assessment = CandidateAssessment(candidate=candidate)
         _validate_suite(
             assessment,
-            root=root,
+            source=source,
             suite_path=expected_suite,
             workload_id=workload_id,
             variant=variant,
@@ -691,6 +709,13 @@ def _validate_state_stage(
                 "median_peak_vram_mib"
             ) or assessment.median_cpu_cores != entry.get("median_cpu_cores"):
                 assessment.reject("Finite search changed recorded resource medians")
+        elif (
+            not is_integer(entry.get("num_streams"))
+            or entry["num_streams"] != candidate.num_streams
+            or entry.get("cuda_graph") is not candidate.cuda_graph
+            or (stage == "reconnaissance" and candidate.cuda_graph)
+        ):
+            assessment.reject("Adaptive search changed recorded execution profile")
         assessments.append(assessment)
     return assessments
 
@@ -698,7 +723,7 @@ def _validate_state_stage(
 def _validate_finite_completion(
     *,
     state: dict[str, Any],
-    preflight: dict[str, dict[str, Any]],
+    tas_identities: dict[str, RunIdentity],
     reconnaissance: list[CandidateAssessment],
     confirmation: list[CandidateAssessment],
     contract: TuningContract,
@@ -706,7 +731,7 @@ def _validate_finite_completion(
     variant: str,
     contract_version: int,
     sweep_dir: Path,
-    root: Path,
+    source: EvidencePaths,
 ) -> None:
     """Require every TAS configuration to have measured or hashed OOM evidence."""
     if state.get("completion_reason") != "grid-exhausted" or "cuda_graph_resource_limit" in state:
@@ -736,7 +761,7 @@ def _validate_finite_completion(
                 workload_id=workload_id,
                 variant=variant,
                 contract_version=contract_version,
-                root=root,
+                source=source,
                 suite_path=suite,
             )
         except ResourceLimitError as exc:
@@ -745,9 +770,13 @@ def _validate_finite_completion(
     expected_ids = [
         candidate.candidate_id
         for candidate in contract.for_implementation("tas")
-        if preflight[candidate.candidate_id]["status"] == "valid"
+        if candidate.candidate_id in tas_identities
     ]
-    expected_exclusions = [key for key, entry in preflight.items() if entry["status"] == "invalid"]
+    expected_exclusions = [
+        candidate.candidate_id
+        for candidate in contract.for_implementation("tas")
+        if candidate.candidate_id not in tas_identities
+    ]
     if state.get("quality_exclusions") != expected_exclusions:
         raise TuningEvidenceError("Finite TAS search changed quality exclusions")
     if len(actual) != len(set(actual)) or set(actual) != set(expected_ids):
@@ -762,7 +791,7 @@ def _validate_finite_completion(
     ]
     if state.get("shortlist") != expected_shortlist:
         raise TuningEvidenceError("Finite TAS search changed its shortlist")
-    if {item.candidate.candidate_id for item in confirmation} != set(expected_shortlist):
+    if [item.candidate.candidate_id for item in confirmation] != expected_shortlist:
         raise TuningEvidenceError(
             "Finite TAS search must confirm exactly its best three candidates"
         )
@@ -779,13 +808,13 @@ def _validate_completion(
     variant: str,
     contract_version: int,
     sweep_dir: Path,
-    root: Path,
-    preflight: dict[str, dict[str, Any]],
+    source: EvidencePaths,
+    tas_identities: dict[str, RunIdentity],
 ) -> None:
     if implementation == "tas":
         _validate_finite_completion(
             state=state,
-            preflight=preflight,
+            tas_identities=tas_identities,
             reconnaissance=reconnaissance,
             confirmation=confirmation,
             contract=contract,
@@ -793,7 +822,7 @@ def _validate_completion(
             variant=variant,
             contract_version=contract_version,
             sweep_dir=sweep_dir,
-            root=root,
+            source=source,
         )
         return
     reconnaissance_points = [_assessment_point(item) for item in reconnaissance]
@@ -806,6 +835,29 @@ def _validate_completion(
     early_stop_after = state.get("early_stop_after_streams")
     resource_limit = state.get("resource_limit")
     full_range = list(contract.search.stream_range)
+    if early_stop_after is not None and (
+        not is_integer(early_stop_after) or early_stop_after not in full_range[:-1]
+    ):
+        raise TuningEvidenceError("Adaptive search has an invalid early-stop point")
+    # The runner probes the sentinel on the first confirmed decline, before filling any gaps.
+    first_decline = next(
+        (
+            streams[index]
+            for index in range(len(streams))
+            if streams[index] != contract.search.sentinel_streams
+            and has_confirmed_decline(
+                reconnaissance_points[: index + 1],
+                relative_margin=contract.search.decline_margin,
+                patience=contract.search.decline_patience,
+            )
+        ),
+        None,
+    )
+    if first_decline != early_stop_after:
+        raise TuningEvidenceError(
+            f"Adaptive search {implementation} stopped without a confirmed decline "
+            "or missed the first decline"
+        )
     if reason in {"range-exhausted", "sentinel-recovery-range-exhausted"}:
         if resource_limit is not None:
             raise TuningEvidenceError(
@@ -819,9 +871,13 @@ def _validate_completion(
             raise TuningEvidenceError(
                 f"Adaptive search {implementation} recorded an unexpected early stop"
             )
-        if reason == "sentinel-recovery-range-exhausted" and not isinstance(
-            early_stop_after,
-            int,
+        if reason == "sentinel-recovery-range-exhausted" and (
+            early_stop_after is None
+            or not sentinel_recovers(
+                reconnaissance_points[: streams.index(early_stop_after) + 1],
+                reconnaissance_points[-1],
+                relative_margin=contract.search.decline_margin,
+            )
         ):
             raise TuningEvidenceError(
                 f"Adaptive search {implementation} has no recovered early-stop point"
@@ -852,14 +908,6 @@ def _validate_completion(
             if stream_count(point.candidate) != contract.search.sentinel_streams
         ]
         sentinel = reconnaissance_points[-1]
-        if not has_confirmed_decline(
-            regular,
-            relative_margin=contract.search.decline_margin,
-            patience=contract.search.decline_patience,
-        ):
-            raise TuningEvidenceError(
-                f"Adaptive search {implementation} stopped without a confirmed decline"
-            )
         if sentinel_recovers(
             regular,
             sentinel,
@@ -901,7 +949,7 @@ def _validate_completion(
                 workload_id=workload_id,
                 variant=variant,
                 contract_version=contract_version,
-                root=root,
+                source=source,
                 suite_path=expected_suite,
             )
         except ResourceLimitError as exc:
@@ -927,11 +975,7 @@ def _validate_completion(
                     f"Adaptive search {implementation} has an invalid OOM sentinel stop"
                 )
             expected = list(range(contract.search.minimum_streams, early_stop_after + 1))
-            if streams != expected or not has_confirmed_decline(
-                reconnaissance_points,
-                relative_margin=contract.search.decline_margin,
-                patience=contract.search.decline_patience,
-            ):
+            if streams != expected:
                 raise TuningEvidenceError(
                     f"Adaptive search {implementation} has an unproven pre-sentinel decline"
                 )
@@ -980,7 +1024,7 @@ def _validate_completion(
     )
     if graph_probe != expected_graph:
         raise TuningEvidenceError(f"Adaptive search {implementation} changed its CUDA Graph probe")
-    expected_confirmation = set(expected_shortlist)
+    expected_confirmation = expected_shortlist.copy()
     graph_limit = state.get("cuda_graph_resource_limit")
     if graph_limit is not None:
         if expected_graph is None or not isinstance(graph_limit, dict):
@@ -995,7 +1039,7 @@ def _validate_completion(
                 workload_id=workload_id,
                 variant=variant,
                 contract_version=contract_version,
-                root=root,
+                source=source,
                 suite_path=suite,
             )
         except ResourceLimitError as exc:
@@ -1003,8 +1047,8 @@ def _validate_completion(
                 f"CUDA Graph resource-limit evidence is invalid: {exc}"
             ) from exc
     elif expected_graph is not None:
-        expected_confirmation.add(expected_graph)
-    if set(confirmation_by_id) != expected_confirmation:
+        expected_confirmation.append(expected_graph)
+    if list(confirmation_by_id) != expected_confirmation:
         raise TuningEvidenceError(
             f"Adaptive search {implementation} has unexpected confirmation candidates"
         )
@@ -1016,12 +1060,10 @@ def _load_adaptive_assessments(
     workload: dict[str, Any],
     variant: str,
     sweep_dir: Path,
-    root: Path,
-) -> tuple[list[CandidateAssessment], list[CandidateAssessment], dict[str, Any], str]:
-    state_path = sweep_dir / "search-state.json"
-    if not state_path.is_file():
-        raise TuningEvidenceError(f"Adaptive search state is missing: {state_path}")
-    state, state_sha = read_json_snapshot(state_path, error=TuningEvidenceError)
+    source: EvidencePaths,
+    state: dict[str, Any],
+    tas_identities: dict[str, RunIdentity],
+) -> tuple[list[CandidateAssessment], list[CandidateAssessment]]:
     contract_version = int(workload["benchmark"]["contract_version"])
     expected = {
         "schema_version": 3,
@@ -1045,18 +1087,9 @@ def _load_adaptive_assessments(
     preflight_path = sweep_dir / "tas-preflight" / "preflight.json"
     if (
         not isinstance(preflight_record, dict)
-        or artifact_path(root, preflight_record.get("path"), label="TAS preflight")
-        != preflight_path
+        or source.resolve(preflight_record.get("path", "")) != preflight_path
     ):
         raise TuningEvidenceError("Adaptive search changed its TAS preflight path")
-    _verified_quality_report(root, preflight_record)
-    preflight = load_tas_preflight(
-        preflight_path,
-        root=root,
-        contract=contract,
-        workload=workload,
-        variant=variant,
-    )
 
     reconnaissance_all = []
     confirmation_all = []
@@ -1076,7 +1109,7 @@ def _load_adaptive_assessments(
             variant=variant,
             contract_version=contract_version,
             sweep_dir=sweep_dir,
-            root=root,
+            source=source,
             output_size=benchmark_output_size(workload, variant),
             policy=contract.search.reconnaissance,
         )
@@ -1092,7 +1125,7 @@ def _load_adaptive_assessments(
             variant=variant,
             contract_version=contract_version,
             sweep_dir=sweep_dir,
-            root=root,
+            source=source,
             output_size=benchmark_output_size(workload, variant),
             policy=contract.search.confirmation,
         )
@@ -1106,21 +1139,14 @@ def _load_adaptive_assessments(
             variant=variant,
             contract_version=contract_version,
             sweep_dir=sweep_dir,
-            root=root,
-            preflight=preflight,
+            source=source,
+            tas_identities=tas_identities,
         )
         reconnaissance_all.extend(reconnaissance)
         confirmation_all.extend(confirmation)
     for assessment in [*reconnaissance_all, *confirmation_all]:
         if isinstance(assessment.candidate, TasCandidate) and assessment.identity is not None:
-            record = preflight[assessment.candidate.candidate_id]
-            product = _verified_quality_report(root, record["quality"]["product_output"])
-            comparison = next(
-                row for row in product["comparisons"] if row["implementation"] == PRODUCTS["tas"]
-            )
-            identity = _preflight_product_identity(
-                comparison, assessment.candidate, root, workload, variant
-            )
+            identity = tas_identities[assessment.candidate.candidate_id]
             if (
                 identity.tuning_implementation_key()
                 != assessment.identity.tuning_implementation_key()
@@ -1128,7 +1154,7 @@ def _load_adaptive_assessments(
                 raise TuningEvidenceError(
                     "TAS preflight changed image, engine, or session evidence"
                 )
-    return reconnaissance_all, confirmation_all, state, state_sha
+    return reconnaissance_all, confirmation_all
 
 
 def _winner(
@@ -1137,29 +1163,18 @@ def _winner(
     *,
     equivalence_margin: float,
 ) -> CandidateAssessment | None:
-    eligible = [
-        assessment
+    eligible = {
+        assessment.candidate: assessment
         for assessment in assessments
         if assessment.candidate.implementation == implementation
         and assessment.eligible
         and assessment.median_fps is not None
-    ]
-    if not eligible:
-        return None
-
-    maximum = max(
-        assessment.median_fps for assessment in eligible if assessment.median_fps is not None
+    }
+    winner = select_peak_equivalent(
+        (_assessment_point(item) for item in eligible.values()),
+        equivalence_margin=equivalence_margin,
     )
-    equivalent = [
-        assessment
-        for assessment in eligible
-        if assessment.median_fps is not None
-        and assessment.median_fps >= maximum * (1 - equivalence_margin)
-    ]
-    return min(
-        equivalent,
-        key=lambda assessment: resource_order(_assessment_point(assessment)),
-    )
+    return eligible[winner.candidate] if winner is not None else None
 
 
 def rank_tuned_candidates(
@@ -1174,13 +1189,67 @@ def rank_tuned_candidates(
     """Validate adaptive search evidence and select one winner per competitor."""
     root = root.resolve()
     sweep_dir = sweep_dir.resolve()
-    contract_version = int(workload["benchmark"]["contract_version"])
-    reconnaissance, assessments, search_state, state_sha = _load_adaptive_assessments(
+    state_path = sweep_dir / "search-state.json"
+    if not state_path.is_file():
+        raise TuningEvidenceError(f"Adaptive search state is missing: {state_path}")
+    state, state_sha = read_json_snapshot(state_path, error=TuningEvidenceError)
+    preflight_path = sweep_dir / "tas-preflight" / "preflight.json"
+    record = state.get("tas_preflight")
+    if (
+        not isinstance(record, dict)
+        or artifact_path(root, record.get("path"), label="TAS preflight") != preflight_path
+    ):
+        raise TuningEvidenceError("Adaptive search changed its TAS preflight path")
+    _verified_quality_report(root, record)
+    preflight = load_tas_preflight(
+        preflight_path, root=root, contract=contract, workload=workload, variant=variant
+    )
+    tas_identities = {}
+    for candidate_id, profile in preflight.items():
+        if profile["status"] != "valid":
+            continue
+        product = _verified_quality_report(root, profile["quality"]["product_output"])
+        comparison = next(
+            row for row in product["comparisons"] if row["implementation"] == PRODUCTS["tas"]
+        )
+        tas_identities[candidate_id] = _preflight_product_identity(
+            comparison, contract.candidate(candidate_id), root, workload, variant
+        )
+    return replay_tuned_search(
         contract=contract,
         workload=workload,
         variant=variant,
         sweep_dir=sweep_dir,
-        root=root,
+        source=RepositoryEvidence(root),
+        search_state=state,
+        state_sha=state_sha,
+        tas_identities=tas_identities,
+        disqualifications=disqualifications,
+    ).selection
+
+
+def replay_tuned_search(
+    *,
+    contract: TuningContract,
+    workload: dict[str, Any],
+    variant: str,
+    sweep_dir: Path,
+    source: EvidencePaths,
+    search_state: dict[str, Any],
+    state_sha: str,
+    tas_identities: dict[str, RunIdentity],
+    disqualifications: dict[str, dict[str, str]] | None = None,
+) -> TunedRanking:
+    """Reproduce selection from the verified state and eligible TAS product runs."""
+    contract_version = int(workload["benchmark"]["contract_version"])
+    reconnaissance, assessments = _load_adaptive_assessments(
+        contract=contract,
+        workload=workload,
+        variant=variant,
+        sweep_dir=sweep_dir,
+        source=source,
+        state=search_state,
+        tas_identities=tas_identities,
     )
     _enforce_shared_contract(reconnaissance)
     _enforce_shared_contract(assessments)
@@ -1191,13 +1260,19 @@ def rank_tuned_candidates(
         for error in assessment.errors
     ]
     disqualifications = disqualifications or {}
+    if not disqualifications.keys() <= {
+        item.candidate.candidate_id for item in assessments if item.eligible
+    }:
+        raise TuningEvidenceError(
+            "Disqualification references an ineligible or unconfirmed candidate"
+        )
     for assessment in assessments:
         rejection = disqualifications.get(assessment.candidate.candidate_id)
         if rejection is not None:
             _validate_disqualification(
                 assessment,
                 rejection,
-                root=root,
+                source=source,
                 workload_id=workload["id"],
                 variant=variant,
                 contract_version=contract_version,
@@ -1248,7 +1323,7 @@ def rank_tuned_candidates(
         "selection_policy": contract.selection.as_dict(),
         "tas_preflight": search_state["tas_preflight"],
         "search": {
-            "path": (sweep_dir / "search-state.json").relative_to(root).as_posix(),
+            "path": source.canonical(sweep_dir / "search-state.json"),
             "sha256": state_sha,
             "completion": {
                 implementation: search_state["implementations"][implementation]["completion_reason"]
@@ -1304,4 +1379,4 @@ def rank_tuned_candidates(
         },
         "errors": errors,
     }
-    return report
+    return TunedRanking(report, reconnaissance, assessments)

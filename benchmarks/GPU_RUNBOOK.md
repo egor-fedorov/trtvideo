@@ -260,6 +260,14 @@ completed comparative or tuned campaign, it verifies the config, event log,
 quality reports and every round's run manifests against the campaign's hashes.
 For tuned winners it first checks the link from `final-campaign.json` to the
 selected `campaign.json`. Only one invocation can use a state file at a time.
+
+Keep the files referenced by quality reports, including run manifests,
+metric logs, statistics and crops. Keep the Nsight `.nsys-rep` and its
+standalone `.sqlite` together. Resume checks both against the hashes recorded
+at capture time. Restoring the original files is sufficient if the journal
+and hashes match. Do not backfill missing hashes on an old trace: collect
+fresh diagnostics if a new verified export is needed. This does not require
+rerunning a completed product campaign or retaining disposable MP4s.
 If an output is missing or changed, restore the original or archive the
 attempt and start fresh. Do not edit the journal to skip a step. Older state
 files without these records cannot be resumed.

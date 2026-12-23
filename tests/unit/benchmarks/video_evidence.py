@@ -12,6 +12,8 @@ from benchmarks.scripts.campaign.core import (
     append_event,
     campaign_steps,
 )
+from benchmarks.scripts.contracts.benchmark import VIDEO_FORMAT
+from benchmarks.scripts.runtime.cpu import ChildCpuUsage
 
 SDR_CONVERSION = {"backend": "fused-bt709-fp32", "fallback_reason": None, "nvrtc_version": "13.2"}
 
@@ -21,6 +23,7 @@ def stage(frames: int, *, bitrate: bool = False, variant: str = "1080p") -> dict
         "valid": True,
         "errors": [],
         "checks": {
+            **dict.fromkeys(VIDEO_FORMAT, True),
             "full_decode": True,
             "frame_count": True,
             "packet_count": True,
@@ -29,6 +32,7 @@ def stage(frames: int, *, bitrate: bool = False, variant: str = "1080p") -> dict
             **({"bitrate": True} if bitrate else {}),
         },
         "observed": {
+            **VIDEO_FORMAT,
             "frame_count": frames,
             "width": 2560 if variant == "720p" else 3840,
             "height": 1440 if variant == "720p" else 2160,
@@ -47,7 +51,19 @@ def measured_stage(frames: int, *, bitrate: bool = True, variant: str = "1080p")
     }
 
 
-def telemetry(wall_sec: float = 1.0) -> dict[str, Any]:
+def cpu_usage(wall_sec: float, *, cores: float = 1, count: int = 16) -> dict[str, Any]:
+    total = wall_sec * cores
+    return ChildCpuUsage(
+        user_time_sec=total * 0.9,
+        system_time_sec=total * 0.1,
+        total_time_sec=total,
+        average_cores=cores,
+        available_logical_cpus=count,
+        capacity_percent=cores / count * 100,
+    ).as_dict()
+
+
+def telemetry(wall_sec: float = 1.0, *, frames: int = 1000) -> dict[str, Any]:
     return {
         "valid": True,
         "errors": [],
@@ -62,7 +78,12 @@ def telemetry(wall_sec: float = 1.0) -> dict[str, Any]:
         },
         "utilization": {"average_gpu_percent": 90},
         "memory": {"peak_delta_mib": 3000},
-        "power": {"average_w": 240, "joules_per_frame": 24},
+        "power": {
+            "average_w": 240,
+            "energy_j": 240 * wall_sec,
+            "joules_per_frame": 240 * wall_sec / frames,
+            "power_cap_observed": False,
+        },
     }
 
 
@@ -121,6 +142,21 @@ def write_campaign_events(campaign_dir: Path, rounds: int) -> None:
             ),
         )
         previous_finished = finished
+
+
+def monotonic_events(events: list[dict[str, Any]], *, first_duration_ns: int) -> None:
+    end = 0
+    for index, event in enumerate(events):
+        start = end + round(event["observed_idle_seconds"] * 1e9)
+        duration = first_duration_ns if index == 0 else 200_000_000_000
+        event.update(
+            schema_version=2,
+            idle_started_ns=end,
+            step_started_ns=start,
+            step_finished_ns=start + duration,
+            duration_seconds=duration / 1e9,
+        )
+        end = start + duration
 
 
 def winner_reports(workload, variant, profiles, revision, captures):

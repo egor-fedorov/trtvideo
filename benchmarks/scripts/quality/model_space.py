@@ -162,6 +162,13 @@ class CaptureManifest:
             value = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise ModelSpaceError(f"Cannot read capture manifest {path}: {exc}") from exc
+        manifest = cls.from_dict(value, path=path)
+        manifest._validate_files(path.parent)
+        return manifest
+
+    @classmethod
+    def from_dict(cls, value: dict[str, Any], *, path: Path) -> CaptureManifest:
+        """Validate capture metadata from a JSON snapshot without opening raw tensors."""
         if not isinstance(value, dict):
             raise ModelSpaceError(f"Capture manifest must be a JSON object: {path}")
         if value.get("schema_version") != CAPTURE_SCHEMA_VERSION:
@@ -203,10 +210,14 @@ class CaptureManifest:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ModelSpaceError(f"Invalid capture manifest {path}: {exc}") from exc
-        manifest.validate(path.parent)
+        manifest._validate_metadata()
         return manifest
 
     def validate(self, root: Path) -> None:
+        self._validate_metadata()
+        self._validate_files(root)
+
+    def _validate_metadata(self) -> None:
         if not self.implementation:
             raise ModelSpaceError("Capture implementation identity is required")
         if self.capture_scope not in CAPTURE_STAGE_CONTRACTS:
@@ -255,6 +266,8 @@ class CaptureManifest:
             raise ModelSpaceError(
                 f"Capture scope {self.capture_scope} has an incomplete tensor set"
             )
+
+    def _validate_files(self, root: Path) -> None:
         for artifact in self.artifacts:
             artifact_path = root / artifact.path
             if not artifact_path.is_file():
