@@ -7,6 +7,7 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
+import onnx
 import pytest
 
 import trtvideo.compatibility.report as report_module
@@ -501,6 +502,76 @@ def test_report_protects_external_onnx_weights_even_on_invalid_report(
     with pytest.raises(CompatibilityEvidenceError, match="destination"):
         generate_compatibility_report(request)
     assert report.samefile(weights)
+
+
+@pytest.mark.parametrize(
+    "filename", ["model-compatibility-report.json", "model-compatibility-issue.md"]
+)
+@pytest.mark.parametrize("route", ["onnx", "checkpoint", "bad-engine", "bad-conformance"])
+def test_report_preserves_declared_weights_before_validation(
+    tmp_path, checkpoint_request, make_weighted_onnx, filename, route
+):
+    root = checkpoint_request.output_dir
+    root.mkdir()
+    graph = make_weighted_onnx(tmp_path / "other.onnx", external=True)
+    weights = root / filename
+    (tmp_path / "weights.bin").rename(weights)
+    model = onnx.load(graph, load_external_data=False)
+    gain = model.graph.initializer[0]
+    next(item for item in gain.external_data if item.key == "location").value = f"report/{filename}"
+    second = model.graph.initializer.add()
+    second.CopyFrom(gain)
+    second.name = "second"
+    next(item for item in second.external_data if item.key == "location").value = "second.bin"
+    graph.write_bytes(model.SerializeToString())
+    other = tmp_path / "second.bin"
+    other.write_bytes(b"data")
+    request = checkpoint_request
+    if route == "onnx":
+        request = replace(
+            request, source_format="onnx", source_artifact=graph, export_conformance=None
+        )
+        other.unlink()
+    else:
+        # All exports need protection, even though the engine uses selected.onnx.
+        path = request.export_conformance
+        evidence = json.loads(path.read_text())
+        evidence["exports"][0] = _export_entry(graph)
+        if route == "bad-conformance":
+            evidence["status"] = "invalid"
+        path.write_text(json.dumps(evidence))
+        if route == "bad-engine":
+            request.engine.unlink()
+
+    before = weights.read_bytes()
+    with pytest.raises(CompatibilityEvidenceError, match="destination"):
+        generate_compatibility_report(request)
+    assert weights.read_bytes() == before
+    assert list(root.iterdir()) == [weights]
+
+    if route == "onnx":
+        weights.rename(tmp_path / "original.bin")
+        # A missing declared weight must not be silently created as a report either.
+        with pytest.raises(CompatibilityEvidenceError, match="destination"):
+            generate_compatibility_report(request)
+        assert not weights.exists()
+
+
+def test_unreadable_graph_allows_fresh_diagnostics_but_not_overwriting(
+    checkpoint_request, tmp_path
+):
+    graph = tmp_path / "broken.onnx"
+    graph.write_bytes(b"not an ONNX graph")
+    request = replace(
+        checkpoint_request, source_format="onnx", source_artifact=graph, export_conformance=None
+    )
+    result = generate_compatibility_report(request)
+    assert result["status"] == "invalid"
+    report = result["written_files"]["json"]
+    report.write_bytes(b"previous contents")
+    with pytest.raises(CompatibilityEvidenceError, match="destination"):
+        generate_compatibility_report(request)
+    assert report.read_bytes() == b"previous contents"
 
 
 @pytest.mark.parametrize("previous", [True, False])

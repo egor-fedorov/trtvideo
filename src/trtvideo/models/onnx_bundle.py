@@ -126,8 +126,38 @@ def _relative_location(location: str) -> str:
     return path.as_posix()
 
 
-def inspect_onnx_bundle(path: Path) -> OnnxBundle:
-    """Hash whole referenced files once, regardless of tensor offsets or lengths."""
+@dataclass(frozen=True)
+class OnnxGraph:
+    """A graph's declarations, including paths whose weights may be missing."""
+
+    path: Path
+    sha256: str
+    size_bytes: int
+    locations: tuple[str, ...]
+
+    @property
+    def external_paths(self) -> tuple[Path, ...]:
+        return tuple(self.path.parent / location for location in self.locations)
+
+    def inspect_bundle(self) -> OnnxBundle:
+        """Hash whole referenced files once, regardless of tensor offsets or lengths."""
+        files = []
+        try:
+            root = self.path.parent.resolve()
+            for location in self.locations:
+                external = (root / location).resolve()
+                if not external.is_relative_to(root) or not external.is_file():
+                    raise OnnxBundleError(
+                        "ONNX external data must be an existing regular file inside the model directory"
+                    )
+                files.append(ExternalFile(location, sha256_file(external), external.stat().st_size))
+        except (OSError, RuntimeError) as exc:
+            raise OnnxBundleError("Cannot read ONNX graph or its referenced external data") from exc
+        return OnnxBundle(self.sha256, self.size_bytes, tuple(files))
+
+
+def read_onnx_graph(path: Path) -> OnnxGraph:
+    """Read the graph without opening any of its external files."""
     import onnx
 
     if not path.is_file():
@@ -142,20 +172,12 @@ def inspect_onnx_bundle(path: Path) -> OnnxBundle:
     except Exception as exc:
         raise OnnxBundleError("Cannot read ONNX graph to identify its external data") from exc
     locations = {_relative_location(loc) for loc in _external_locations(model, onnx.TensorProto)}
-    del model
-    files = []
-    try:
-        root = path.parent.resolve()
-        for location in sorted(locations):
-            external = (root / location).resolve()
-            if not external.is_relative_to(root) or not external.is_file():
-                raise OnnxBundleError(
-                    "ONNX external data must be an existing regular file inside the model directory"
-                )
-            files.append(ExternalFile(location, sha256_file(external), external.stat().st_size))
-        return OnnxBundle(digest, size, tuple(files))
-    except (OSError, RuntimeError) as exc:
-        raise OnnxBundleError("Cannot read ONNX graph or its referenced external data") from exc
+    return OnnxGraph(path, digest, size, tuple(sorted(locations)))
+
+
+def inspect_onnx_bundle(path: Path) -> OnnxBundle:
+    """Identify the graph and its complete set of external files."""
+    return read_onnx_graph(path).inspect_bundle()
 
 
 @contextmanager
