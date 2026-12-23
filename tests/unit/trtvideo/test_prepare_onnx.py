@@ -162,6 +162,27 @@ def test_concurrent_dynamic_conversions_keep_each_graph_bound_to_its_source(
     assert set(directory.iterdir()) == {result, preparation_path(result)}
 
 
+def test_scale_guard_sees_a_variant_published_during_conversion(tmp_path, make_weighted_onnx):
+    from trtvideo.models.onnx_preparation import record_preparation
+
+    source = make_weighted_onnx(tmp_path / "source.onnx", dynamic=True)
+    before = inspect_onnx_bundle(source).identity()
+    output = tmp_path / "out" / "source_64x64.onnx"
+    with (
+        pytest.raises(OnnxBundleError, match="--output-dir"),
+        record_preparation(
+            source, before, output, width=64, height=64, scale=2, precision="fp32"
+        ) as staged,
+    ):
+        make_weighted_onnx(staged, weight=0.25)
+        # A second writer finishes first, while the other graph is still private.
+        prepare_onnx.main(
+            [str(source), "--output-dir", str(output.parent), "--size", "64x64", "--scale", "1"]
+        )
+        original = output.read_bytes(), preparation_path(output).read_bytes()
+    assert (output.read_bytes(), preparation_path(output).read_bytes()) == original
+
+
 def test_export_filename_uses_explicit_model_name() -> None:
     assert (
         export_filename_for_target("liveaction_span", {"name": "1080p", "h": 1080, "w": 1920})

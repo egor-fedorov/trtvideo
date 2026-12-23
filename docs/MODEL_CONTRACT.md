@@ -331,9 +331,16 @@ when the conflict appears after FP16 conversion.
 
 The scale in the receipt is the target, not proof of execution. ONNX cannot
 infer every shape, especially for custom operators. The builder checks the
-TensorRT network dimensions against the receipt before compiling. Use
-separate output directories to keep both variants when preparing different
-models with the same filename.
+TensorRT network dimensions against the receipt before compiling.
+
+Variant filenames encode input size and precision, not scale. To prepare
+another scale, choose a different `--output-dir`. For example, a request
+for 2x cannot replace a prepared 1x graph at the same path. For dynamic
+sources, the existing graph and weights must match their preparation
+receipt before refreshing the same target. Use a new directory if the
+receipt is missing or stale. Use separate directories for different
+models with the same filename and scale as well.
+
 When rebuilding, the engine, requested timing cache and optional manifest
 are staged before replacing the previous files. A cache serialization or
 publication error does not invalidate a previously successful build.

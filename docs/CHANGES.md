@@ -302,7 +302,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - `export-onnx` protects the checkpoint and publishes all requested sizes with
   their evidence only after every export succeeds. Both `export-onnx` and
   `prepare-onnx` stage graphs, external weights and reports privately and
-  roll back replacements on publication errors.
+  roll back replacements on publication errors. `prepare-onnx` refuses to
+  replace a prepared variant with another scale at the same path. Use a
+  different `--output-dir` for the new scale.
   Concurrent demos must use separate cache roots.
 - Publish model sidecars and process result/profile files without shared
   temporary names. Compatibility reports reject destinations that overlap

@@ -19,6 +19,7 @@ from trtvideo.models.onnx_bundle import (
     parse_onnx_identity,
     stage_onnx_publication,
 )
+from trtvideo.models.onnx_contract import read_onnx_contract
 
 KEEP_IO_TYPES_FOR_FP16 = True
 
@@ -148,6 +149,27 @@ def verified_fp16_preparation(
     return receipt
 
 
+def _check_replacement_scale(source: Path, output: Path, scale: int | None) -> None:
+    """Variant filenames encode input size and precision, but not the target scale."""
+    if not output.is_file():
+        return
+    try:
+        previous = read_preparation(output, inspect_onnx_bundle(output).identity())
+    except OnnxBundleError:
+        previous = None
+
+    old_scale = previous["scale"] if previous else None
+    if old_scale is None and not read_onnx_contract(source).dynamic:
+        # A fixed-shape FP16 cache can be regenerated without a valid receipt.
+        old_scale = read_onnx_contract(output).scale
+    if old_scale is None or old_scale != scale:
+        reason = "unknown scale" if old_scale is None else f"scale {old_scale}x"
+        raise OnnxBundleError(
+            f"Cannot confirm the same scale for {output.name} (existing: {reason}); "
+            "choose another --output-dir"
+        )
+
+
 @contextmanager
 def record_preparation(
     source: Path,
@@ -178,6 +200,7 @@ def record_preparation(
         if converter is not None:
             record["converter"] = converter
         with locked_directory(output.parent):
+            _check_replacement_scale(source, output, scale)
             original = inspect_onnx_bundle(source)
             if original.identity() != before:
                 raise OnnxBundleError(
