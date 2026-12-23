@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -246,6 +247,23 @@ def engine_evidence(engine_path: Path) -> tuple[dict[str, Any], ModelSpec]:
     return summary, spec
 
 
+def _export_entries(report: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    exports = report.get("exports")
+    if not isinstance(exports, list) or not exports:
+        raise CompatibilityEvidenceError("Export-conformance ONNX identities are missing")
+    for export in exports:
+        if not isinstance(export, dict):
+            raise CompatibilityEvidenceError("Export-conformance ONNX identity is invalid")
+        yield _artifact_name(export.get("path"), "Exported ONNX name"), export
+
+
+def declared_export_graphs(path: Path) -> Iterator[Path]:
+    """Keep local export paths protected even if conformance validation fails."""
+    report = load_json_object(path, "Export-conformance report")
+    for name, _ in _export_entries(report):
+        yield path.parent / name
+
+
 def conformance_evidence(
     path: Path,
     *,
@@ -320,18 +338,13 @@ def conformance_evidence(
         for package in _EXPORT_TOOL_PACKAGES
     }
 
-    exports = report.get("exports")
-    if not isinstance(exports, list) or not exports:
-        raise CompatibilityEvidenceError("Export-conformance ONNX identities are missing")
     export_identities = []
-    for export in exports:
-        if not isinstance(export, dict):
-            raise CompatibilityEvidenceError("Export-conformance ONNX identity is invalid")
+    for name, export in _export_entries(report):
         size_bytes = export.get("size_bytes")
         if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes <= 0:
             raise CompatibilityEvidenceError("Exported ONNX size must be a positive integer")
         entry: dict[str, Any] = {
-            "name": _artifact_name(export.get("path"), "Exported ONNX name"),
+            "name": name,
             "sha256": _require_sha256(export.get("sha256"), "Exported ONNX SHA256"),
             "size_bytes": size_bytes,
         }

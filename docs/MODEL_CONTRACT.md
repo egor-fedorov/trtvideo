@@ -494,9 +494,13 @@ before submitting; the report includes a warning.
 
 Keep `model-compatibility-report.json` and `model-compatibility-issue.md`
 separate from all inputs, including the command log and workflow journal.
-The reporter refuses overlapping destinations, including links. It writes
-both documents even for an invalid result so you can diagnose it. If
-publishing either document fails, the previous pair is restored.
+The reporter protects the external weights declared by a supplied ONNX
+graph and by every adjacent checkpoint export listed in the conformance
+report, even if another weight file is missing. Overlapping destinations,
+including links, are rejected. If the reporter cannot identify all input
+paths, it refuses to replace existing reports. Use a fresh `--output-dir`
+to collect diagnostics for an invalid result. If publishing either document
+fails, the previous pair is restored.
 
 `smoke_evidence: manual` means the reporter inspected existing files, not
 that it ran inference. `compatibility-check` passes its journal via

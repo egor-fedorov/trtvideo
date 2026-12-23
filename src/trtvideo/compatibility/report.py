@@ -17,6 +17,7 @@ from trtvideo.compatibility.evidence import (
     check_image_reference,
     command_evidence,
     conformance_evidence,
+    declared_export_graphs,
     engine_evidence,
     file_identity,
     public_value,
@@ -30,7 +31,7 @@ from trtvideo.compatibility.media import (
 )
 from trtvideo.compatibility.workflow import verify_smoke_journal
 from trtvideo.diagnostics.doctor import DoctorReport, run_doctor
-from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle
+from trtvideo.models.onnx_bundle import OnnxBundleError, read_onnx_graph
 
 REPORT_SCHEMA_VERSION = 2
 _MAX_ISSUE_BODY_BYTES = 60 * 1024
@@ -236,6 +237,22 @@ def _check_destinations(outputs: tuple[Path, Path], inputs: list[Path]) -> None:
         raise CompatibilityEvidenceError(f"Invalid report destination: {exc}") from exc
 
 
+def _collect_export_inputs(path: Path, inputs: list[Path]) -> bool:
+    """Discover every export independently of which one was used for the engine."""
+    complete = True
+    try:
+        for graph in declared_export_graphs(path):
+            inputs.append(graph)
+            try:
+                inputs.extend(read_onnx_graph(graph).external_paths)
+            except OnnxBundleError:
+                # Keep checking later exports even if a legacy graph is unavailable.
+                complete = False
+    except CompatibilityEvidenceError:
+        return False
+    return complete
+
+
 def _journal_warnings(context: dict[str, Any], image: dict[str, str], gpu_id: int) -> list[str]:
     # The journal can contain host paths, device UUIDs and private commands.
     differences = []
@@ -317,13 +334,13 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         errors.append("Source format must be checkpoint or onnx")
     if request.expected_frames <= 0:
         errors.append("Expected frame count must be greater than zero")
+    inputs_known = False
     try:
         if request.source_format == "onnx":
-            bundle = inspect_onnx_bundle(request.source_artifact)
-            inputs.extend(
-                request.source_artifact.parent / f.location for f in bundle.external_files
-            )
-            identity = bundle.identity()
+            graph = read_onnx_graph(request.source_artifact)
+            inputs.extend(graph.external_paths)
+            inputs_known = True
+            identity = graph.inspect_bundle().identity()
             source = {
                 "name": request.source_artifact.name,
                 "sha256": identity["graph_sha256"],
@@ -334,6 +351,11 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
             source = file_identity(request.source_artifact)
     except (CompatibilityEvidenceError, OnnxBundleError) as exc:
         errors.append(str(exc))
+
+    if request.export_conformance is not None:
+        exports_known = _collect_export_inputs(request.export_conformance, inputs)
+        inputs_known = exports_known and (request.source_format == "checkpoint" or inputs_known)
+    _check_destinations(outputs, inputs)
 
     model_spec = None
     try:
@@ -357,7 +379,6 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
                     expected_scale=model_spec.scale,
                 )
                 export_dir = request.export_conformance.parent
-                inputs.extend(export_dir / entry["name"] for entry in conformance["exports"])
                 binding = source_engine_binding(
                     engine, conformance["exports"], export_dir=export_dir
                 )
@@ -486,8 +507,12 @@ def generate_compatibility_report(request: CompatibilityRequest) -> dict[str, An
         report["status"] = "invalid"
         markdown = render_issue_markdown(report)
     with locked_directory(request.output_dir):
-        # Include weights and exports discovered while reading the evidence.
         _check_destinations(outputs, inputs)
+        if not inputs_known and any(path.exists() for path in outputs):
+            raise CompatibilityEvidenceError(
+                "Cannot replace an existing report destination with unknown ONNX inputs; "
+                "choose a new --output-dir"
+            )
         with staged_outputs(outputs) as staged:
             staged[report_path].write_text(
                 json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
