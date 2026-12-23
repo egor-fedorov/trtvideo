@@ -88,6 +88,12 @@ def parse_trtexec_output(output: str) -> dict[str, float]:
         if match is None:
             raise CompetitorError(f"trtexec output has no {name}")
         metrics[name] = float(match.group(1))
+    # "Iterations:" echoes the request. Only the timing trace counts measured queries.
+    traces = re.findall(r"\bTiming trace has\s+([0-9]+)\s+quer(?:y|ies)\b", output)
+    if len(traces) > 1:
+        raise CompetitorError("trtexec output has multiple timing traces")
+    if traces:
+        metrics["timing_trace_queries"] = int(traces[0])
     return metrics
 
 
@@ -126,6 +132,7 @@ def build_plan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]
     parameters.pop("warmup_frames")
     parameters.update(
         {
+            "gpu_id": args.gpu_id,
             "warmup_ms": args.warmup_ms,
             "cuda_graph": args.cuda_graph,
             "data_transfers": False,
@@ -225,6 +232,9 @@ def _run_one(context: TrtexecRunContext, run_index: int) -> dict[str, Any]:
             parsed = parse_trtexec_output(combined_output)
         except CompetitorError as exc:
             errors.append(str(exc))
+        queries = parsed.get("timing_trace_queries")
+        if queries is not None and queries != parameters["frames"]:
+            errors.append("trtexec timing trace query count differs from requested iterations")
     nvml = summarize_samples(
         samples,
         wall_time_sec=wall_time,
@@ -254,7 +264,6 @@ def _run_one(context: TrtexecRunContext, run_index: int) -> dict[str, Any]:
         "metrics": {
             **parsed,
             "process_wall_time_sec": wall_time,
-            "processed_iterations": parameters["frames"] if not returncode else None,
             "cpu": cpu_summary,
             "nvml": nvml,
             "nvml_scope": "process-including-setup-and-warmup",
@@ -438,7 +447,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--json", default=None, help="Plan/summary JSON path or '-'")
     parser.add_argument("--gpu-id", type=int, default=0)
-    parser.add_argument("--frames", type=int, default=None, help="Measured iterations")
+    parser.add_argument("--frames", type=int, default=None, help="Requested iterations")
     parser.add_argument("--warmup-ms", type=int, default=1000)
     parser.add_argument("--runs", type=int, default=None)
     parser.add_argument("--extra-runs", type=int, default=None)

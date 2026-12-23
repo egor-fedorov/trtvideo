@@ -156,8 +156,9 @@ def test_publication_rechecks_archived_engine_without_weights(diagnostic, fault)
         _verify_trtexec_assets(directory, source, BASE, "720p", assets)
 
 
-@pytest.fixture
-def archive(diagnostic, monkeypatch, request):
+def _run_archive(
+    diagnostic, monkeypatch, values, *, trace="Timing trace has 1000 queries over 100 s"
+):
     """Produce the runner's actual JSON without requiring CUDA or waiting between runs."""
     args, _, sidecar = diagnostic
     write_json(Path(args.engine + ".json"), sidecar)
@@ -179,10 +180,13 @@ def archive(diagnostic, monkeypatch, request):
         ]
     )
     plan, workload = trtexec.build_plan(args)
-    readings = iter(getattr(request, "param", [10, 10, 10]))
+    readings = iter(values)
 
     def run(command, *, stdout_path, stderr_path):
         stdout_path.write_text(
+            "Iterations: 1000\n"
+            "Warmup completed 16 queries over 1000 ms\n"
+            f"{trace}\n"
             f"Throughput: {next(readings)} qps\n"
             "Latency: median = 1 ms, percentile(95%) = 2 ms\n"
             "GPU Compute Time: median = 1 ms, percentile(95%) = 2 ms\n"
@@ -193,15 +197,27 @@ def archive(diagnostic, monkeypatch, request):
     sampler = Mock()
     sampler.samples_relative_to.return_value = []
     image = {"id": "test", "repository_revision": "a" * 40, "source_dirty": "0"}
-    nvml = telemetry(100) | {"temperature": {"peak_c": 65}, "power": {"power_cap_observed": False}}
-    monkeypatch.setattr(trtexec, "_implementation_environment", lambda *_: {"image": image})
+    nvml = telemetry(100) | {
+        "temperature": {"start_c": 45, "peak_c": 65},
+        "power": {"limit_w": 165, "power_cap_observed": False},
+    }
+    environment = {"image": image, "gpu": {"index": 0, "power_limit_w": 165}}
+    monkeypatch.setattr(trtexec, "_implementation_environment", lambda *_: environment)
     monkeypatch.setattr(trtexec, "NvmlSampler", lambda *_: sampler)
     monkeypatch.setattr(trtexec, "summarize_samples", lambda *a, **k: nvml)
     monkeypatch.setattr(trtexec, "_run_trtexec", run)
     monkeypatch.setattr(trtexec, "SuiteRunner", partial(SuiteRunner, sleep=lambda _: None))
     suite, code = trtexec._run_suite(args, plan, workload)
+    return Path(args.output_dir) / "suite.json", suite, code
+
+
+@pytest.fixture
+def archive(diagnostic, monkeypatch, request):
+    path, suite, code = _run_archive(
+        diagnostic, monkeypatch, getattr(request, "param", [10, 10, 10])
+    )
     assert code == 0 and suite["publishable"]
-    return Path(args.output_dir) / "suite.json", suite
+    return path, suite
 
 
 def compact(contract_root=Path(".")):
@@ -209,6 +225,202 @@ def compact(contract_root=Path(".")):
         EvidenceSource(Path(CANONICAL_ROOT)), *TRTEXEC_WORKLOADS[0], contract_root
     )
     return result
+
+
+def _read_run(row):
+    child = Path(row["manifest"])
+    return child, json.loads(child.read_bytes())
+
+
+@pytest.mark.parametrize(
+    "trace,queries",
+    [
+        ("", None),
+        ("[I] Timing trace has 1000 queries over 100 s", 1000),
+        ("Timing trace has 12 queries over 1 s", 12),
+    ],
+)
+def test_trtexec_distinguishes_timing_trace_from_request_and_warmup(
+    diagnostic, monkeypatch, trace, queries
+):
+    _, suite, code = _run_archive(diagnostic, monkeypatch, [10] * 3, trace=trace)
+    _, run = _read_run(suite["runs"][0])
+    assert "processed_iterations" not in run["metrics"]
+    assert run["metrics"].get("timing_trace_queries") == queries
+    if queries == 12:
+        assert code == 2 and not suite["publishable"]
+        assert "timing trace" in run["errors"][0]
+    else:
+        assert code == 0 and compact()["publishable"]
+
+
+def test_trtexec_rejects_multiple_timing_traces(diagnostic, monkeypatch):
+    trace = "Timing trace has 12 queries over 1 s\nTiming trace has 1000 queries over 100 s"
+    _, suite, code = _run_archive(diagnostic, monkeypatch, [10], trace=trace)
+    _, run = _read_run(suite["runs"][0])
+    assert code == 2 and not suite["publishable"]
+    assert "multiple timing traces" in run["errors"][0]
+
+
+@pytest.mark.parametrize("queries", [12, 1000.0, True, None])
+def test_trtexec_rechecks_observed_queries_in_archive(archive, queries):
+    _, suite = archive
+    child, run = _read_run(suite["runs"][0])
+    run["metrics"]["timing_trace_queries"] = queries
+    write_json(child, run)
+    with pytest.raises(DiagnosticPublicationError, match="timing_trace_queries"):
+        compact()
+
+
+@pytest.mark.parametrize(
+    "option,replacement",
+    [
+        ("trtexec", "other"),
+        ("--loadEngine", "--loadEngine=models/other.engine"),
+        ("--loadEngine", "--loadEngine=/app/other/test.engine"),
+        ("--loadEngine", "--loadEngine=/other/models/test.engine"),
+        ("--loadEngine", "--loadEngine=/app/../models/test.engine"),
+        ("--loadEngine", "--loadEngine=models/test.engine/"),
+        ("--iterations", "--iterations=12"),
+        ("--warmUp", "--warmUp=0"),
+        ("--duration", "--duration=3"),
+        ("--device", "--device=2"),
+        ("--avgRuns", "--avgRuns=10"),
+        ("--percentile", "--percentile=50"),
+        ("--exportTimes", "--exportTimes=other/trtexec.times.json"),
+        ("--noCudaGraph", None),
+    ],
+)
+def test_trtexec_rejects_command_drift_in_any_run(archive, option, replacement):
+    _, suite = archive
+    child, run = _read_run(suite["runs"][1])
+    command = run["command"]
+    index = next(i for i, arg in enumerate(command) if arg.partition("=")[0] == option)
+    if replacement is None:
+        command.pop(index)
+    else:
+        command[index] = replacement
+    write_json(child, run)
+    with pytest.raises(DiagnosticPublicationError, match="trtexec command"):
+        compact()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "--iterations=1000",
+        "--iterations=12",
+        "--loadEngine=/app/models/test.engine",
+        "--loadEngine=models/other.engine",
+        "--noCudaGraph",
+        "--includeDataTransfers",
+        "--skipInference",
+        None,
+    ],
+)
+def test_trtexec_rejects_extra_or_ambiguous_options(archive, extra):
+    _, suite = archive
+    child, run = _read_run(suite["runs"][0])
+    run["command"].insert(1, extra)
+    write_json(child, run)
+    with pytest.raises(DiagnosticPublicationError, match="trtexec command"):
+        compact()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_trtexec_remaps_host_gpu_and_container_paths_in_copied_archive(archive, legacy):
+    path, suite = archive
+    if legacy:
+        del suite["parameters"]["gpu_id"]
+        write_json(path, suite)
+    for row in suite["runs"]:
+        child, run = _read_run(row)
+        run["environment"]["gpu"]["index"] = 2
+        if legacy:
+            run["parameters"] = suite["parameters"]
+            del run["metrics"]["timing_trace_queries"]
+            run["metrics"]["processed_iterations"] = 1000
+        command = run["command"]
+        command[1] = f"--loadEngine=/app/{run['assets']['engine']['path']}"
+        command[8] = f"--exportTimes=/app/{run['artifacts']['times']}"
+        command[1:] = reversed(command[1:])
+        write_json(child, run)
+    Path("models").rename("not-archived")
+    copy = Path(CANONICAL_ROOT).rename("copied")
+    result, environment = _compact_trtexec(EvidenceSource(copy), *TRTEXEC_WORKLOADS[0])
+    assert result["statistics"] == suite["statistics"]
+    assert environment["gpu"]["index"] == 2
+
+
+@pytest.mark.parametrize("host_index", [2, 1, -1, True])
+def test_trtexec_direct_nonzero_device_must_match_host_index(archive, host_index):
+    path, suite = archive
+    suite["parameters"]["gpu_id"] = 2
+    write_json(path, suite)
+    for row in suite["runs"]:
+        child, run = _read_run(row)
+        run["parameters"] = suite["parameters"]
+        run["environment"]["gpu"]["index"] = host_index
+        run["command"][2] = "--device=2"
+        write_json(child, run)
+    if host_index == 2:
+        assert compact()["publishable"]
+    else:
+        with pytest.raises(DiagnosticPublicationError, match="trtexec"):
+            compact()
+
+
+def test_trtexec_aggregates_valid_temperature_and_software_cap(archive):
+    _, suite = archive
+    child, run = _read_run(suite["runs"][-1])
+    nvml = run["metrics"]["nvml"]
+    nvml["temperature"]["peak_c"] = 72
+    nvml["power"]["power_cap_observed"] = True
+    nvml["throttle_reasons"] = ["sw_power_cap"]
+    write_json(child, run)
+    assert compact()["session_observations"] == {
+        "peak_temperature_c": 72,
+        "power_cap_observed": True,
+        "throttle_reasons": ["sw_power_cap"],
+    }
+
+
+@pytest.mark.parametrize(
+    "group,key,value",
+    [
+        ("power", "limit_w", 80),
+        ("power", "limit_w", True),
+        ("power", "limit_w", None),
+        ("power", "power_cap_observed", "false"),
+        ("power", "power_cap_observed", True),
+        ("temperature", "peak_c", 999),
+        ("temperature", "peak_c", 44),
+        ("temperature", "peak_c", True),
+        ("temperature", "peak_c", float("nan")),
+        ("temperature", "peak_c", None),
+        ("temperature", "start_c", -1),
+    ],
+)
+def test_trtexec_rejects_invalid_observations_before_aggregation(archive, group, key, value):
+    _, suite = archive
+    child, run = _read_run(suite["runs"][0])
+    run["metrics"]["nvml"][group][key] = value
+    child.write_text(json.dumps(run))
+    with pytest.raises(DiagnosticPublicationError, match=f"GPU {group}"):
+        compact()
+
+
+@pytest.mark.parametrize("limit", [80, 0, -1, None, float("inf")])
+def test_trtexec_rejects_stable_but_inconsistent_or_invalid_power_limit(archive, limit):
+    _, suite = archive
+    for row in suite["runs"]:
+        child, run = _read_run(row)
+        run["metrics"]["nvml"]["power"]["limit_w"] = limit
+        if limit != 80:
+            run["environment"]["gpu"]["power_limit_w"] = limit
+        child.write_text(json.dumps(run))
+    with pytest.raises(DiagnosticPublicationError, match="GPU power limit"):
+        compact()
 
 
 def test_trtexec_publishes_only_statistics_recomputed_from_raw_qps(archive):
