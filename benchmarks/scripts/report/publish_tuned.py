@@ -500,7 +500,7 @@ def _verify_campaign_execution(
     campaign: dict[str, Any],
     winners: dict[str, Any],
     *,
-    rounds: int,
+    rounds: list[dict[str, dict[str, Any]]],
     idle_seconds: float,
 ) -> None:
     execution = campaign.get("execution")
@@ -540,16 +540,8 @@ def _campaign_rounds(
     winners: dict[str, Any],
 ) -> list[dict[str, dict[str, Any]]]:
     rows = campaign.get("rounds")
-    if not isinstance(rows, list):
-        raise PublicationError("Campaign has no round records")
-    _verify_campaign_execution(
-        source,
-        path.parent,
-        campaign,
-        winners,
-        rounds=len(rows),
-        idle_seconds=workload["benchmark"]["idle_seconds"],
-    )
+    if not isinstance(rows, list) or len(rows) not in {3, 5}:
+        raise PublicationError("Campaign requires 3 or 5 complete rounds")
     rounds = []
     for index, row in enumerate(rows, 1):
         if (
@@ -577,6 +569,14 @@ def _campaign_rounds(
                 raise PublicationError(f"Canonical workload changed: {run_path}")
             runs[name] = run
         rounds.append(runs)
+    _verify_campaign_execution(
+        source,
+        path.parent,
+        campaign,
+        winners,
+        rounds=rounds,
+        idle_seconds=workload["benchmark"]["idle_seconds"],
+    )
     try:
         _, results, _ = summarize_rounds(
             rounds,

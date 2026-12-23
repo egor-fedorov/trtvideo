@@ -34,7 +34,9 @@ from benchmarks.scripts.campaign.run import CampaignRunError, run_campaign
 from benchmarks.scripts.runtime.environment import sha256_file
 from tests.unit.benchmarks.video_evidence import (
     SDR_CONVERSION,
+    cpu_usage,
     measured_stage,
+    monotonic_events,
     telemetry,
     tensors,
     write_campaign_events,
@@ -167,16 +169,7 @@ def _campaign(
                         "processed_frames": measured_frames,
                         "end_to_end_fps": value,
                         "wall_time_sec": wall_time_sec,
-                        "cpu": {
-                            "accounting": "getrusage(RUSAGE_CHILDREN)",
-                            "scope": "measured-child-process-tree",
-                            "user_time_sec": 90.0,
-                            "system_time_sec": 10.0,
-                            "total_time_sec": 100.0,
-                            "average_cores": 1.0,
-                            "available_logical_cpus": 16,
-                            "capacity_percent": 6.25,
-                        },
+                        "cpu": cpu_usage(wall_time_sec),
                         "lifecycle": {
                             "clock": "time.perf_counter_ns",
                             "boundary_contract": (
@@ -192,9 +185,7 @@ def _campaign(
                             "steady_state_frames": measured_frames - 1,
                         },
                         "nvml": {
-                            **telemetry(wall_time_sec),
-                            "utilization": {"average_gpu_percent": 90.0},
-                            "power": {"average_w": 240.0, "joules_per_frame": 24.0},
+                            **telemetry(wall_time_sec, frames=measured_frames),
                             "memory": {"peak_delta_mib": 4000.0},
                         },
                     },
@@ -402,11 +393,7 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                     if implementation == "trtvideo"
                     else {},
                     "nvml": telemetry(100),
-                    "cpu": {
-                        "average_cores": 1,
-                        "available_logical_cpus": 16,
-                        "capacity_percent": 6.25,
-                    },
+                    "cpu": cpu_usage(100),
                 },
             },
         }
@@ -659,6 +646,19 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
         ("measured.validation.observed.frame_count", 1),
         ("measured.validation.observed.width", 1),
         ("warmup.validation.observed.height", 1440),
+        ("warmup.validation.observed.color_range", "pc"),
+        ("measured.validation.observed.color_range", "pc"),
+        ("measured.validation.observed.color_space", "bt470bg"),
+        ("measured.validation.observed.color_transfer", "unknown"),
+        ("measured.validation.observed.color_primaries", None),
+        ("measured.validation.observed.codec", "hevc"),
+        ("measured.validation.observed.pixel_format", "yuv444p"),
+        ("measured.validation.observed.has_b_frames", False),
+        ("measured.metrics.cpu.user_time_sec", 80),
+        ("measured.metrics.cpu.system_time_sec", -1),
+        ("measured.metrics.cpu.total_time_sec", 2),
+        ("measured.metrics.cpu.average_cores", 12),
+        ("measured.metrics.cpu.capacity_percent", 25),
         ("measured.metrics.cpu.average_cores", -20),
         ("measured.metrics.cpu.capacity_percent", 101),
         ("measured.metrics.nvml.sample_count", 3),
@@ -668,6 +668,10 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
         ("measured.metrics.nvml.processes.max_compute_count", False),
         ("measured.metrics.nvml.utilization.average_gpu_percent", 101),
         ("measured.metrics.nvml.power.average_w", -900),
+        ("measured.metrics.nvml.power.average_w", 200),
+        ("measured.metrics.nvml.power.energy_j", 12000),
+        ("measured.metrics.nvml.power.energy_j", None),
+        ("measured.metrics.nvml.power.joules_per_frame", 9999),
         ("measured.metrics.nvml.power.joules_per_frame", -1),
         ("measured.metrics.nvml.memory.peak_delta_mib", -1),
         ("measured.output.sha256", None),
@@ -692,6 +696,31 @@ def test_campaign_rechecks_each_measurement(tmp_path, field, value):
     _write_json(path, manifest)
     with pytest.raises(CampaignError):
         aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)
+
+
+def test_campaign_rejects_negative_phase_even_when_durations_add_up(tmp_path):
+    campaign = _campaign(tmp_path, {name: [10] * 3 for name in IMPLEMENTATIONS})
+    path = campaign / "trtvideo/round-01/run-01/manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["measured"]["metrics"]["lifecycle"].update(
+        startup_sec=-4, steady_state_frame_loop_sec=101, finalize_mux_sec=3
+    )
+    _write_json(path, manifest)
+    with pytest.raises(CampaignError, match="non-negative"):
+        aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)
+
+
+def test_campaign_accepts_zero_duration_and_rounding_in_derived_metrics(tmp_path):
+    campaign = _campaign(tmp_path, {name: [10] * 3 for name in IMPLEMENTATIONS})
+    path = campaign / "trtvideo/round-01/run-01/manifest.json"
+    manifest = json.loads(path.read_text())
+    metrics = manifest["measured"]["metrics"]
+    metrics["lifecycle"].update(startup_sec=0, steady_state_frame_loop_sec=97)
+    metrics["nvml"]["power"]["joules_per_frame"] += 1e-10
+    metrics["cpu"]["average_cores"] -= 1e-10
+    _write_json(path, manifest)
+    summary = aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)
+    assert summary["implementations"]["trtvideo"]["statistics"]["median_fps"] == 10
 
 
 @pytest.mark.parametrize(
@@ -1124,7 +1153,8 @@ def test_aggregate_campaign_rejects_different_cpu_accounting(
     )
     path = campaign_dir / "tas/round-02/run-01/manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    manifest["measured"]["metrics"]["cpu"]["available_logical_cpus"] = 8
+    metrics = manifest["measured"]["metrics"]
+    metrics["cpu"] = cpu_usage(metrics["wall_time_sec"], count=8)
     _write_json(path, manifest)
 
     with pytest.raises(CampaignError, match="CPU accounting"):
@@ -1148,6 +1178,20 @@ def test_aggregate_campaign_requires_execution_log(
 
     with pytest.raises(CampaignError, match="execution log"):
         aggregate_campaign(campaign_dir, root=tmp_path, idle_seconds=10)
+
+
+@pytest.mark.parametrize("duration_ns", [1_000_000_000, 99_999_999_999, 100_000_000_000])
+def test_campaign_checks_process_within_monotonic_step(tmp_path, duration_ns):
+    campaign = _campaign(tmp_path, {name: [10] * 3 for name in IMPLEMENTATIONS})
+    path = campaign / EVENT_LOG_NAME
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    monotonic_events(events, first_duration_ns=duration_ns)
+    path.write_text("".join(f"{json.dumps(event)}\n" for event in events))
+    if duration_ns == 1_000_000_000:
+        with pytest.raises(CampaignError, match="does not cover measured process"):
+            aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)
+    else:
+        aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)
 
 
 def test_aggregate_campaign_rejects_unobserved_idle_interval(

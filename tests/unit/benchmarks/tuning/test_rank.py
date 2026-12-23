@@ -27,7 +27,7 @@ from benchmarks.scripts.tuning.rank import (
     rank_tuned_candidates,
 )
 from benchmarks.scripts.workloads.manifest import load_manifest
-from tests.unit.benchmarks.video_evidence import measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import cpu_usage, measured_stage, telemetry
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 
 SHA = {
@@ -134,14 +134,12 @@ def _candidate_evidence(
                         "processed_frames": policy.measured_frames,
                         "wall_time_sec": policy.measured_frames / fps,
                         "nvml": {
-                            **telemetry(policy.measured_frames / fps),
+                            **telemetry(
+                                policy.measured_frames / fps, frames=policy.measured_frames
+                            ),
                             "memory": {"peak_delta_mib": peak_vram_mib},
                         },
-                        "cpu": {
-                            "average_cores": cpu_cores,
-                            "available_logical_cpus": 12,
-                            "capacity_percent": cpu_cores / 12 * 100,
-                        },
+                        "cpu": cpu_usage(policy.measured_frames / fps, cores=cpu_cores, count=12),
                     },
                 },
             },

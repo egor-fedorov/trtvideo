@@ -125,17 +125,19 @@ def _lifecycle_contract(manifest: dict[str, Any]) -> dict[str, str]:
         raise CampaignError("Manifest has an invalid lifecycle timing contract")
     wall_time_sec = _metric(manifest, "wall_time_sec")
     total_sec = _metric(manifest, "lifecycle", "total_sec")
-    if abs(total_sec - wall_time_sec) > 0.001:
+    if total_sec < 0 or abs(total_sec - wall_time_sec) > 0.001:
         raise CampaignError("Lifecycle scopes do not cover measured wall time")
-    scope_total = sum(
+    durations = [
         _metric(manifest, "lifecycle", key)
         for key in (
             "startup_sec",
             "steady_state_frame_loop_sec",
             "finalize_mux_sec",
         )
-    )
-    if abs(scope_total - total_sec) > 0.001:
+    ]
+    if any(duration < 0 for duration in durations):
+        raise CampaignError("Lifecycle scope durations must be non-negative")
+    if abs(sum(durations) - total_sec) > 0.001:
         raise CampaignError("Lifecycle scope durations do not sum to total time")
     return {
         "clock": clock,

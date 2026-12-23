@@ -369,14 +369,25 @@ def validate_event_prefix(
 def validate_complete_event_log(
     events: list[CampaignEvent],
     *,
-    rounds: int,
+    rounds: list[dict[str, dict[str, Any]]],
     idle_seconds: float,
 ) -> list[CampaignEvent]:
     """Require exact event evidence for every result included in aggregation."""
     completed = validate_event_prefix(events, idle_seconds=idle_seconds)
-    expected_count = len(campaign_steps(rounds))
+    expected_count = len(campaign_steps(len(rounds)))
     if len(completed) != expected_count:
         raise CampaignEventError(
             f"Campaign event log has {len(completed)} completed steps, expected {expected_count}"
         )
+    for event in completed:
+        if event.schema_version == 1:
+            continue
+        run = rounds[event.round_index - 1][event.implementation]
+        measured = run.get("measured")
+        metrics = measured.get("metrics") if isinstance(measured, dict) else None
+        wall = metrics.get("wall_time_sec") if isinstance(metrics, dict) else None
+        if not is_finite_number(wall) or wall <= 0 or wall > event.duration_seconds + 1e-9:
+            raise CampaignEventError(
+                f"Campaign event {event.sequence_index} does not cover measured process wall time"
+            )
     return completed

@@ -31,7 +31,9 @@ from benchmarks.scripts.runtime.suite import compute_suite_statistics
 from benchmarks.scripts.tuning.matrix import verify_matrix
 from tests.unit.benchmarks.video_evidence import (
     SDR_CONVERSION,
+    cpu_usage,
     measured_stage,
+    monotonic_events,
     telemetry,
     winner_reports,
     write_campaign_events,
@@ -218,17 +220,10 @@ def performance_run(params, fps, variant):
             "finalize_mux_sec": 1,
             "total_sec": wall,
         },
-        "cpu": {
-            "average_cores": 1.5,
-            "capacity_percent": 12.5,
-            "available_logical_cpus": 12,
-            "accounting": "getrusage(RUSAGE_CHILDREN)",
-            "scope": "measured-child-process-tree",
-        },
+        "cpu": cpu_usage(wall, cores=1.5, count=12),
         "nvml": {
-            **telemetry(wall),
+            **telemetry(wall, frames=frames),
             "temperature": {"peak_c": 50},
-            "power": {"power_cap_observed": False, "average_w": 240, "joules_per_frame": 24},
             "utilization": {"average_gpu_percent": 90},
             "memory": {"peak_delta_mib": 3000, "peak_used_mib": 3500},
         },
@@ -951,7 +946,8 @@ def test_candidate_resource_medians_come_from_the_matching_stage(
     )
     for path, cores, vram in zip(paths, (1, 4, 7), (1000, 2000, 6000), strict=True):
         run = json.loads(path.read_text())
-        run["measured"]["metrics"]["cpu"]["average_cores"] = cores
+        metrics = run["measured"]["metrics"]
+        metrics["cpu"] = cpu_usage(metrics["wall_time_sec"], cores=cores, count=12)
         run["measured"]["metrics"]["nvml"]["memory"].update(
             peak_delta_mib=vram,
             peak_used_mib=vram + 500,
@@ -1296,6 +1292,7 @@ def test_publication_rejects_replaced_bytes_even_with_identical_json(tas_evidenc
     [
         ("order", "out of order"),
         ("participant", "changed implementation"),
+        ("short_step", "does not cover measured process"),
         ("idle", "idle requirement"),
         ("truncated", "completed steps"),
         ("arguments", "runner arguments"),
@@ -1324,6 +1321,8 @@ def test_publisher_replays_campaign_execution_with_fresh_hashes(tas_evidence, ch
         events = [json.loads(line) for line in log.read_text().splitlines()]
         if change == "participant":
             events[1]["implementation"] = "tas"
+        elif change == "short_step":
+            monotonic_events(events, first_duration_ns=1_000_000_000)
         elif change == "idle":
             events[2]["required_idle_seconds"] = 0
         elif change == "truncated":
@@ -1365,7 +1364,7 @@ def test_publisher_recomputes_complete_campaign_even_with_fresh_digests(
         elif field == "thermal":
             metrics["nvml"]["throttle_reasons"] = ["hw_thermal_slowdown"]
         else:
-            metrics["cpu"]["average_cores"] += 0.5
+            metrics["cpu"] = cpu_usage(metrics["wall_time_sec"], cores=2, count=12)
         write_json(path, run)
     reseal_campaign(tas_evidence, directory / "round-01/run-01/manifest.json")
     with pytest.raises(PublicationError, match=reason):

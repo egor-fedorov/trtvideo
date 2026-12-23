@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE
+from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE, VIDEO_FORMAT
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_object
 from benchmarks.scripts.runtime.nvml import valid_measured_sampling
@@ -396,6 +396,13 @@ def _validate_video_stage(
         )
     ):
         raise ManifestContractError(f"{name} media checks or frame count changed")
+    for key, tag in VIDEO_FORMAT.items():
+        if (
+            checks.get(key) is not True
+            or observed.get(key) != tag
+            or (key == "has_b_frames" and not is_integer(observed[key]))
+        ):
+            raise ManifestContractError(f"{name} output {key} differs from the video contract")
     for key, expected in zip(("width", "height"), output_size, strict=True):
         if (
             checks.get(key) is not True
@@ -422,12 +429,17 @@ def _validate_resources(metrics: dict[str, Any]) -> None:
     if not is_integer(available) or available <= 0:
         raise ManifestContractError("Invalid CPU count")
     nvml = metrics["nvml"]
+    power = nvml.get("power")
     for group, field, maximum in (
+        (cpu, "user_time_sec", None),
+        (cpu, "system_time_sec", None),
+        (cpu, "total_time_sec", None),
         (cpu, "average_cores", available),
         (cpu, "capacity_percent", 100),
         (nvml.get("utilization"), "average_gpu_percent", 100),
-        (nvml.get("power"), "average_w", None),
-        (nvml.get("power"), "joules_per_frame", None),
+        (power, "average_w", None),
+        (power, "energy_j", None),
+        (power, "joules_per_frame", None),
         (nvml.get("memory"), "peak_delta_mib", None),
     ):
         value = group.get(field) if isinstance(group, dict) else None
@@ -437,6 +449,17 @@ def _validate_resources(metrics: dict[str, Any]) -> None:
             or (maximum is not None and value > maximum and not math.isclose(value, maximum))
         ):
             raise ManifestContractError(f"Invalid measured resource: {field}")
+    wall = metrics["wall_time_sec"]
+    total = cpu["user_time_sec"] + cpu["system_time_sec"]
+    for record, field, expected in (
+        (cpu, "total_time_sec", total),
+        (cpu, "average_cores", total / wall),
+        (cpu, "capacity_percent", total / wall / available * 100),
+        (power, "average_w", power["energy_j"] / wall),
+        (power, "joules_per_frame", power["energy_j"] / metrics["processed_frames"]),
+    ):
+        if not math.isclose(record[field], expected, rel_tol=1e-9, abs_tol=1e-9):
+            raise ManifestContractError(f"Inconsistent measured resource: {field}")
 
 
 def validate_video_measurement(

@@ -324,7 +324,7 @@ def aggregate_campaign(
         raw_events, events_sha = load_events_snapshot(events_path)
         events = validate_complete_event_log(
             raw_events,
-            rounds=len(rounds),
+            rounds=rounds,
             idle_seconds=idle_seconds,
         )
     except CampaignEventError as exc:
