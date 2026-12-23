@@ -17,6 +17,7 @@ from benchmarks.scripts.tuning.contract import (
     TunedCandidate,
     load_tuning_contract,
 )
+from benchmarks.scripts.tuning.evidence import RepositoryEvidence
 from benchmarks.scripts.tuning.rank import (
     PRODUCTS,
     CandidateAssessment,
@@ -350,7 +351,7 @@ def _complete_search(tmp_path: Path) -> tuple[Any, dict[str, Any], Path]:
     workload = load_manifest(Path("benchmarks/workloads/realesrgan_x2plus_madrid.json"))
     sweep_dir = tmp_path / "artefacts" / "sweep"
     scout_speeds = {
-        "vstrt": [10.0, 12.0, 11.9, 11.8, 11.0, 10.8, 10.5, 10.2],
+        "vstrt": [10.0, 12.0, 11.95, 11.90, 11.0, 11.89, 10.5, 10.2],
     }
     confirm_speeds = {
         "vstrt": {2: 12.0, 3: 12.05, 4: 11.7},
@@ -502,7 +503,7 @@ def confirmation_evidence(tmp_path, request):
             CandidateAssessment(candidate),
             suite_path,
             {
-                "root": tmp_path,
+                "source": RepositoryEvidence(tmp_path),
                 "suite_path": suite_path,
                 "output_size": (3840, 2160),
                 "workload_id": workload["id"],
@@ -595,7 +596,7 @@ def test_confirmation_rejects_manifest_from_another_stage(confirmation_evidence)
         suite_path.parent.parent.parent / "reconnaissance/performance/run-01/manifest.json"
     )
     _write_json(foreign_path, json.loads(original_path.read_text()))
-    suite["runs"][0]["manifest"] = foreign_path.relative_to(options["root"]).as_posix()
+    suite["runs"][0]["manifest"] = options["source"].canonical(foreign_path)
     _write_json(suite_path, suite)
 
     _validate_suite(assessment, **options)
@@ -952,6 +953,51 @@ def test_rank_rejects_unproven_early_stop(tmp_path: Path) -> None:
             sweep_dir=sweep_dir,
             root=tmp_path,
         )
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_sentinel_recovery_requires_decline_and_rebound(tmp_path, recovery):
+    contract, workload, sweep = _complete_search(tmp_path)
+    state_path = sweep / "search-state.json"
+    state = json.loads(state_path.read_text())
+    vstrt = state["implementations"]["vstrt"]
+    vstrt.update(completion_reason="sentinel-recovery-range-exhausted", early_stop_after_streams=6)
+    speeds = [(6, 10.8)]
+    if recovery:
+        speeds.extend([(7, 12.3), (8, 12.2)])
+    for streams, fps in speeds:
+        vstrt["reconnaissance"][streams - 1] = _candidate_evidence(
+            tmp_path,
+            sweep,
+            contract.make_candidate("vstrt", streams),
+            workload=workload,
+            stage="reconnaissance",
+            policy=contract.search.reconnaissance,
+            median_fps=fps,
+        ).as_dict()
+    if recovery:
+        vstrt["shortlist"] = ["vstrt-s7-g0", "vstrt-s8-g0", "vstrt-s2-g0"]
+        vstrt["confirmation"] = [
+            _candidate_evidence(
+                tmp_path,
+                sweep,
+                contract.candidate(key),
+                workload=workload,
+                stage="confirmation",
+                policy=contract.search.confirmation,
+                median_fps=12 if key == "vstrt-s2-g0" else 10,
+            ).as_dict()
+            for key in vstrt["shortlist"]
+        ] + [vstrt["confirmation"][-1]]
+    _write_json(state_path, state)
+    args = dict(
+        contract=contract, workload=workload, variant="1080p", sweep_dir=sweep, root=tmp_path
+    )
+    if recovery:
+        assert rank_tuned_candidates(**args)["status"] == "valid"
+    else:
+        with pytest.raises(TuningEvidenceError, match="no recovered early-stop"):
+            rank_tuned_candidates(**args)
 
 
 def test_rank_accepts_hashed_cuda_oom_as_resource_ceiling(tmp_path: Path) -> None:
