@@ -1,6 +1,8 @@
 import hashlib
 import io
 import sqlite3
+import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,8 @@ from benchmarks.scripts.report.publish_diagnostics import (
     _overlap_duration,
     analyze_nsight_sqlite,
 )
-from benchmarks.scripts.runtime.io import write_json
+from benchmarks.scripts.runtime.io import sha256_file, write_json
+from tests.unit.benchmarks.diagnostics.evidence import write_nsight_capture
 
 
 def _write_trace_database(path: Path) -> None:
@@ -179,3 +182,113 @@ def test_nsight_requires_nonempty_boolean_checks(tmp_path, checks):
     write_json(tmp_path / "nsight" / f"{base}-{variant}" / "manifest.json", manifest)
     with pytest.raises(DiagnosticPublicationError, match="Nsight output checks"):
         publish_diagnostics._compact_nsight(EvidenceSource(tmp_path), {}, "")
+
+
+@pytest.fixture
+def nsight_archive(tmp_path):
+    base, _, variant = publish_diagnostics.NSIGHT_WORKLOAD
+    directory = Path("nsight") / f"{base}-{variant}"
+    original = tmp_path / CANONICAL_ROOT
+    (original / directory).mkdir(parents=True)
+    _write_trace_database(original / directory / "trtvideo.sqlite")
+    manifest = write_nsight_capture(tmp_path, original / directory)
+    copy = original.rename(tmp_path / "moved diagnostics")
+    return EvidenceSource(copy), copy / directory, manifest
+
+
+def test_nsight_publishes_verified_capture_without_video_or_models(nsight_archive):
+    source, _, manifest = nsight_archive
+    result, date, _ = publish_diagnostics._compact_nsight(source, manifest["environment"], "a" * 40)
+    assert date == "2026-12-15"
+    assert result["publishable_as_performance_result"] is False
+    assert result["frames"] == 120
+    assert result["findings"]["per_frame_d2d_mib"] == pytest.approx(2048 / 120 / 1024**2)
+    for key in ("trace", "sqlite"):
+        assert result["evidence"][key]["path"] == manifest["artifacts"][key]
+        assert result["evidence"][key]["sha256"] == manifest["artifacts"][f"{key}_sha256"]
+
+
+def test_nsight_rejects_live_wal_even_when_database_digest_still_matches(tmp_path):
+    base, _, variant = publish_diagnostics.NSIGHT_WORKLOAD
+    directory = tmp_path / CANONICAL_ROOT / "nsight" / f"{base}-{variant}"
+    directory.mkdir(parents=True)
+    path = directory / "trtvideo.sqlite"
+    _write_trace_database(path)
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
+    manifest = write_nsight_capture(tmp_path, directory)
+    source = EvidenceSource(tmp_path / CANONICAL_ROOT)
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("UPDATE CUPTI_ACTIVITY_KIND_MEMCPY SET bytes=bytes*10")
+        connection.commit()
+        assert sha256_file(path) == manifest["artifacts"]["sqlite_sha256"]
+        wal = Path(f"{path}-wal")
+        pending = wal.read_bytes()
+        with pytest.raises(DiagnosticPublicationError, match="not standalone"):
+            publish_diagnostics._compact_nsight(source, manifest["environment"], "a" * 40)
+        assert wal.read_bytes() == pending
+
+
+@pytest.mark.parametrize("key", ["frames", "frame_count", "packet_count"])
+@pytest.mark.parametrize("value", [1, 120.0, "120", True, None])
+def test_nsight_rejects_inconsistent_or_noninteger_counts_before_analysis(
+    nsight_archive, monkeypatch, key, value
+):
+    source, directory, manifest = nsight_archive
+    observed = manifest["profile"]["output_validation"]["observed"]
+    if value is True:  # True == 1 is not evidence of one frame.
+        manifest["parameters"]["frames"] = 1
+        observed.update(frame_count=1, packet_count=1)
+    target = manifest["parameters"] if key == "frames" else observed
+    if value is None:
+        del target[key]
+    else:
+        target[key] = value
+    write_json(directory / "manifest.json", manifest)
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: pytest.fail("unchecked analysis"))
+    with pytest.raises(DiagnosticPublicationError, match="Nsight frames"):
+        publish_diagnostics._compact_nsight(source, manifest["environment"], "a" * 40)
+
+
+@pytest.mark.parametrize("frames", [0, -1, True, 1.0, "1"])
+def test_nsight_sqlite_requires_positive_integer_frames(tmp_path, frames):
+    with pytest.raises(DiagnosticPublicationError, match="positive integer"):
+        analyze_nsight_sqlite(tmp_path / "nonexistent.sqlite", frames=frames)
+
+
+@pytest.mark.parametrize("key", ["trace", "sqlite"])
+@pytest.mark.parametrize("fault", ["missing", "changed", "no_hash", "wrong_hash"])
+def test_nsight_rejects_unbound_artifacts_before_analysis_and_preserves_publication(
+    nsight_archive, monkeypatch, tmp_path, key, fault
+):
+    source, directory, manifest = nsight_archive
+    artifacts = manifest["artifacts"]
+    path = source.resolve(artifacts[key])
+    if fault == "missing":
+        path.unlink()
+    elif fault == "changed":
+        if key == "sqlite":
+            with closing(sqlite3.connect(path)) as connection:
+                connection.execute("UPDATE CUPTI_ACTIVITY_KIND_MEMCPY SET bytes=bytes*10")
+                connection.commit()
+        else:
+            path.write_bytes(b"modified trace")
+    elif fault == "no_hash":
+        del artifacts[f"{key}_sha256"]
+    else:
+        artifacts[f"{key}_sha256"] = "0" * 64
+    write_json(directory / "manifest.json", manifest)
+    files = {p: p.read_bytes() for p in directory.iterdir()}
+    output = tmp_path / "diagnostics.json"
+    output.write_bytes(b"previous publication")
+    monkeypatch.setattr(
+        sys, "argv", ["publish", "--source-dir", str(source.root), "--output", str(output)]
+    )
+    monkeypatch.setattr(
+        publish_diagnostics, "_compact_trtexec", lambda *a: ({}, manifest["environment"])
+    )
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: pytest.fail("unchecked analysis"))
+    with pytest.raises(DiagnosticPublicationError, match="(?i)Nsight " + key):
+        publish_diagnostics.main()
+    assert output.read_bytes() == b"previous publication"
+    assert files == {p: p.read_bytes() for p in directory.iterdir()}

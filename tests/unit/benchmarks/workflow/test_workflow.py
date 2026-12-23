@@ -9,7 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from benchmarks.scripts.campaign.core import CONFIG_NAME, EVENT_LOG_NAME, campaign_steps
+from benchmarks.scripts.campaign.core import (
+    CONFIG_NAME,
+    EVENT_LOG_NAME,
+    IMPLEMENTATIONS,
+    campaign_steps,
+)
 from benchmarks.scripts.runtime.io import sha256_file, write_json
 from benchmarks.scripts.workflow import orchestrator
 from benchmarks.scripts.workflow.cli import _require_supported_python, _step
@@ -24,6 +29,9 @@ from benchmarks.scripts.workflow.orchestrator import (
     run_plan,
 )
 from benchmarks.scripts.workflow.receipts import _outputs
+from tests.unit.benchmarks.campaign.test_campaign import _product_output_report
+from tests.unit.benchmarks.diagnostics.evidence import write_nsight_capture
+from tests.unit.benchmarks.quality import test_preflight_tas as preflight_fixtures
 
 ROOT = Path(__file__).resolve().parents[4]
 MATRIX_PATH = ROOT / "benchmarks/workflows/canonical.json"
@@ -170,7 +178,8 @@ def _produce_campaign(step, root, rounds=3):
     execution = {}
     for key, filename in (("config", CONFIG_NAME), ("event_log", EVENT_LOG_NAME)):
         execution[key], execution[f"{key}_sha256"] = artifact(directory / filename)
-    quality, digest = artifact(root / "quality/report.json")
+    product = _product_output_report(root)
+    quality, digest = str(product.relative_to(root)), sha256_file(product)
     rows = [{"index": i, "manifests": {}, "manifest_sha256": {}} for i in range(1, rounds + 1)]
     for item in campaign_steps(rounds):
         row = rows[item.round_index - 1]
@@ -203,9 +212,55 @@ def _produce_campaign(step, root, rounds=3):
     return campaign
 
 
+def _produce_quality(root, job):
+    inference, preprocessing, product = (
+        root / name for name in _outputs(root, "quality-gates", job)
+    )
+
+    def capture(stage, name):
+        directory = inference.parent / stage / name
+        directory.mkdir(parents=True, exist_ok=True)
+        tensor = directory / "input.f32"
+        tensor.write_bytes(b"tensor")
+        path = directory / "manifest.json"
+        write_json(path, {"artifacts": [{"path": tensor.name, "sha256": sha256_file(tensor)}]})
+        return {
+            "implementation": IMPLEMENTATIONS[name],
+            "capture_manifest_sha256": sha256_file(path),
+        }
+
+    reference = capture("production", "trtvideo")
+    for path, stage in ((inference, "inference"), (preprocessing, "production")):
+        write_json(
+            path,
+            {"reference": reference, "comparisons": [capture(stage, k) for k in ("vstrt", "tas")]},
+        )
+    product.parent.mkdir(parents=True, exist_ok=True)
+    product.write_bytes(_product_output_report(root).read_bytes())
+    return {
+        "inference_parity": inference,
+        "preprocessing_diagnostic": preprocessing,
+        "product_output": product,
+    }
+
+
 def _produce(step, root):
     if step.operation == "run-comparative":
         _produce_campaign(step, root)
+        return
+    if step.operation == "profile-nsight":
+        write_nsight_capture(root, root / step.job.directory("nsight"))
+        return
+    if step.operation in ("quality-gates", "run-tuned-quality"):
+        reports = _produce_quality(root, step.job)
+        if step.operation == "run-tuned-quality":
+            directory = root / step.job.directory("tuning")
+            write_json(directory / "selection.json", {"status": "valid"})
+            links = {
+                key: {"path": str(path.relative_to(root)), "sha256": sha256_file(path)}
+                for key, path in reports.items()
+            }
+            write_json(directory / "final-quality.json", {"status": "valid", "quality": links})
         return
     for name in _outputs(root, step.operation, step.job):
         path = root / name
@@ -350,7 +405,20 @@ def test_comparative_workflow_resumes_only_existing_campaign(tmp_path):
 
 @pytest.mark.parametrize("operation,rounds", [("run-comparative", 3), ("run-tuned-campaign", 5)])
 @pytest.mark.parametrize(
-    "fault", ["missing", "changed", "config", "event_log", "quality", "summary"]
+    "fault",
+    [
+        "missing",
+        "changed",
+        "config",
+        "event_log",
+        "quality",
+        "summary",
+        "reference",
+        "candidate",
+        "stats",
+        "log",
+        "crop",
+    ],
 )
 def test_campaign_resume_verifies_descendants_before_skip(
     tmp_path, capsys, operation, rounds, fault
@@ -382,9 +450,20 @@ def test_campaign_resume_verifies_descendants_before_skip(
         target = campaign
     elif fault in ("config", "event_log"):
         target = tmp_path / report["execution"][fault]
-    elif fault == "quality":
-        target = tmp_path / report["quality"]["product_output"]["report"]
-    if fault == "missing":
+    elif fault not in ("missing", "changed"):
+        product = tmp_path / report["quality"]["product_output"]["report"]
+        quality = json.loads(product.read_bytes())
+        candidate = quality["comparisons"][-1]
+        targets = {
+            "quality": report["quality"]["product_output"]["report"],
+            "reference": quality["reference"]["run_manifest"],
+            "candidate": candidate["run_manifest"],
+            "stats": candidate["metrics"]["psnr"]["stats_path"],
+            "log": candidate["metrics"]["ssim"]["ffmpeg_log"],
+            "crop": quality["visual_crops"]["vs-mlrt"][-1]["path"],
+        }
+        target = tmp_path / targets[fault]
+    if fault in ("missing", "reference", "stats"):
         target.unlink()
     else:
         target.write_bytes(target.read_bytes() + b" ")
@@ -394,7 +473,10 @@ def test_campaign_resume_verifies_descendants_before_skip(
     assert journal.read_bytes() == original
 
 
-@pytest.mark.parametrize("fault", ["alias", "escape", "missing-hash", "missing-round", "invalid"])
+@pytest.mark.parametrize(
+    "fault",
+    ["alias", "escape", "missing-hash", "missing-round", "invalid", "quality-hash", "quality-path"],
+)
 def test_campaign_receipt_rejects_bad_links_before_journaling(tmp_path, fault):
     step = Step("campaign:test", "campaign", "run-comparative", Job("span.json", "720p", "", ""))
     campaign = _produce_campaign(step, tmp_path)
@@ -408,6 +490,16 @@ def test_campaign_receipt_rejects_bad_links_before_journaling(tmp_path, fault):
         del row["manifest_sha256"]["tas"]
     elif fault == "invalid":
         report["status"] = "invalid"
+    elif fault.startswith("quality-"):
+        link = report["quality"]["product_output"]
+        path = tmp_path / link["report"]
+        quality = json.loads(path.read_bytes())
+        if fault == "quality-hash":
+            del quality["reference"]["run_manifest_sha256"]
+        else:
+            quality["reference"]["run_manifest"] = "../manifest.json"
+        write_json(path, quality)
+        link["sha256"] = sha256_file(path)
     else:
         report["rounds"].pop()
     write_json(campaign, report)
@@ -690,3 +782,122 @@ def test_changed_asset_blocks_resume_before_retry_archiving(tmp_path):
             executor=lambda *_: pytest.fail("unexpected retry"),
         )
     assert (partial / "log").read_text() == "interrupted"
+
+
+@pytest.mark.parametrize(
+    ("operation", "directory", "child"),
+    [
+        ("quality-gates", "tensor", "inference/tas/input.f32"),
+        ("quality-gates", "tensor", "production/trtvideo/manifest.json"),
+        ("quality-gates", "product", "reference"),
+        ("run-tuned-quality", "tensor", "production/vstrt/input.f32"),
+        ("run-tuned-quality", "product", "product-output-parity.json"),
+        ("run-tuned-quality", "product", "reference"),
+        ("profile-nsight", "nsight", "trtvideo.sqlite"),
+        ("profile-nsight", "nsight", "trtvideo.nsys-rep"),
+    ],
+)
+@pytest.mark.parametrize("change", ["delete", "edit"])
+def test_nested_evidence_is_verified_before_first_skip_or_archive(
+    tmp_path, capsys, operation, directory, child, change
+):
+    job = Job("span.json", "1080p", "", "")
+    steps = [Step("first", "first", "run-trtvideo", job), Step("second", "second", operation, job)]
+    journal = tmp_path / "workflow.json"
+
+    def run(resume):
+        run_plan(
+            steps,
+            root=tmp_path,
+            state=WorkflowState.open(journal, context={}, resume=resume),
+            dry_run=False,
+            executor=(lambda *_: pytest.fail("unexpected retry")) if resume else _produce,
+        )
+
+    run(False)
+    original = journal.read_bytes()
+    assert not list(tmp_path.rglob("*.mp4"))
+    run(True)
+    assert capsys.readouterr().out.count("SKIP") == 2
+    folder = tmp_path / job.directory(directory)
+    if child == "reference":
+        quality = json.loads((folder / "product-output-parity.json").read_bytes())
+        target = tmp_path / quality["reference"]["run_manifest"]
+    else:
+        target = folder / child
+    if change == "delete":
+        target.unlink()
+    else:
+        target.write_bytes(target.read_bytes() + b" ")
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    (partial / "log").write_text("interrupted")
+    steps.append(Step("retry", "retry", "run-trtvideo", job, (partial,)))
+    with pytest.raises(WorkflowError, match="second.*" + target.name):
+        run(True)
+    assert "SKIP" not in capsys.readouterr().out
+    assert journal.read_bytes() == original
+    assert (partial / "log").read_text() == "interrupted"
+
+
+@pytest.mark.parametrize("fault", ["frames", "trace_sha256", "sqlite_sha256", "-wal", "-shm"])
+def test_incomplete_nsight_cannot_be_journaled(tmp_path, fault):
+    job = Job("span.json", "1080p", "", "")
+    step = Step("trace", "trace", "profile-nsight", job)
+    directory = tmp_path / job.directory("nsight")
+    report = write_nsight_capture(tmp_path, directory)
+    if fault == "frames":
+        report["parameters"]["frames"] = 1
+    elif fault.endswith("_sha256"):
+        del report["artifacts"][fault]
+    else:
+        (directory / f"trtvideo.sqlite{fault}").write_bytes(b"pending")
+    write_json(directory / "manifest.json", report)
+    before = {p: p.read_bytes() for p in directory.iterdir()}
+    journal = tmp_path / "workflow.json"
+    with pytest.raises(WorkflowError, match="trace.*Nsight"):
+        run_plan(
+            [step],
+            root=tmp_path,
+            state=WorkflowState(journal, {}, []),
+            dry_run=False,
+            executor=lambda *_: None,
+        )
+    assert not journal.exists()
+    assert before == {p: p.read_bytes() for p in directory.iterdir()}
+
+
+preflight_context = preflight_fixtures.context
+
+
+def test_preflight_resume_checks_shared_controls_without_intermediate_mp4(
+    tmp_path, preflight_context, monkeypatch, capsys
+):
+    args, _ = preflight_context
+    preflight_fixtures._runner(monkeypatch, preflight_context, {"tas-cpu-ffmpeg": "inference"})
+    report = preflight_fixtures.preflight.run_preflight(args)
+    job = Job("span.json", "720p", "", "")
+    step = Step("preflight", "preflight", "preflight-tas-quality", job)
+    journal = tmp_path / "workflow.json"
+
+    def run(resume):
+        run_plan(
+            [step],
+            root=tmp_path,
+            state=WorkflowState.open(journal, context={}, resume=resume),
+            dry_run=False,
+            executor=lambda *_: pytest.fail("unexpected retry") if resume else None,
+        )
+
+    run(False)
+    directory = tmp_path / job.directory("tuning")
+    for video in directory.rglob("*.mp4"):
+        video.unlink()
+    run(True)
+    assert "SKIP preflight" in capsys.readouterr().out
+    owner = report["profiles"]["tas-cpu-ffmpeg"]["result"]
+    tensor = (tmp_path / owner["path"]).parent / "tensor-quality/inference/vstrt/output.f32"
+    tensor.unlink()
+    with pytest.raises(WorkflowError, match="preflight.*output.f32"):
+        run(True)
+    assert "SKIP" not in capsys.readouterr().out

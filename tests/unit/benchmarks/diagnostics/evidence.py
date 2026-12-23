@@ -1,0 +1,44 @@
+"""Synthetic raw Nsight evidence shared by resume and publication tests."""
+
+from pathlib import Path
+
+from benchmarks.scripts.diagnostics.nsight import NsightPaths
+from benchmarks.scripts.runtime.io import sha256_file, write_json
+from tests.unit.benchmarks.video_evidence import stage
+
+
+def write_nsight_capture(root: Path, directory: Path) -> dict:
+    paths = NsightPaths.create(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    paths.trace.write_bytes(b"synthetic trace")
+    if not paths.sqlite.exists():
+        paths.sqlite.write_bytes(b"synthetic database")
+    report = {
+        "document_type": "nsight-diagnostic",
+        "scope": "diagnostic",
+        "status": "valid",
+        "publishable": False,
+        "errors": [],
+        "workload_id": "liveaction-span-madrid-v1",
+        "variant": "1080p",
+        "benchmark_contract_version": 2,
+        "started_at_utc": "2026-12-15T00:00:00Z",
+        "profile": {"returncode": 0, "output_validation": stage(120)["validation"]},
+        "parameters": {"frames": 120},
+        "environment": {
+            "image": {"repository_revision": "a" * 40, "source_dirty": False},
+            "cpu": {},
+            "gpu": {},
+            "software": {},
+        },
+        "limitations": ["synthetic data"],
+        "artifacts": {
+            "trace": paths.trace.relative_to(root).as_posix(),
+            "trace_sha256": sha256_file(paths.trace),
+            "sqlite": paths.sqlite.relative_to(root).as_posix(),
+            "sqlite_sha256": sha256_file(paths.sqlite),
+            "output": paths.video.relative_to(root).as_posix(),
+        },
+    }
+    write_json(paths.manifest, report)
+    return report

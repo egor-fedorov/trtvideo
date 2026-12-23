@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sqlite3
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -15,6 +14,10 @@ from benchmarks.scripts.contracts.engine import (
     validate_static_engine_metadata,
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
+from benchmarks.scripts.diagnostics.nsight_evidence import (
+    require_standalone_sqlite,
+    verify_nsight_evidence,
+)
 from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json, sha256_file
 from benchmarks.scripts.runtime.nvml import valid_measured_sampling
 from benchmarks.scripts.runtime.suite import (
@@ -185,15 +188,11 @@ def _copy_rows(
 
 def analyze_nsight_sqlite(path: Path, *, frames: int) -> dict[str, Any]:
     """Derive frame-loop overlap and copy findings from an Nsight SQLite export."""
-    _require(frames > 0, "Nsight frame count must be positive")
-    # A published digest covers the finalized database only, not a live journal.
-    for suffix in ("-wal", "-shm", "-journal"):
-        _require(
-            not os.path.lexists(f"{path}{suffix}"),
-            f"Nsight SQLite is not standalone: {path}{suffix}",
-        )
+    _require(is_integer(frames) and frames > 0, "Nsight frame count must be a positive integer")
+    path = path.resolve()
+    require_standalone_sqlite(path, error=DiagnosticPublicationError)
     try:
-        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
     except sqlite3.Error as exc:
         raise DiagnosticPublicationError(f"Cannot open Nsight SQLite {path}: {exc}") from exc
     try:
@@ -527,22 +526,15 @@ def _compact_nsight(
         CANONICAL_ROOT / "nsight" / f"{base}-{variant}" / "manifest.json"
     )
     manifest, manifest_sha = read_json_snapshot(manifest_path, error=DiagnosticPublicationError)
-    _require(manifest.get("document_type") == "nsight-diagnostic", "Wrong Nsight document")
-    _require(manifest.get("scope") == "diagnostic", "Wrong Nsight scope")
-    _require(manifest.get("status") == "valid", "Nsight diagnostic is invalid")
-    _require(manifest.get("publishable") is False, "Nsight trace cannot be a performance result")
-    _require(manifest.get("errors") == [], "Nsight diagnostic has errors")
     _require(manifest.get("workload_id") == workload_id, "Wrong Nsight workload")
     _require(manifest.get("variant") == variant, "Wrong Nsight variant")
     _require(manifest.get("benchmark_contract_version") == 2, "Wrong Nsight contract")
-    _require(manifest.get("profile", {}).get("returncode") == 0, "Nsight command failed")
-    validation = manifest.get("profile", {}).get("output_validation", {})
-    _require(validation.get("valid") is True, "Nsight output validation failed")
-    checks = validation.get("checks")
-    _require(
-        isinstance(checks, dict) and bool(checks) and all(v is True for v in checks.values()),
-        "Nsight output checks are incomplete",
-    )
+    try:
+        frames, trace_path, sqlite_path = verify_nsight_evidence(
+            manifest, directory=manifest_path.parent, resolve=source.resolve, digest=_digest
+        )
+    except (OSError, ValueError) as exc:
+        raise DiagnosticPublicationError(str(exc)) from exc
 
     environment = manifest["environment"]
     _require(_source_is_clean(environment), "Nsight source is dirty")
@@ -554,11 +546,6 @@ def _compact_nsight(
     for key, value in expected_environment["software"].items():
         _require(environment["software"].get(key) == value, f"Nsight software drift: {key}")
 
-    trace_path = source.resolve(str(manifest["artifacts"]["trace"]))
-    sqlite_path = source.resolve(str(manifest["artifacts"]["sqlite"]))
-    _require(trace_path.is_file() and trace_path.stat().st_size > 0, "Nsight trace is missing")
-    _require(sqlite_path.is_file() and sqlite_path.stat().st_size > 0, "Nsight SQLite is missing")
-    frames = int(manifest["parameters"]["frames"])
     findings = analyze_nsight_sqlite(sqlite_path, frames=frames)
 
     result = {
@@ -575,12 +562,12 @@ def _compact_nsight(
             },
             "trace": {
                 "path": source.canonical(trace_path),
-                "sha256": _digest(trace_path),
+                "sha256": manifest["artifacts"]["trace_sha256"],
                 "size_bytes": trace_path.stat().st_size,
             },
             "sqlite": {
                 "path": source.canonical(sqlite_path),
-                "sha256": _digest(sqlite_path),
+                "sha256": manifest["artifacts"]["sqlite_sha256"],
                 "size_bytes": sqlite_path.stat().st_size,
             },
         },

@@ -18,6 +18,12 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def verify_file(path: Path, digest: str) -> None:
+    """Check a linked artifact without loading its contents into memory."""
+    if not path.is_file() or sha256_file(path) != digest:
+        raise ValueError(f"Artifact missing or changed: {path}")
+
+
 def _read_bytes(path: Path, error: type[Exception]) -> bytes:
     try:
         return path.read_bytes()

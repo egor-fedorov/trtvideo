@@ -21,6 +21,12 @@ from benchmarks.scripts.contracts.engine import (
     EngineContractError,
     load_engine_contract,
 )
+from benchmarks.scripts.contracts.numbers import is_integer
+from benchmarks.scripts.diagnostics.nsight_evidence import (
+    nsight_hashes,
+    require_standalone_sqlite,
+    validated_frames,
+)
 from benchmarks.scripts.runners.trtvideo_suite import (
     BenchmarkConfig,
     BenchmarkError,
@@ -39,6 +45,7 @@ from benchmarks.scripts.runtime.io import write_json_target
 from benchmarks.scripts.runtime.nvml import NvmlError, NvmlSampler
 from benchmarks.scripts.runtime.validation import validate_output
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
+from trtvideo.artifacts import locked_directory
 from trtvideo.diagnostics.nvtx import NVTX_ENV
 from trtvideo.video.probe import probe_video
 
@@ -182,8 +189,8 @@ def build_export_command(nsys: str, paths: NsightPaths) -> list[str]:
 
 def build_plan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build a machine-readable diagnostic plan without requiring GPU assets."""
-    if args.frames <= 0:
-        raise NsightError("--frames must be greater than zero")
+    if not is_integer(args.frames) or args.frames <= 0:
+        raise NsightError("--frames must be a positive integer")
     manifest = load_json(Path(args.manifest))
     paths = NsightPaths.create(Path(args.output_dir))
     command = build_nsight_command(args, manifest, paths=paths)
@@ -325,6 +332,11 @@ def _write_stats(paths: NsightPaths, nsys: str) -> tuple[dict[str, str], list[st
         errors.append(f"Nsight SQLite export failed with code {export_code}")
     elif not paths.sqlite.is_file():
         errors.append("Nsight SQLite export was not created")
+    else:
+        try:
+            require_standalone_sqlite(paths.sqlite)
+        except ValueError as exc:
+            errors.append(str(exc))
 
     for report in STATS_REPORTS if not errors else ():
         command = build_stats_command(nsys, report, paths.sqlite)
@@ -375,10 +387,21 @@ def run_diagnostic(
     root: Path | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Capture, summarize, and validate one Nsight diagnostic."""
-    started_at_utc = datetime.now(UTC).isoformat()
-    root = (root or Path.cwd()).resolve()
     paths = NsightPaths.create(Path(args.output_dir))
     paths.output_dir.mkdir(parents=True, exist_ok=True)
+    with locked_directory(paths.output_dir, wait=False):
+        if any(paths.output_dir.iterdir()):
+            raise NsightError(
+                f"Nsight output directory is not empty: {paths.output_dir}. "
+                "Choose a new directory or resume the diagnostics workflow."
+            )
+        return _capture(args, manifest, paths, (root or Path.cwd()).resolve())
+
+
+def _capture(
+    args: argparse.Namespace, manifest: dict[str, Any], paths: NsightPaths, root: Path
+) -> tuple[dict[str, Any], int]:
+    started_at_utc = datetime.now(UTC).isoformat()
     config = _diagnostic_config(args, manifest, paths)
     validate_config(config)
     sidecar, sidecar_path = load_engine_contract(config.engine)
@@ -428,6 +451,14 @@ def run_diagnostic(
         if not validation.get("valid"):
             errors.extend(str(error) for error in validation.get("errors", []))
 
+    hashes = {}
+    if not errors:
+        try:
+            validated_frames(args.frames, validation)
+            hashes = nsight_hashes(paths.trace, paths.sqlite)
+        except (OSError, ValueError) as exc:
+            errors.append(str(exc))
+
     manifest_path = paths.manifest
     result = {
         "schema_version": 1,
@@ -466,6 +497,7 @@ def run_diagnostic(
             "sqlite": (
                 relative_artifact_path(paths.sqlite, root) if paths.sqlite.is_file() else None
             ),
+            **hashes,
             "output": (
                 relative_artifact_path(paths.video, root) if paths.video.is_file() else None
             ),
