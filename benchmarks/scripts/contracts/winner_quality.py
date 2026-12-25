@@ -8,6 +8,7 @@ from benchmarks.scripts.campaign.core import IMPLEMENTATIONS, PARTICIPANTS
 from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
     RunExpectation,
+    RunIdentity,
     validate_run_manifest,
     validate_sdr_conversion,
 )
@@ -18,7 +19,11 @@ from benchmarks.scripts.contracts.model_space import (
     validate_preprocessing_report,
 )
 from benchmarks.scripts.contracts.numbers import is_integer
-from benchmarks.scripts.quality.product_output import ProductOutputError, ProductOutputThresholds
+from benchmarks.scripts.quality.product_output import (
+    ProductOutputError,
+    ProductOutputThresholds,
+    product_rejection_conflict,
+)
 from benchmarks.scripts.runtime.io import read_verified_json, verify_file
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
 
@@ -118,15 +123,15 @@ def tensor_report_expectation(contract: dict[str, Any]) -> TensorReportExpectati
 
 
 def validate_product_comparisons(
-    report: dict[str, Any], contract: dict[str, Any], *, tas_errors: list[str] | None = None
+    report: dict[str, Any], contract: dict[str, Any], *, rejected: bool = False
 ) -> dict[str, dict[str, Any]]:
     """Check all product scores independently of access to the original FFmpeg logs."""
     if not isinstance(report.get("assets"), dict) or not isinstance(report.get("reference"), dict):
         raise ManifestContractError("Product-output report has no assets or reference")
     checks = {
         "document type": (report.get("document_type"), "product-output-parity"),
-        "status": (report.get("status"), "invalid" if tas_errors else "valid"),
-        "publishable": (report.get("publishable"), not tas_errors),
+        "status": (report.get("status"), "invalid" if rejected else "valid"),
+        "publishable": (report.get("publishable"), not rejected),
         "workload": (report.get("workload_id"), contract["workload_id"]),
         "variant": (report.get("variant"), contract["variant"]),
         "input SHA256": (
@@ -167,13 +172,9 @@ def validate_product_comparisons(
     external = {product: key for key, product in IMPLEMENTATIONS.items() if key != "trtvideo"}
     if set(by_implementation) != set(external) or len(comparisons) != len(external):
         raise ManifestContractError("Product-output report comparison set changed")
-    for implementation, key in external.items():
-        comparison = by_implementation[implementation]
-        expected = tas_errors if key == "tas" and tas_errors else []
-        if comparison.get("status") != ("invalid" if expected else "valid"):
-            raise ManifestContractError(
-                f"Product-output report marks {implementation} as invalid or changed its status"
-            )
+    report_errors: list[str] = []
+    for implementation, comparison in by_implementation.items():
+        key = external[implementation]
         if comparison.get("engine_sha256") != contract["engine_hashes"][key]:
             raise ManifestContractError(f"Product-output report changed {implementation} engine")
         metrics = comparison.get("metrics")
@@ -185,12 +186,19 @@ def validate_product_comparisons(
             ).evaluate(metrics, frames=contract["product_output_frames"])
         except ProductOutputError as exc:
             raise ManifestContractError(f"Product-output {implementation}: {exc}") from exc
-        if errors != expected or comparison.get("errors", []) != expected:
+        if (
+            (errors and not rejected)
+            or comparison.get("status") != ("invalid" if errors else "valid")
+            or comparison.get("errors", []) != errors
+        ):
             raise ManifestContractError(
-                f"Product-output {implementation} failed quality checks: {errors}"
+                f"Product-output {implementation} failed quality checks: expected errors {errors}"
             )
-    if report.get("errors", []) != [f"TheAnimeScripter: {e}" for e in tas_errors or []]:
+        report_errors.extend(f"{implementation}: {e}" for e in errors)
+    if bool(report_errors) != rejected or report.get("errors", []) != report_errors:
         raise ManifestContractError("Product-output report has unaccounted errors")
+    if rejected and (conflict := product_rejection_conflict(report)):
+        raise ManifestContractError(conflict)
     return by_implementation
 
 
@@ -199,8 +207,9 @@ def verify_product_output_files(
     *,
     resolve: Callable[[str], Path],
     contract: dict[str, Any] | None = None,
-) -> None:
+) -> dict[str, RunIdentity]:
     """Follow the run, metric and crop references without reopening any MP4."""
+    identities: dict[str, RunIdentity] = {}
 
     def verify_run(entry: dict[str, Any]) -> None:
         path = resolve(entry["run_manifest"])
@@ -222,19 +231,34 @@ def verify_product_output_files(
                 product=entry["implementation"],
                 workload_id=contract["workload_id"],
                 variant=contract["variant"],
+                benchmark_contract_version=contract.get("benchmark_contract_version"),
                 implementation=name,
                 execution_profile=contract["execution_profiles"].get(name),
                 require_media_validation=True,
             ),
+            checksum_length=64,
         )
+        if (
+            identity.image_id != contract["image_ids"][name]
+            or identity.repository_revision != contract["repository_revision"]
+        ):
+            raise ManifestContractError(f"Winner {name} changed implementation evidence")
         if (
             identity.frames != contract["product_output_frames"]
             or identity.engine_sha256 != contract["engine_hashes"][name]
             or identity.input_sha256 != contract["input_sha256"]
             or identity.onnx_sha256 != contract["onnx_sha256"]
+            or not isinstance(entry.get("output_sha256"), str)
+            or len(entry["output_sha256"]) != 64
             or run["measured"]["output"]["sha256"] != entry["output_sha256"]
+            or (
+                "execution_profile" in entry
+                and name != "trtvideo"
+                and entry["execution_profile"] != contract["execution_profiles"][name]
+            )
         ):
             raise ManifestContractError(f"Winner {name} product-output identity changed")
+        identities[name] = identity
 
     verify_run(report["reference"])
     comparisons = report["comparisons"]
@@ -257,6 +281,7 @@ def verify_product_output_files(
             raise ValueError(f"Missing product-output crops for {product}")
         for crop in crops:
             verify_file(resolve(crop["path"]), crop["sha256"])
+    return identities
 
 
 def validate_winner_quality(

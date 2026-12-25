@@ -28,6 +28,7 @@ from trtvideo.pipelines.reporting import (
     write_process_result,
 )
 from trtvideo.runtime.cleanup import release_after
+from trtvideo.runtime.cuda_wait import enable_blocking_wait
 from trtvideo.runtime.errors import EngineError
 from trtvideo.video.color import ColorContractError, ColorTags, SdrColorContract
 from trtvideo.video.hdr import HLG, HdrContract, hdr_contract
@@ -165,6 +166,9 @@ class NvcodecPipeline:
             )
         except (OSError, ValueError) as exc:
             raise PipelineError(str(exc)) from exc
+        # HDR capability queries can initialize CUDA before the TensorRT runtime.
+        if self.config.cuda_wait == "blocking":
+            enable_blocking_wait(self.config.gpu_id)
         if self._hdr:
             from trtvideo.video.nvcodec.capabilities import require_encoder, require_main10_decoder
 
@@ -372,6 +376,7 @@ class NvcodecPipeline:
                 gpu=self.config.gpu_id,
                 color_spec_name=color.cvcuda_spec_name,
                 limited_range=color.limited_range,
+                wait_before_input=self.config.cuda_wait == "blocking",
             )
             if self._lifecycle.enabled:
                 self._lifecycle.sdr_conversion = sdr_conversion(self._frame_processor)

@@ -164,75 +164,10 @@ def test_shared_input_failure_aborts_tuning_instead_of_disqualifying_candidates(
         workflow._candidate_failures(report, tensor=True)
 
 
-def _invalid_product_report(path: Path, *, hashes: tuple[str, str]) -> None:
-    path.write_text(
-        json.dumps(
-            {
-                "comparisons": [
-                    {
-                        "implementation": implementation,
-                        "status": "invalid",
-                        "output_sha256": output_hash,
-                        "errors": ["PSNR below threshold"],
-                    }
-                    for implementation, output_hash in zip(
-                        ("vs-mlrt", "TheAnimeScripter"),
-                        hashes,
-                        strict=True,
-                    )
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
-def test_identical_invalid_product_outputs_are_a_common_path_failure(
-    tmp_path: Path,
-) -> None:
-    report = tmp_path / "product.json"
-    _invalid_product_report(report, hashes=("a" * 64, "a" * 64))
-
-    with pytest.raises(workflow.TuningWorkflowError, match="same invalid MP4.*not evidence"):
-        workflow._candidate_failures(report, tensor=False)
-
-
-def test_distinct_invalid_product_outputs_remain_candidate_specific(
-    tmp_path: Path,
-) -> None:
-    report = tmp_path / "product.json"
-    _invalid_product_report(report, hashes=("a" * 64, "b" * 64))
-
-    assert workflow._candidate_failures(report, tensor=False) == {
-        "vstrt": "PSNR below threshold",
-        "tas": "PSNR below threshold",
-    }
-
-
-def test_failure_classification_uses_one_snapshot(monkeypatch):
-    snapshots = iter(
-        [
-            {
-                "comparisons": [
-                    {
-                        "implementation": "vs-mlrt",
-                        "status": "invalid",
-                        "errors": ["output frame 1: rmse"],
-                    }
-                ]
-            }
-        ]
-    )
-    monkeypatch.setattr(workflow, "_load_json", lambda _: next(snapshots))
-    assert workflow._candidate_failures(Path("report.json"), tensor=False) == {
-        "vstrt": "output frame 1: rmse",
-    }
-
-
-def test_failed_gate_without_candidate_evidence_is_fatal(tmp_path):
+def test_failed_product_gate_requires_verified_evidence(tmp_path):
     report = tmp_path / "empty.json"
     report.write_text('{"comparisons": []}')
-    with pytest.raises(workflow.TuningWorkflowError, match="without a candidate-specific failure"):
+    with pytest.raises(workflow.TuningWorkflowError, match="Product-output requires verified"):
         workflow._candidate_failures(report, tensor=False)
 
 

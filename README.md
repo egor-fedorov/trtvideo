@@ -426,6 +426,12 @@ video and machine-readable validation report are:
 .demo/demo-result.json
 ```
 
+If the GPU host cannot reach the sources, copy the two verified originals
+from another run of the same version into the chosen demo root:
+`models/RealESRGAN_x2plus.pth` and `sources/Jacqueville-beach-2026.webm`.
+The demo checks their size and SHA-256 before reuse. Do not copy the engine
+or timing cache from another machine.
+
 Use `trtvideo demo --root DIR` to keep the cache and output elsewhere,
 `--gpu-id N` to select a visible GPU, or `--force` to rebuild generated
 assets. Keep the root on a mounted host directory so it survives `--rm`;
@@ -717,6 +723,14 @@ rotated landscape raster. MP4, MOV and MKV outputs preserve 90/180/270-degree
 display rotation and non-square pixels without rotating the model input.
 Mirrored or arbitrary display transforms are rejected before GPU processing.
 With an older FFmpeg without `-display_rotation`, use MP4 or MOV for rotated clips.
+
+For background jobs, add `--cuda-wait blocking` to let the host thread sleep
+while waiting for the GPU. On the fused SDR path this includes a wait before
+each frame. In a [720p test of this strategy on an RTX 4060 Ti](docs/PERFORMANCE_LOG.md#2026-12-25---per-frame-waits-on-fused-sdr),
+it saved 0.94 logical CPU cores on RealESRGAN and 0.42 on SPAN versus
+`auto`, at a throughput cost of 0.10% and 0.44% respectively. Results depend
+on the model and hardware. The default (`--cuda-wait auto`) leaves CUDA
+scheduling unchanged. This option affects video processing, not engine building.
 
 Human status, interval progress, and the final summary are written to `stderr`.
 Progress uses the observed wall time for the latest frame-loop window rather

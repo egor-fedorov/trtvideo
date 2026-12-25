@@ -87,8 +87,17 @@ def test_module_evidence_is_checkout_relative(tmp_path, monkeypatch):
     monkeypatch.setattr(ab, "MODULE", module)
     monkeypatch.setattr(ab, "sample", lambda *_: sample(1))
     monkeypatch.setattr(ab, "telemetry", lambda *_: {})
+    usage = Mock(
+        side_effect=[
+            SimpleNamespace(ru_utime=9.0, ru_stime=3.0),
+            SimpleNamespace(ru_utime=9.5, ru_stime=3.25),
+        ]
+    )
+    monkeypatch.setattr(ab.resource, "getrusage", usage)
     argv = [sys.executable, "-B", "-S", "-c", ab.CHILD, ab.CONTROL]
     row = ab.measure(None, None, argv, tmp_path, tmp_path)
+    assert row["cpu_sec"] == 0.75
+    assert row["cpu_cores"] == 750_000_000 / row["wall_ns"]
     assert row["module_path"] == "src/trtvideo/video/nvcodec/sdr_processor.py"
     assert (tmp_path / "module.txt").read_text().strip() == row["module_path"]
 

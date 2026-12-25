@@ -4,14 +4,18 @@ import sys
 import tarfile
 import tomllib
 import zipfile
-from email.parser import BytesHeaderParser
+from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
 from packaging.requirements import Requirement
 
 
-def check_metadata(raw: bytes) -> None:
-    headers = BytesHeaderParser().parsebytes(raw)
+def check_metadata(raw: bytes, readme: bytes) -> None:
+    headers = BytesParser().parsebytes(raw)
+    if headers.get("Description-Content-Type") != "text/markdown" or (
+        not readme.strip() or headers.get_payload(decode=True).strip() != readme.strip()
+    ):
+        raise ValueError("expected PYPI_README.md as the distribution description")
     if set(headers.get_all("Provides-Extra", [])) != {"gpu", "export", "demo"}:
         raise ValueError("expected only the public gpu, export and demo extras")
     target = {"sys_platform": "linux", "platform_machine": "x86_64", "extra": "export"}
@@ -33,6 +37,7 @@ def check_metadata(raw: bytes) -> None:
 
 def verify(directory: Path) -> None:
     root = Path(__file__).resolve().parents[2]
+    readme = (root / "PYPI_README.md").read_bytes()
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
     package = f"trtvideo-{version}"
     wheel = directory / f"{package}-py3-none-any.whl"
@@ -47,7 +52,7 @@ def verify(directory: Path) -> None:
     with zipfile.ZipFile(wheel) as archive:
         names = {info.filename for info in archive.infolist() if not info.is_dir()}
         metadata = f"{package}.dist-info/"
-        check_metadata(archive.read(metadata + "METADATA"))
+        check_metadata(archive.read(metadata + "METADATA"), readme)
         required = sources | {
             metadata + name
             for name in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE", "entry_points.txt")
@@ -68,9 +73,9 @@ def verify(directory: Path) -> None:
         pkg_info = archive.extractfile(f"{package}/PKG-INFO")
         if pkg_info is None:
             raise ValueError("missing sdist metadata")
-        check_metadata(pkg_info.read())
+        check_metadata(pkg_info.read(), readme)
         expected = {"src/" + file for file in sources}
-        expected.update({"LICENSE", "README.md", "PKG-INFO", "pyproject.toml"})
+        expected.update({"LICENSE", "README.md", "PYPI_README.md", "PKG-INFO", "pyproject.toml"})
         allowed = expected | {"setup.cfg"}
         allowed.update(
             "src/trtvideo.egg-info/" + name

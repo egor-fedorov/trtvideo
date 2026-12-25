@@ -290,6 +290,7 @@ def tuning_run(identity, implementation, profile, policy, fps, index=1):
             },
         },
     }
+    run["measured"]["output"]["sha256"] = hashlib.sha256(implementation.encode()).hexdigest()
     if implementation == "trtvideo":
         run["measured"]["metrics"]["lifecycle"]["sdr_conversion"] = SDR_CONVERSION
     if implementation == "tas":
@@ -1262,6 +1263,20 @@ def test_preflight_requires_evidence_from_the_excluded_profile(tas_evidence, var
         row = report["comparisons"][1]
         if failure == "inference":
             errors = [fail_first_output(row)]
+            capture = (
+                tas_evidence.resolve(profile["result"]["path"]).parent
+                / "tensor-quality/inference/tas/manifest.json"
+            )
+            value = json.loads(capture.read_text())
+            first = next(
+                item
+                for item in value["artifacts"]
+                if item["stage"] == "output" and item["frame_index"] == 0
+            )
+            first["sha256"] = "b" * 64
+            row["capture_manifest_sha256"] = artifact(tas_evidence, write_json(capture, value))[
+                "sha256"
+            ]
             del profile["evidence"]["product_output"]
         else:
             if failure == "redirected":
@@ -1488,13 +1503,39 @@ def promoted_selection(tas_evidence, *, defect="output"):
         {},
         tuning.search.confirmation,
     )
-    if defect == "shared":
+    if defect == "shared" or defect.startswith("video-"):
         evidence = failed.parent / "product-output/product-output-parity.json"
         report = json.loads(evidence.read_text())
-        reason = "PSNR below threshold"
-        for row in report["comparisons"]:
-            row.update(status="invalid", errors=[reason], output_sha256="a" * 64)
-        report["status"] = "invalid"
+        reason = "PSNR must be >= 35 dB, got 30 dB"
+        control, tas = report["comparisons"]
+        report.update(status="invalid", publishable=False, errors=[])
+        for row in report["comparisons"] if defect in {"shared", "video-both"} else [tas]:
+            row["metrics"]["psnr"]["average_db"] = 30
+            row.update(status="invalid", errors=[reason])
+            report["errors"].append(f"{row['implementation']}: {reason}")
+        if defect == "video-stale":
+            tas["metrics"]["psnr"]["average_db"] = 45
+        elif defect == "video-peer":
+            control["metrics"]["ssim"]["all"] = 0.1
+        elif defect == "video-frames":
+            tas["metrics"]["ssim"]["frames"] -= 1
+        elif defect == "video-threshold":
+            report["thresholds"]["ssim_min"] = 0.1
+        elif defect == "video-summary":
+            report["errors"].clear()
+        profiles = {"vstrt": VSTRT_PROFILE, "tas": excluded["execution_profile"]}
+        winner_product_files(
+            tas_evidence, evidence.parent, report, identity, profiles, tuning.search.confirmation
+        )
+        if defect in {"shared", "video-copy-peer", "video-reference", "video-identity"}:
+            run = tas_evidence.resolve(tas["run_manifest"])
+            data = json.loads(run.read_text())
+            if defect == "video-identity":
+                data["environment"]["image"]["id"] = "other"
+            else:
+                peer = report["reference"] if defect == "video-reference" else control
+                tas["output_sha256"] = data["measured"]["output"]["sha256"] = peer["output_sha256"]
+            tas["run_manifest_sha256"] = artifact(tas_evidence, write_json(run, data))["sha256"]
     else:
         evidence = failed / "inference-parity.json"
         report = json.loads(evidence.read_text())
@@ -1502,7 +1543,11 @@ def promoted_selection(tas_evidence, *, defect="output"):
         capture = failed / "inference/tas/manifest.json"
         value = json.loads(capture.read_text())
         for item in value["artifacts"]:
-            if item["frame_index"] == 0 and (item["stage"] == "output" or defect == "input"):
+            if item["frame_index"] != 0:
+                continue
+            if item["stage"] == "output" and defect not in {"equal-output", "false-error"}:
+                item["sha256"] = "b" * 64
+            if item["stage"] == "input" and defect == "input":
                 item["sha256"] = "b" * 64
         row["capture_manifest_sha256"] = artifact(tas_evidence, write_json(capture, value))[
             "sha256"
@@ -1513,6 +1558,8 @@ def promoted_selection(tas_evidence, *, defect="output"):
         report.update(status="invalid", publishable=False, errors=[f"TheAnimeScripter: {reason}"])
         if defect == "passing":
             tensor["metrics"].update(rmse=0.001, psnr_db=60.0)
+        elif defect in {"false-error", "false-match"}:
+            tensor["metrics"]["sha256_equal"] = True
         elif defect == "missing":
             row["tensors"].pop()
         elif defect == "duplicate":
@@ -1538,12 +1585,23 @@ def promoted_selection(tas_evidence, *, defect="output"):
     ("defect", "expected"),
     [
         ("input", "canonical input tensor differs"),
+        ("equal-output", "output.*digest"),
+        ("false-error", "output.*digest"),
+        ("false-match", "output.*digest"),
         ("passing", "contradict metrics"),
         ("missing", "Incomplete tensor evidence"),
         ("duplicate", "duplicate tensor"),
         ("threshold", "thresholds changed"),
         ("unrelated", "contradicts tensor metrics"),
         ("shared", "same invalid MP4"),
+        ("video-stale", "TheAnimeScripter"),
+        ("video-peer", "vs-mlrt"),
+        ("video-frames", "frame count"),
+        ("video-threshold", "thresholds"),
+        ("video-summary", "unaccounted errors"),
+        ("video-identity", "implementation evidence"),
+        ("video-reference", "identical to the reference"),
+        ("video-copy-peer", "different verdicts"),
     ],
 )
 def test_export_cannot_promote_a_slower_winner_for_a_shared_defect(tas_evidence, defect, expected):
@@ -1552,7 +1610,9 @@ def test_export_cannot_promote_a_slower_winner_for_a_shared_defect(tas_evidence,
         publish(tas_evidence)
 
 
-@pytest.mark.parametrize("defect", ["output", "input", "passing"])
+@pytest.mark.parametrize(
+    "defect", ["output", "input", "passing", "equal-output", "false-error", "false-match"]
+)
 def test_live_exclusion_needs_same_input_and_failed_output(tas_evidence, defect):
     directory, path = promoted_selection(tas_evidence, defect=defect)
     selection = json.loads((directory / "selection.json").read_text())
@@ -1570,6 +1630,58 @@ def test_live_exclusion_needs_same_input_and_failed_output(tas_evidence, defect)
     else:
         with pytest.raises(workflow.TuningWorkflowError, match="Shared-input inference"):
             workflow._candidate_failures(path, tensor=True, evidence=context)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "video-failure",
+        "video-both",
+        "shared",
+        "video-stale",
+        "video-peer",
+        "video-frames",
+        "video-identity",
+        "video-copy-peer",
+    ],
+)
+def test_product_exclusion_rechecks_both_scores_on_selection_and_resume(
+    tas_evidence, defect, monkeypatch
+):
+    from benchmarks.scripts.workflow.operations import Job
+    from benchmarks.scripts.workflow.receipts import _exclusion_receipt
+
+    directory, path = promoted_selection(tas_evidence, defect=defect)
+    selection = json.loads((directory / "selection.json").read_text())
+    manifest = "benchmarks/workloads/realesrgan_x2plus_madrid.json"
+    workload = json.loads(Path(manifest).read_text())
+    root = tas_evidence.root.parents[3]
+    write_json(root / manifest, workload)
+    job = Job(manifest=manifest, variant="720p", engine="", tas_engine="")
+    context = InferenceEvidence(
+        tas_evidence,
+        workload,
+        job.variant,
+        selection["tas_preflight"],
+        {c["candidate_id"]: c["execution_profile"] for c in selection["candidates"]},
+    )
+    snapshots = iter([json.loads(path.read_text())])
+    monkeypatch.setattr(workflow, "_load_json", lambda _: next(snapshots))
+    if defect in {"video-failure", "video-both"}:
+        reason = selection["disqualifications"]["tas-nvdec-ffmpeg"]["reason"]
+        keys = ["tas", "vstrt"] if defect == "video-both" else ["tas"]
+        assert workflow._candidate_failures(path, tensor=False, evidence=context) == dict.fromkeys(
+            keys, reason
+        )
+        if defect == "video-both":
+            return
+        assert tas_evidence.canonical(path) in _exclusion_receipt(root, directory, selection, job)
+        assert publish(tas_evidence)["publishable"]
+    else:
+        with pytest.raises(workflow.TuningWorkflowError):
+            workflow._candidate_failures(path, tensor=False, evidence=context)
+        with pytest.raises(ValueError, match="Invalid disqualification"):
+            _exclusion_receipt(root, directory, selection, job)
 
 
 def test_export_verifies_evidence_for_promoted_winner(tas_evidence):

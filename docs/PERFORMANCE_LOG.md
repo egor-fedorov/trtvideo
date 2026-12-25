@@ -15,6 +15,76 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-25 - Per-frame waits on fused SDR
+
+**Use a per-frame stream wait for fused SDR with `--cuda-wait blocking`.**
+Keep `auto` as the default. Compared with the context-only control in the same rounds,
+the extra wait saved another 0.814 logical CPU cores on RealESRGAN at a
+0.05% FPS cost. SPAN saw no further CPU savings and lost 0.33% FPS.
+
+| Madrid 720p model | Frames | CPU cores: auto / context only / per frame | FPS: auto / context only / per frame | Cores saved vs auto | FPS vs auto |
+|---|---:|---:|---:|---:|---:|
+| RealESRGAN x2plus | 120 | 1.031 / 0.904 / 0.090 | 3.107 / 3.106 / 3.104 | 0.941 | -0.10% |
+| LiveAction SPAN 2x | 1,000 | 0.505 / 0.080 / 0.080 | 32.209 / 32.169 / 32.056 | 0.424 | -0.44% |
+
+These are **prototype measurements** on a dedicated RTX 4060 Ti (165 W)
+and i5-12400F. The [experiment at `6960fc4`](https://github.com/egor-fedorov/trtvideo/blob/6960fc49c96068661deb12555f721f00a9dded14/docs/TESTING.md#per-frame-wait-experiment)
+used fresh CLI processes, direct TensorRT enqueue and fused BT.709 FP32
+conversion. The prototype combined the blocking context policy with one
+stream wait before each input kernel. All three kept the decoder batch
+fence. Six 17-frame runs primed the cache, then each model ran all six
+orders of the three arms. CPU use is process-tree CPU time divided by
+spawn-to-exit wall time. The three values per metric are independent
+medians; the deltas are medians of differences within each round.
+
+Both models passed the predefined criteria: at least 0.2 cores saved
+versus `auto`, lower CPU use in at least five of six rounds and no more
+than 3% median FPS loss versus either control. RealESRGAN also met the
+same CPU targets versus context-only blocking. SPAN's paired CPU increase
+of 0.0007 cores was within its 0.05-core allowance.
+
+All 42 MP4 files passed full decode and timing checks and matched the
+earlier outputs byte-for-byte per model and length. No foreign GPU work
+or disqualifying slowdown flags were sampled. A separate correctness
+check of the integrated CLI reproduced the 17-frame outputs in both
+modes, plus 1,000 SPAN frames and 120 RealESRGAN frames in `blocking`.
+Its timings are excluded.
+[Trial data, thresholds, telemetry and hashes](measurements/2026-12-25-rtx4060ti-cuda-frame-wait.json).
+
+## 2026-12-25 - CUDA wait policy with fused SDR
+
+**Context-only blocking reduced CPU use in all eight measured pairs, but
+only SPAN met the CPU savings target.** This test preceded the per-frame
+wait experiment above. The opt-in `--cuda-wait blocking` is useful for
+background jobs, not a way to increase throughput or a guarantee of
+freeing a full CPU core.
+
+| Madrid 720p model | Frames | Logical CPU cores, auto / blocking | End-to-end FPS, auto / blocking | Paired cores saved | Paired FPS change |
+|---|---:|---:|---:|---:|---:|
+| LiveAction SPAN 2x | 1,000 | 0.500 / 0.079 | 32.190 / 32.160 | 0.421 | -0.12% |
+| RealESRGAN x2plus | 120 | 1.031 / 0.904 | 3.108 / 3.105 | 0.128 | -0.10% |
+
+The [predefined test](TESTING.md#within-host-cuda-wait-ab) required **each**
+model to save at least 0.2 logical cores, reduce CPU in at least three of
+four pairs and lose at most 3% FPS. The series was valid but **below target**:
+RealESRGAN saved 0.127 to 0.128 cores per pair. The two policy columns are
+independent medians. The last two columns are medians of the four paired
+differences, calculated before rounding.
+
+On a dedicated RTX 4060 Ti (165 W) and i5-12400F, both policies used the
+native CLI, direct TensorRT enqueue and fused BT.709 FP32 conversion to
+produce 1440p H.264 at 12 Mbps. Each run started a fresh process. CPU is
+process-tree CPU time divided by spawn-to-exit wall time. The four 17-frame
+checks primed the cache and were excluded from the comparison. The CUDA
+context flags matched the requested policies. No foreign GPU work or
+disqualifying slowdown flags were sampled. All files passed full decode and
+timing checks and matched byte-for-byte per model and length.
+
+The earlier wait experiments preceded fused SDR. This test did not vary
+the conversion path or isolate the source of the remaining CPU use. It
+does not replace the published comparative results.
+[Run times, CPU seconds, telemetry and hashes](measurements/2026-12-25-rtx4060ti-cuda-wait.json).
+
 ## 2026-12-12 - Verify the engine bytes passed to TensorRT
 
 **Keep the single read for correctness, not a claimed speedup.** With an

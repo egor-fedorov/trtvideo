@@ -121,7 +121,12 @@ def validate_preflight_quality(
     for kind, report in reports.items():
         product = kind == "product_output"
         if product and product_errors:
-            validate_product_comparisons(report, contract, tas_errors=product_errors)
+            rows = validate_product_comparisons(report, contract, rejected=True)
+            if (
+                rows[IMPLEMENTATIONS["vstrt"]]["status"] != "valid"
+                or rows[IMPLEMENTATIONS["tas"]].get("errors") != product_errors
+            ):
+                raise ManifestContractError("Preflight product-output failure is not TAS-specific")
         elif not (kind == "inference_parity" and rejected_inference):
             validate_winner_quality(kind, report, contract=contract)
         stage = "product-output" if product else "tensor-quality"

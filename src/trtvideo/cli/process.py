@@ -47,6 +47,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--input", required=True, help="Input video")
     parser.add_argument("--output", default=None, help="Output video")
     parser.add_argument("--gpu-id", type=int, default=0, help="CUDA GPU index")
+    parser.add_argument(
+        "--cuda-wait",
+        choices=("auto", "blocking"),
+        default="auto",
+        help="Keep CUDA scheduling unchanged (auto) or sleep during GPU waits to reduce "
+        "CPU use at a possible throughput cost (blocking)",
+    )
     parser.add_argument("--max-frames", type=int, default=0, help="Limit frames (0 = all)")
     parser.add_argument(
         "--warmup-frames",
@@ -123,6 +130,7 @@ def process_config_from_args(args: argparse.Namespace) -> ProcessConfig:
         input_path=input_path,
         output_path=output_path,
         gpu_id=args.gpu_id,
+        cuda_wait=args.cuda_wait,
         max_frames=args.max_frames,
         warmup_frames=args.warmup_frames,
         log_interval=args.log_interval,

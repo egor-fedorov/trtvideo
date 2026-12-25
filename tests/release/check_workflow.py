@@ -233,6 +233,11 @@ class DistributionTest(unittest.TestCase):
         revision = "a" * 40
         prod = "ghcr.io/example/project@sha256:" + "b" * 64
         tools = "ghcr.io/example/project-model-tools@sha256:" + "c" * 64
+        constraints = []
+        for extra in ("gpu", "demo"):
+            path = self.root / f"trtvideo-{extra}-constraints.txt"
+            path.write_text(f"example-{extra}==1.0\n")
+            constraints.append(path)
         for prerelease in (True, False):
             subprocess.run(
                 ["bash", "-c", step("publish", "manifest")["run"]],
@@ -254,7 +259,39 @@ class DistributionTest(unittest.TestCase):
             )
             if not prerelease:
                 expected += f"python_sha256:\n{self.checksums}\n"
+                expected += "native_constraints_sha256:\n"
+                for path in constraints:
+                    expected += f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
             self.assertEqual((self.root / "trtvideo-release.txt").read_text(), expected)
+
+    def test_only_stable_releases_attach_native_constraints(self):
+        attach = step("publish", "attach")
+        self.assertEqual(attach["env"]["PRERELEASE"], "${{ github.event.release.prerelease }}")
+        for prerelease in (True, False):
+            args = subprocess.check_output(
+                ["bash", "-c", 'gh() { printf "%s\\n" "$@"; }\n' + attach["run"]],
+                cwd=self.root,
+                env={
+                    **os.environ,
+                    "PRERELEASE": str(prerelease).lower(),
+                    "RELEASE_TAG": TAG,
+                    "GITHUB_REPOSITORY": "example/project",
+                    "GITHUB_STEP_SUMMARY": os.devnull,
+                    "IMAGE_NAME": "production",
+                    "IMAGE_DIGEST": "digest",
+                    "MODEL_TOOLS_IMAGE_NAME": "tools",
+                    "MODEL_TOOLS_DIGEST": "digest",
+                },
+                text=True,
+            ).splitlines()
+            expected = [
+                "trtvideo-release.txt",
+                "trtvideo-image-digest.txt",
+                "trtvideo-model-tools-image-digest.txt",
+            ]
+            if not prerelease:
+                expected.extend(["trtvideo-gpu-constraints.txt", "trtvideo-demo-constraints.txt"])
+            self.assertCountEqual([arg for arg in args if arg.endswith(".txt")], expected)
 
 
 if __name__ == "__main__":

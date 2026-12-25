@@ -27,6 +27,23 @@ class ProductOutputError(RuntimeError):
     """Raised when retained MP4 evidence cannot form a quality comparison."""
 
 
+def product_rejection_conflict(report: dict[str, Any]) -> str | None:
+    """Explain why a failed comparison cannot be attributed to an individual candidate."""
+    reference = report["reference"]["output_sha256"]
+    first, second = report["comparisons"]
+    for row in (first, second):
+        if row["status"] == "invalid" and row["output_sha256"] == reference:
+            return f"Invalid {row['implementation']} MP4 is identical to the reference"
+    if first["output_sha256"] != second["output_sha256"]:
+        return None
+    if first["status"] != second["status"]:
+        return "Identical competitor MP4s have different verdicts"
+    return (
+        "Both competitors produced the same invalid MP4. This is a common product-path "
+        "failure, not evidence against either candidate"
+    )
+
+
 @dataclass(frozen=True)
 class ProductOutputThresholds:
     """Fixed acceptance thresholds for decoded product outputs."""

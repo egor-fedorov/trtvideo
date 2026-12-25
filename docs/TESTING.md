@@ -129,6 +129,22 @@ context-mismatch, and artifact-invalidation paths without importing GPU runtime
 libraries. The media integration layer exercises the shared FFmpeg fixture
 command, so changes cannot silently diverge from `make demo`.
 
+### Demo asset availability
+
+The **Demo assets** workflow runs monthly and on manual dispatch, not on
+pushes, PRs or releases. It tests both upstream downloads independently in
+a temporary directory using the demo's size and SHA-256 checks. No GPU,
+model execution, checkout cache or artifact upload is involved. To run it
+from the repository root with Python 3.12:
+
+```bash
+PYTHONPATH=src python3 -BS tests/release/check_demo_assets.py -v
+```
+
+Retry a network failure before changing a pin. For an unexpected digest,
+verify the upstream file and its provenance rather than accepting new bytes.
+An offline GPU host can [reuse verified originals](../README.md#demo-details).
+
 ### GPU Smoke
 
 #### Native package
@@ -145,12 +161,17 @@ For the native path, build the sdist and wheel with
 Run `bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist` on the native
 Linux GPU host. It installs the wheel with the `gpu` extra in a fresh Python
 3.12 venv outside the checkout, checks the installed doctor, builds a small
-static ONNX, processes eight frames and probes the resulting MP4. The same
+static ONNX and runs the same processing check as the production image. Each
+wait policy runs in its own CLI process with the same engine and 17-frame
+limit, crossing two decoder batch boundaries. The default must report
+`auto`, the opt-in must report `blocking`, and both must use fused BT.709
+FP32. The test probes each MP4 and compares packet timestamps and decoded
+frame hashes. It is not a CPU or throughput benchmark. The same
 venv must compile both packaged sources with NVRTC: `p010.cu` for the expected
 HDR peak and average, and `sdr_bt709.cu` for neutral limited-range black.
 The gate then adds `[demo]` (which includes `[export]`) to that same venv,
 checks CPU torch/torchvision and dependency consistency, and repeats the
-eight-frame native GPU test. Set
+native CLI check. Set
 `RUNNER_TEMP` to a directory on disk if `/tmp` is a small tmpfs.
 To test a candidate wheel like an end user, start in an unrelated directory
 and point `wheel` at the built file. Do not rely on the checkout's uv sources:
@@ -187,6 +208,29 @@ On the dedicated GPU, run the full demo
 twice in the same clean workspace. Both reports must be valid; the second run
 must reuse the engine and work without downloads. Never reuse a Docker engine
 or timing cache for this check.
+
+##### Restore a tested native environment
+
+Stable [GitHub releases](https://github.com/egor-fedorov/trtvideo/releases)
+include two optional constraints files for Linux x86_64 and Python 3.12.
+Download the one matching your extra from the **same release** and check
+its SHA-256 against `trtvideo-release.txt`. In a new directory, choose one
+install command (example for 0.8.0):
+
+```bash
+uv venv --python 3.12
+# Processing and engine building:
+uv pip install --python .venv/bin/python -c trtvideo-gpu-constraints.txt 'trtvideo[gpu]==0.8.0'
+# Or processing, export and demo:
+uv pip install --python .venv/bin/python --torch-backend cpu -c trtvideo-demo-constraints.txt 'trtvideo[demo]==0.8.0'
+.venv/bin/trtvideo doctor
+```
+
+These are the installed dependency versions at each GPU test, not the
+checkout lock or a copy of the wheels. They do not pin the driver or FFmpeg,
+replace the CPU PyTorch index, or guarantee that upstream files stay available.
+To save both lists locally, pass a second directory to
+`bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist /tmp/trtvideo-records`.
 
 #### Runtime regression tests
 
@@ -459,7 +503,51 @@ long-run peak process VRAM and at most 100 ms median short-run overhead.
 For equal frame counts, paired FPS gain is
 `100 * (control_ns - fused_ns) / fused_ns`. Compute deltas, signs, medians
 and gate decisions from unrounded data. Round only for display.
+
+#### Within-host CUDA wait A/B
+
+Use the same dedicated host, Madrid clip and clean checkout as for the SDR
+test. Supply two distinct native 720p x2 engines and their adjacent
+`.engine.json` declarations. For example, with the SPAN engine from above:
+
+```bash
+uv run --locked --no-dev --extra gpu trtvideo build-engine \
+  models/benchmarks/realesrgan-x2plus/onnx/realesrgan_x2plus_720p_fp16.onnx \
+  -o artefacts/real-sdr.engine
+uv run --locked --no-dev --extra gpu --group benchmark \
+  python -m benchmarks.scripts.diagnostics.cuda_wait_ab \
+  --span-engine artefacts/span-sdr.engine --realesrgan-engine artefacts/real-sdr.engine \
+  --output-dir artefacts/cuda-wait-ab
+```
+
+The [wait protocol](../benchmarks/scripts/diagnostics/cuda_wait_ab.py) runs the
+processing CLI in fresh processes. Only `--cuda-wait` varies: `blocking`
+uses the blocking context policy and waits on the processing stream before
+each fused SDR input. Both arms use direct TensorRT enqueue and the same
+decoder batch fence. Leave `CUDA_LAUNCH_BLOCKING` unset. Both
+models run 17-frame smoke checks in both modes to prime a shared CUDA cache.
+Then four pairs per model alternate auto/blocking and blocking/auto, with
+1,000 frames for SPAN and 120 for RealESRGAN. CPU cores are child-tree user
+plus system seconds divided by process wall seconds, including startup and
+exit. The parent and post-exit FFmpeg checks are excluded.
+
+Each child must use fused BT.709 FP32 and return the expected scheduling bits
+from the current CUDA context. Require the same NVML coverage as above, full
+decode, valid SDR tags and timing, 12 Mbps within 10% on long runs and identical
+MP4 hashes per model and length. Retain all evidence locally. An invalid series
+exits 2 without a decision. A complete series writes `decision.json`: for each
+model require at least 0.2 logical cores saved by median paired difference,
+lower CPU use in at least three pairs, and at most 3% median paired FPS loss.
+Exit 0 means both models met those targets; exit 1 means at least one missed
+them. This evaluates the opt-in policy, not a change to the default or the
+published comparative results.
 These are engineering criteria for this workload, not significance tests.
+
+To reproduce the [three-arm experiment](PERFORMANCE_LOG.md#2026-12-25---per-frame-waits-on-fused-sdr),
+use the [protocol at `6960fc4`](https://github.com/egor-fedorov/trtvideo/blob/6960fc49c96068661deb12555f721f00a9dded14/docs/TESTING.md#per-frame-wait-experiment)
+in a clean checkout of that revision. Its diagnostic-only `--frame-wait`
+compared the prototype with `auto` and the earlier context-only `blocking`.
+The current CLI already includes the extra wait in `blocking`.
 
 ## Quality Gate
 
@@ -671,12 +759,16 @@ again from `origin` and stops if it is missing or points to another commit.
 Only the current stable GitHub release updates
 `latest`, after both sets of immutable tags have been verified in the registry.
 
-Before tagging, the runner prepares three records for the GitHub release:
+Before image promotion, the runner prepares records for the GitHub release:
 
 - `trtvideo-release.txt` ties the tag and source commit to both image digests
-  and, for stable releases, the wheel and sdist SHA-256 checksums.
+  and, for stable releases, SHA-256 checksums for both distributions and
+  both native constraints files.
 - `trtvideo-image-digest.txt` and `trtvideo-model-tools-image-digest.txt` list
   the installed FFmpeg, x264 and x265 runtime package versions in each image.
+- Stable releases also attach `trtvideo-gpu-constraints.txt` and
+  `trtvideo-demo-constraints.txt` from the [native GPU tests](#restore-a-tested-native-environment).
+  They are not included in the distribution pair sent to PyPI.
 
 The records are attached after image promotion. They identify the tested
 artifacts, not the outcome of the subsequent PyPI job. See the Actions

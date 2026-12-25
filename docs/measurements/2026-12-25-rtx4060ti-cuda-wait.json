@@ -1,0 +1,160 @@
+{
+  "kind": "cuda_wait_policy_fused_sdr_cli",
+  "date": "2026-12-25",
+  "source_revision": "3debc6e9aa16d08e528c8e16bf43be00433924e8",
+  "gpu": "NVIDIA GeForce RTX 4060 Ti",
+  "cpu": "Intel Core i5-12400F",
+  "power_limit_w": 165,
+  "driver": "620.85.02",
+  "python": "3.12.13",
+  "ffmpeg": "n9.1",
+  "packages": {
+    "PyNvVideoCodec": "2.2.4",
+    "cuda-bindings": "13.5.1",
+    "cvcuda-cu13": "0.19.0",
+    "nvidia-cuda-nvrtc": "13.5.79",
+    "nvidia-ml-py": "13.615.71",
+    "tensorrt-cu13": "11.5.0.63"
+  },
+  "workload": "Madrid 1280x720p24 to 2560x1440, limited BT.709 H.264 at 12 Mbps. LiveAction SPAN 2x and RealESRGAN x2plus. Native Linux CLI, direct TensorRT enqueue, not a comparative campaign.",
+  "backend": "fused-bt709-fp32",
+  "input_sha256": "f395ef176f585fc4dabc37d62529b5213776cdf6d20b78db3a19033e0f23437b",
+  "processor_sha256": "f3dcc045bc6ddd57a73bf12d69e34cfb4a05078cccf617c6f15dbee7c992d517",
+  "kernel_sha256": "6731106a690465f88cc5c1cef156efa3fc04c183dda5bf486c64056e700313f3",
+  "engines": {
+    "realesrgan": {
+      "engine_sha256": "9489a48fc8aa149a2392d4620016bc2077b2283e660b5c13ff00f6bf0fdc0836",
+      "manifest_sha256": "62a77fb9f94ef3a5df791372a824a81b70e1e56ce65d9ddb8aab7e9767c91b0b"
+    },
+    "span": {
+      "engine_sha256": "efd31e2ab9defaf72ea5966abff090a41cb2aa959d363b42369ecc407245f481",
+      "manifest_sha256": "77bca4b49ddd6657a4a26adba8f34146d91562e2732636b65506a6715176d913"
+    }
+  },
+  "protocol_sha256": "e57dfda6ec6a6f0e0b30f3cc7169b19da8f3ef3ba9b99b2026109b2d633f856a",
+  "decision_sha256": "8210ff7fcbb29fba4759b67ffbc57a8944666e5480ff0b9805f443f8e8948bdb",
+  "design": {
+    "runner": "benchmarks.scripts.diagnostics.cuda_wait_ab",
+    "order": "Rows in execution order. Pair 0 primes the shared CUDA cache and is excluded from all performance statistics. Each subsequent pair uses two fresh processes. No profiler.",
+    "policy": "Only --cuda-wait varies within a pair. The child queried cuCtxGetFlags on the processing thread after CLI return. The low three scheduling bits were 0 for auto and 4 for blocking.",
+    "timing": "Process lifetime from before spawn through exit, including lifecycle and flag recording. CPU seconds are RUSAGE_CHILDREN user + system differences. Probing, full decode and hashing are outside the timed interval.",
+    "metrics": "CPU cores = cpu_sec * 1e9 / wall_ns. FPS = frames * 1e9 / wall_ns. Each pair reports auto minus blocking CPU cores, and 100 * (auto_ns - blocking_ns) / blocking_ns. Compare medians of paired differences to thresholds, not differences of independent medians.",
+    "acceptance": "Every model must meet all thresholds. All four measured pairs per model retained. Below target is not an invalid series."
+  },
+  "thresholds": {
+    "max_median_fps_loss_pct": 3,
+    "min_cpu_wins": 3,
+    "min_median_cpu_cores_saved": 0.2
+  },
+  "telemetry": {
+    "interval_ms": 20,
+    "max_allowed_gap_ms": 100,
+    "samples": 28357,
+    "process_memory_samples": 28012,
+    "max_gap_ms": 77.895503,
+    "max_memory_gap_ms": 31.734983,
+    "clock_mask_counts": {
+      "0": 356,
+      "1": 188,
+      "4": 27374,
+      "1024": 431,
+      "1028": 8
+    },
+    "scope": "Includes smoke. No foreign GPU processes, invalid slowdown flags or in-window missing PID readings. Idle (1), software power cap (4) and reliability (1024) flags are permitted. Board power limit checked after every trial."
+  },
+  "verification": "All 20 files passed full decode, packet/frame counts, H.264 yuv420p limited BT.709, 24/1 rate, duration and monotonic PTS/DTS checks. The 10% bitrate tolerance applied to long runs only. MP4 SHA-256 matched within each model and length and the corresponding 2026-12-12 declared-engine-startup outputs.",
+  "outputs": [
+    {
+      "model": "span",
+      "frames": 17,
+      "runs": 2,
+      "bitrate_bps": 11363542,
+      "mp4_sha256": "28fbc3e68277944fb028bc15a4dbde2ade0535dba3e62d110b05b934022c9330"
+    },
+    {
+      "model": "realesrgan",
+      "frames": 17,
+      "runs": 2,
+      "bitrate_bps": 10740513,
+      "mp4_sha256": "af44b21db5c4f0cd00624554a62f542d980fa281e5449a871775c1d74d934334"
+    },
+    {
+      "model": "span",
+      "frames": 1000,
+      "runs": 8,
+      "bitrate_bps": 11819854,
+      "mp4_sha256": "a382de99a9a783bfd8d46e9027672948607cf24b6114ea7140d3ef46aea2c670"
+    },
+    {
+      "model": "realesrgan",
+      "frames": 120,
+      "runs": 8,
+      "bitrate_bps": 11784475,
+      "mp4_sha256": "cfa90f2ff04904c81b73a9ff2b12b6f99095b2461b52d20dff4447f7d295e440"
+    }
+  ],
+  "columns": ["model", "pair", "policy", "frames", "wall_ns", "cpu_sec", "context_flags", "peak_process_mib", "sample_count", "memory_samples", "max_gap_ms", "max_memory_gap_ms"],
+  "rows": [
+    ["span", 0, "blocking", 17, 1447143632, 2.0738239999999997, 12, 1158.12890625, 69, 50, 63.28669, 22.426912],
+    ["span", 0, "auto", 17, 1316274864, 2.2498080000000003, 8, 1146.44921875, 63, 47, 42.836339, 29.49153],
+    ["realesrgan", 0, "blocking", 17, 6474282545, 6.400122999999999, 12, 1928.12890625, 318, 301, 57.700828, 23.165961],
+    ["realesrgan", 0, "auto", 17, 6430044473, 7.611772, 8, 1928.12890625, 317, 301, 44.303501, 31.734983],
+    ["span", 1, "auto", 1000, 31111055970, 15.655859000000001, 8, 1158.12890625, 1540, 1524, 44.846107, 23.227995],
+    ["span", 1, "blocking", 1000, 31033348825, 2.4886189999999946, 12, 1146.44921875, 1534, 1515, 70.712253, 29.388315],
+    ["realesrgan", 1, "auto", 120, 38579874063, 39.788839, 8, 1928.12890625, 1909, 1893, 77.205846, 21.845216],
+    ["realesrgan", 1, "blocking", 120, 38644732663, 34.902304, 12, 1928.12890625, 1913, 1896, 58.432616, 23.812257],
+    ["span", 2, "blocking", 1000, 31104966792, 2.423566000000001, 12, 1146.44921875, 1541, 1522, 39.813593, 29.322444],
+    ["span", 2, "auto", 1000, 31033810034, 15.718557000000004, 8, 1146.44921875, 1534, 1518, 77.895503, 27.445322],
+    ["realesrgan", 2, "blocking", 120, 38649847195, 34.95018600000001, 12, 1928.12890625, 1912, 1893, 67.225689, 25.638362],
+    ["realesrgan", 2, "auto", 120, 38604939668, 39.81316700000002, 8, 1928.12890625, 1912, 1896, 44.14505, 21.583863],
+    ["span", 3, "auto", 1000, 31065421810, 15.373430999999997, 8, 1158.12890625, 1538, 1522, 43.075833, 21.900636],
+    ["span", 3, "blocking", 1000, 31084148371, 2.4727400000000017, 12, 1146.44921875, 1537, 1517, 67.223491, 26.374404],
+    ["realesrgan", 3, "auto", 120, 38623895280, 39.83079699999999, 8, 1916.44921875, 1910, 1894, 72.703684, 27.5603],
+    ["realesrgan", 3, "blocking", 120, 38660086266, 34.917998, 12, 1916.44921875, 1914, 1896, 33.998767, 22.10409],
+    ["span", 4, "blocking", 1000, 31120946066, 2.4334350000000313, 12, 1146.44921875, 1538, 1521, 58.041398, 23.79677],
+    ["span", 4, "auto", 1000, 31065456468, 15.441447000000025, 8, 1146.44921875, 1535, 1519, 70.876615, 27.326849],
+    ["realesrgan", 4, "blocking", 120, 38624227062, 34.92331700000001, 12, 1916.44921875, 1911, 1891, 68.632931, 21.992121],
+    ["realesrgan", 4, "auto", 120, 38630864620, 39.84648100000001, 8, 1928.12890625, 1912, 1896, 41.060525, 30.816974]
+  ],
+  "decision": {
+    "models": {
+      "realesrgan": {
+        "cpu_wins": 4,
+        "median_cpu_cores_saved": 0.12766400392048055,
+        "median_fps_change_pct": -0.10490200317961469,
+        "medians": {
+          "auto": {
+            "cpu_cores": 1.0313169475524027,
+            "fps": 3.1076477409021335
+          },
+          "blocking": {
+            "cpu_cores": 0.9036935116122864,
+            "fps": 3.105004277036274
+          }
+        },
+        "paired_cpu_cores_saved": [0.12817855659660926, 0.12701975205832872, 0.12804215777560024, 0.12728585006536086],
+        "paired_fps_change_pct": [-0.16783296333189077, -0.11619069740024622, -0.09361330895898316, 0.01718496007530539],
+        "passed": false
+      },
+      "span": {
+        "cpu_wins": 4,
+        "median_cpu_cores_saved": 0.42095099006702225,
+        "median_fps_change_pct": -0.1192738927573907,
+        "medians": {
+          "auto": {
+            "cpu_cores": 0.5001432897944471,
+            "fps": 32.19011311978838
+          },
+          "blocking": {
+            "cpu_cores": 0.07887135309909249,
+            "fps": 32.15997235024666
+          }
+        },
+        "paired_cpu_cores_saved": [0.42303316671799085, 0.428582092103029, 0.41532288775691983, 0.41886881341605364],
+        "paired_fps_change_pct": [0.2503988384824273, -0.22876333055048, -0.06024472916707273, -0.17830305634770865],
+        "passed": true
+      }
+    },
+    "passed": false
+  }
+}

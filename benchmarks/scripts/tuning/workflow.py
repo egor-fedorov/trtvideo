@@ -55,7 +55,6 @@ from benchmarks.scripts.tuning.rank import (
     candidate_directory,
     load_disqualifications,
     load_tas_preflight,
-    product_failures,
     rank_tuned_candidates,
     verify_unstable_confirmation,
 )
@@ -906,11 +905,13 @@ def _candidate_failures(
 ) -> dict[str, str]:
     try:
         report = _load_json(report_path)
-        if not tensor:
-            return product_failures(report)
         if evidence is None:
-            raise TuningWorkflowError("Shared-input inference requires verified capture evidence")
-        return evidence.failures(report_path, report)
+            if tensor:
+                raise TuningWorkflowError(
+                    "Shared-input inference requires verified capture evidence"
+                )
+            raise TuningWorkflowError("Product-output requires verified quality evidence")
+        return evidence.failures(report_path, report, tensor=tensor)
     except TuningEvidenceError as exc:
         raise TuningWorkflowError(str(exc)) from exc
 

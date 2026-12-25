@@ -24,7 +24,8 @@ for variant in production model-tools; do
         for mode in preserve tonemap; do
             "${run[@]}" "$image" trtvideo doctor --hdr "$mode" --disk-path /tmp
         done
-        suites=(check_engine_io_count check_binding_strides check_sdr_color check_video_timestamps
+        suites=(check_native_wheel.NativeWheelTest.test_installed_gpu_profile
+                check_engine_io_count check_binding_strides check_sdr_color check_video_timestamps
                 check_hdr_color check_onnx_provenance.ExternalWeightsTest.test_static_external_build)
     else
         image=$tools
