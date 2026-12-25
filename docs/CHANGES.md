@@ -208,8 +208,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
   selection, TAS execution profiles and exclusions, and round order. It
   checks process timing, video cadence, GPU telemetry, CPU and energy
   accounting before computing statistics. Inference exclusions require
-  matching input digests for every frame and output errors reproduced from
-  workload thresholds. Shared failures cannot disqualify an individual winner.
+  matching input digests for every frame and output metrics consistent with
+  the capture digests. Both tensor and MP4 exclusions must be reproducible
+  from the recorded scores and workload thresholds. Shared failures cannot
+  disqualify an individual winner.
   Video cadence checks include the final GOP. Diagnostic export checks the
   `trtexec` command and timing against retained logs. Resume and export
   require a 120-frame Nsight capture with matching cadence before computing

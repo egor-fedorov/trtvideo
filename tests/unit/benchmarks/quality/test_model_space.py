@@ -21,6 +21,7 @@ from benchmarks.scripts.quality.model_space import (
     compare_preprocessing_captures,
     create_tensor_artifact,
     evaluate_metrics,
+    output_matches_digests,
     parse_frame_indices,
     write_capture_manifest,
 )
@@ -147,14 +148,17 @@ def test_inference_parity_requires_exact_shared_input(tmp_path: Path) -> None:
     assert any("canonical input tensor differs" in error for error in report["errors"])
 
 
-def test_inference_parity_accepts_close_output_from_exact_input(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("ref", "other"), [(0.5, 0.5001), (0.0, -0.0)])
+def test_inference_parity_accepts_close_output_from_exact_input(
+    tmp_path: Path, ref: float, other: float
+) -> None:
     reference = _write_capture(
         tmp_path / "reference",
         implementation="trtvideo",
         capture_scope="production-reference",
         engine_sha256="3" * 64,
         input_value=0.25,
-        output_value=0.5,
+        output_value=ref,
     )
     candidate = _write_capture(
         tmp_path / "candidate",
@@ -162,7 +166,7 @@ def test_inference_parity_accepts_close_output_from_exact_input(tmp_path: Path) 
         capture_scope="shared-input-inference",
         engine_sha256="3" * 64,
         input_value=0.25,
-        output_value=0.5001,
+        output_value=other,
         canonical_reference=reference,
     )
 
@@ -177,6 +181,14 @@ def test_inference_parity_accepts_close_output_from_exact_input(tmp_path: Path) 
     assert report["comparisons"][0]["status"] == "valid"
     assert report["comparisons"][0]["tensors"][0]["stage"] == "input"
     assert report["comparisons"][0]["tensors"][0]["metrics"]["exact"] is True
+    metrics = report["comparisons"][0]["tensors"][1]["metrics"]
+    assert metrics["exact"] is (ref == other)
+    assert metrics["sha256_equal"] is False
+    assert output_matches_digests(
+        metrics,
+        CaptureManifest.load(reference).artifact_map()["output", 0],
+        CaptureManifest.load(candidate).artifact_map()["output", 0],
+    )
 
 
 def test_inference_parity_requires_byte_exact_not_only_numeric_input(

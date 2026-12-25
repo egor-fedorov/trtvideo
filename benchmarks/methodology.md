@@ -304,9 +304,20 @@ comparison. Replay applies the same failure classification: a different
 canonical input or a shared product-path failure cannot justify promotion.
 For an inference rejection, selection, resume and export check the reference
 and both candidates' capture manifests for the selected profiles. Each input
-frame must have the same digest across all three. Every output error must be
-reproducible from the recorded metrics and workload thresholds. Retain the
-three manifests with the failed report; raw tensors are not needed for replay.
+frame must have the same digest across all three. The output comparison must
+agree with the recorded digests: identical bytes cannot justify a numerical
+failure. Different bytes can still be numerically equal, as with signed zero.
+Every output error must be reproducible from the recorded metrics and workload
+thresholds. Retain the three manifests with the failed report; raw tensors
+are not needed for replay.
+
+For a product-output rejection, all three runs must match the selected
+profiles and assets. Selection, resume and export check both competitors'
+PSNR and SSIM against the workload thresholds and frame count, including
+the reported reasons for rejection. An output identical to the reference
+cannot fail, and identical MP4s cannot have different verdicts. Keep the run
+manifests, metric logs, statistics and crops with the report. Replay does not
+need the MP4s.
 
 The project is not silently tuned during this search. Its profile is fixed in
 the same contract to the best already verified production configuration:

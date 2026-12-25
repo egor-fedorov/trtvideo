@@ -13,8 +13,10 @@ from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.quality.model_space import (
     CaptureManifest,
     ModelSpaceError,
+    TensorArtifact,
     TensorThresholds,
     evaluate_metrics,
+    output_matches_digests,
 )
 from benchmarks.scripts.runtime.io import read_verified_json
 from benchmarks.scripts.tuning.evidence import EvidencePaths
@@ -60,7 +62,7 @@ def _check_capture(
     contract: dict[str, Any],
     scope: str,
     canonical_input: str | None,
-) -> dict[int, str]:
+) -> dict[tuple[str, int], TensorArtifact]:
     """Bind the scored report to the recorded captures without reading tensor binaries."""
     snapshot = read_verified_json(
         source.resolve(source.canonical(path)),
@@ -85,15 +87,15 @@ def _check_capture(
         or capture.canonical_input_manifest_sha256 != canonical_input
     ):
         raise ManifestContractError(f"Tensor capture identity changed: {path}")
-    inputs = {}
     for item in capture.artifacts:
         if list(item.shape) != contract["tensor_shapes"][item.stage]:
             raise ManifestContractError(f"Tensor capture shape changed: {path}")
-        if item.stage == "input":
-            inputs[item.frame_index] = item.sha256
-    if sorted(inputs) != contract["model_space_frame_indices"]:
+    if (
+        sorted({item.frame_index for item in capture.artifacts})
+        != contract["model_space_frame_indices"]
+    ):
         raise ManifestContractError(f"Tensor capture frame indices changed: {path}")
-    return inputs
+    return capture.artifact_map()
 
 
 def verify_tensor_captures(
@@ -104,19 +106,19 @@ def verify_tensor_captures(
     contract: dict[str, Any],
     controls: Path | None = None,
 ) -> None:
-    """Prove per-frame input identity using only the archived capture manifests."""
+    """Verify per-frame input identity and output comparisons without the raw tensors."""
     reference = report["reference"]
     if reference.get("implementation") != "trtvideo":
         raise ManifestContractError("Tensor reference implementation changed")
     entries = {row["implementation"]: row for row in report["comparisons"]}
     entries["trtvideo"] = reference
     inference = report["document_type"] == "inference-parity"
-    inputs = {}
+    captures = {}
     for key, name in IMPLEMENTATIONS.items():
         base = directory if key == "tas" else controls or directory
         shared = inference and key != "trtvideo"
         scope = "shared-input-inference" if shared else "production-preprocessing"
-        inputs[key] = _check_capture(
+        captures[key] = _check_capture(
             source,
             base / ("inference" if shared else "production") / key / "manifest.json",
             entry=entries[name],
@@ -124,8 +126,21 @@ def verify_tensor_captures(
             scope="production-reference" if key == "trtvideo" else scope,
             canonical_input=reference["capture_manifest_sha256"] if shared else None,
         )
-    if inference and any(item != inputs["trtvideo"] for item in inputs.values()):
-        raise ManifestContractError("Shared canonical input tensor differs")
+    if not inference:
+        return
+    for key, name in IMPLEMENTATIONS.items():
+        if key == "trtvideo":
+            continue
+        for tensor in entries[name]["tensors"]:
+            index = tensor["stage"], tensor["frame_index"]
+            ref, other = captures["trtvideo"][index], captures[key][index]
+            if tensor["stage"] == "input":
+                if ref.sha256 != other.sha256:
+                    raise ManifestContractError("Shared canonical input tensor differs")
+            elif not output_matches_digests(tensor["metrics"], ref, other):
+                raise ManifestContractError(
+                    f"{name} output frame {other.frame_index} metrics contradict capture digests"
+                )
 
 
 def validate_inference_report(
