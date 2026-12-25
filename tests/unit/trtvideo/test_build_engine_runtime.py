@@ -2,6 +2,7 @@
 
 import json
 import sys
+from enum import IntEnum
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,6 +11,13 @@ import pytest
 from trtvideo.cli import build_engine
 from trtvideo.compatibility.evidence import CompatibilityEvidenceError, engine_evidence
 from trtvideo.runtime.build_device import BuildDevice
+
+
+class Severity(IntEnum):
+    ERROR = 1
+    WARNING = 2
+    INFO = 3
+    VERBOSE = 4
 
 
 @pytest.fixture
@@ -44,13 +52,10 @@ def native(monkeypatch, tmp_path, make_weighted_onnx):
         num_errors=1,
         get_error=Mock(return_value="invalid ONNX"),
     )
-    logger_factory = Mock(side_effect=lambda severity: SimpleNamespace(min_severity=severity))
-    logger_factory.INFO = 3
-    logger_factory.VERBOSE = 4
-    logger_factory.ERROR = 1
     trt = SimpleNamespace(
         __version__="test",
-        Logger=logger_factory,
+        ILogger=object,
+        Logger=Severity,
         Builder=Mock(return_value=builder),
         OnnxParser=Mock(return_value=parser),
         DataType=SimpleNamespace(FLOAT="float32", HALF="float16"),
@@ -83,7 +88,7 @@ def native(monkeypatch, tmp_path, make_weighted_onnx):
     )
 
 
-def run_build(native, *, dynamic=False, timing_cache=True, color_domains=()):
+def run_build(native, *, dynamic=False, timing_cache=True, color_domains=(), quiet=False):
     shapes = {}
     if dynamic:
         native.input.shape = (-1, 3, -1, -1)
@@ -99,6 +104,7 @@ def run_build(native, *, dynamic=False, timing_cache=True, color_domains=()):
         timing_cache_path=str(native.cache_path) if timing_cache else None,
         manifest_path=str(native.manifest_path),
         color_domains=color_domains,
+        quiet=quiet,
     )
 
 
@@ -300,8 +306,13 @@ def test_rejected_workspace_limit_does_not_publish_engine(native):
 def test_logger_is_cached_and_cli_propagates_build_failure(native, monkeypatch, capsys) -> None:
     logger = build_engine._load_tensorrt()
     assert build_engine._load_tensorrt() is logger
-    native.trt.Logger.assert_called_once_with(native.trt.Logger.INFO)
-    native.parser.parse_from_file.return_value = False
+
+    def fail_parse(_path):
+        logger.log(Severity.INFO, "parsing")
+        logger.log(Severity.ERROR, "native parse failure")
+        return False
+
+    native.parser.parse_from_file.side_effect = fail_parse
     monkeypatch.setattr(
         sys,
         "argv",
@@ -316,15 +327,52 @@ def test_logger_is_cached_and_cli_propagates_build_failure(native, monkeypatch, 
     with pytest.raises(SystemExit) as error:
         build_engine.main()
     assert error.value.code == 1
-    assert logger.min_severity == native.trt.Logger.ERROR
+    native.trt.OnnxParser.assert_called_once_with(native.network, logger)
     captured = capsys.readouterr()
-    assert not captured.out and "could not parse" in captured.err
+    assert not captured.out and "parsing" not in captured.err
+    assert "could not parse" in captured.err
+    assert "native parse failure" in captured.err and "invalid ONNX" in captured.err
+
+
+def test_each_build_sets_native_verbosity_even_with_a_cached_logger(native, capsys):
+    def create_builder(logger):
+        logger.log(Severity.VERBOSE, "verbose tactics")
+        logger.log(Severity.INFO, "native progress")
+        logger.log(Severity.WARNING, "native warning")
+        return native.builder
+
+    native.trt.Builder.side_effect = create_builder
+    build_engine.main([str(native.source), "--verbose"])
+    assert "verbose tactics" in capsys.readouterr().out
+
+    assert run_build(native, quiet=True)
+    quiet = capsys.readouterr()
+    assert not quiet.out
+    assert "native warning" in quiet.err and "native progress" not in quiet.err
+
+    assert run_build(native)
+    normal = capsys.readouterr()
+    assert "native progress" in normal.out and "verbose tactics" not in normal.out
+    assert "native warning" in normal.err
 
 
 def test_quiet_engine_build_still_writes_engine_and_timing_cache(native, capsys):
     cache = native.engine_path.with_suffix(".cache")
+    manifest = native.engine_path.with_suffix(".custom.json")
     build_engine.main(
-        [str(native.source), "-o", str(native.engine_path), "--quiet", "--timing-cache", str(cache)]
+        [
+            str(native.source),
+            "-o",
+            str(native.engine_path),
+            "--quiet",
+            "--timing-cache",
+            str(cache),
+            "--manifest",
+            str(manifest),
+        ]
     )
     assert native.engine_path.is_file() and cache.is_file()
+    assert json.loads(manifest.read_text())["engine_sha256"] == build_engine.sha256_file(
+        native.engine_path
+    )
     assert not capsys.readouterr().out

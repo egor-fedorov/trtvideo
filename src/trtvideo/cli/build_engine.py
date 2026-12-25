@@ -34,7 +34,8 @@ if TYPE_CHECKING:
     import onnx
     import tensorrt as trt
 
-TRT_LOGGER: trt.Logger | None = None
+TRT_LOGGER: trt.ILogger | None = None
+_TRT_LOG_LEVEL: trt.ILogger.Severity
 ShapeArg = tuple[str, tuple[int, ...]]
 ProfileShapes = tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]
 
@@ -60,13 +61,27 @@ class BuilderSettings:
 DEFAULT_SETTINGS = BuilderSettings()
 
 
-def _load_tensorrt() -> trt.Logger:
-    """Load TensorRT only after argparse handled lightweight flags such as --help."""
-    global TRT_LOGGER
-    if TRT_LOGGER is None:
-        import tensorrt as trt
+def _load_tensorrt(*, quiet: bool = False, verbose: bool = False) -> trt.ILogger:
+    """Keep one TensorRT logger alive and select its threshold for each build."""
+    global TRT_LOGGER, _TRT_LOG_LEVEL
+    import tensorrt as trt
 
-        TRT_LOGGER = trt.Logger(trt.Logger.INFO)
+    if quiet:
+        _TRT_LOG_LEVEL = trt.Logger.WARNING
+    elif verbose:
+        _TRT_LOG_LEVEL = trt.Logger.VERBOSE
+    else:
+        _TRT_LOG_LEVEL = trt.Logger.INFO
+
+    if TRT_LOGGER is None:
+        # The SDK's default logger writes even errors to stdout.
+        class BuildLogger(trt.ILogger):
+            def log(self, severity: trt.ILogger.Severity, msg: str) -> None:
+                if int(severity) <= int(_TRT_LOG_LEVEL):
+                    stream = sys.stderr if int(severity) <= int(trt.Logger.WARNING) else sys.stdout
+                    print(f"[TensorRT] [{severity.name}] {msg}", file=stream)
+
+        TRT_LOGGER = BuildLogger()
     return TRT_LOGGER
 
 
@@ -348,6 +363,7 @@ def build_engine(
     settings: BuilderSettings = DEFAULT_SETTINGS,
     color_domains: tuple[str, ...] = (),
     quiet: bool = False,
+    verbose: bool = False,
 ) -> bool:
     """Compile an ONNX file to a TensorRT engine.
 
@@ -359,6 +375,8 @@ def build_engine(
         max_shape: Optional optimization profile max shape.
         timing_cache_path: Optional TensorRT timing cache path.
         manifest_path: Optional sidecar manifest path.
+        quiet: Suppress progress while retaining TensorRT warnings and errors.
+        verbose: Include verbose TensorRT diagnostics.
 
     Returns:
         True on success, False on error.
@@ -392,7 +410,7 @@ def build_engine(
     preparation = read_preparation(source, source_identity)
     import tensorrt as trt
 
-    logger = _load_tensorrt()
+    logger = _load_tensorrt(quiet=quiet, verbose=verbose)
     device = inspect_build_device(gpu_id, select=True)
     builder = trt.Builder(logger)
     network = builder.create_network()
@@ -471,7 +489,7 @@ def build_engine(
         if profile_shapes is None:
             print(
                 "  ERROR: dynamic ONNX input has no optimization profile.\n"
-                "  For an x2 video model at 720p, prepare a static ONNX first:\n"
+                "  For an x2 video model at 720p, prepare static ONNX in the model-tools image:\n"
                 f"    trtvideo prepare-onnx {shlex.quote(onnx_path)} --size 1280x720 --scale 2\n"
                 "  For another TensorRT consumer, supply --min-shape, --opt-shape and --max-shape.",
                 file=sys.stderr,
@@ -623,7 +641,9 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
     )
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
     verbosity.add_argument(
-        "--quiet", action="store_true", help="Suppress progress; report errors on stderr"
+        "--quiet",
+        action="store_true",
+        help="Suppress progress and keep warnings and errors on stderr",
     )
     args = parser.parse_args(argv)
     try:
@@ -645,15 +665,6 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
         args.output = os.path.splitext(args.onnx)[0] + ".engine"
 
     import tensorrt as trt
-
-    logger = _load_tensorrt()
-
-    if args.verbose:
-        logger.min_severity = trt.Logger.VERBOSE
-    elif args.quiet:
-        logger.min_severity = trt.Logger.ERROR
-    else:
-        logger.min_severity = trt.Logger.INFO
 
     if not args.quiet:
         print(f"TensorRT version: {trt.__version__}\n")
@@ -678,6 +689,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "build-engine") -> No
             settings=settings,
             color_domains=tuple(args.model_color_domain or ()),
             quiet=args.quiet,
+            verbose=args.verbose,
         )
     except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(f"ERROR: {exc}")

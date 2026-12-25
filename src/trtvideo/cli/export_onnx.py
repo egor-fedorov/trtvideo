@@ -198,6 +198,7 @@ def export_onnx(
     output_path: str,
     *,
     scale: int,
+    quiet: bool = False,
 ) -> None:
     """Export model to ONNX with fixed input size.
 
@@ -207,22 +208,23 @@ def export_onnx(
         input_w: Input width in pixels.
         output_path: Path to save .onnx file.
         scale: Uniform spatial scale inferred from the source-model probe.
+        quiet: Suppress progress from both trtvideo and the PyTorch exporter.
     """
     import onnx
     import torch
 
     replaced = freeze_reparameterized_convs(model)
-    if replaced:
-        print(f"  Reparameterized {replaced} mutable convolution blocks")
-    print("  Pixel-unshuffle: channel-major ONNX translation registered")
+    if not quiet:
+        if replaced:
+            print(f"  Reparameterized {replaced} mutable convolution blocks")
+        print("  Pixel-unshuffle: channel-major ONNX translation registered")
+        print(
+            f"  Export: input {input_w}x{input_h} -> "
+            f"output {input_w * scale}x{input_h * scale} ({scale}x)"
+        )
+        print(f"  File: {Path(output_path).name}")
+
     dummy_input = torch.randn(1, 3, input_h, input_w, dtype=torch.float32)
-
-    print(
-        f"  Export: input {input_w}x{input_h} -> "
-        f"output {input_w * scale}x{input_h * scale} ({scale}x)"
-    )
-    print(f"  File: {Path(output_path).name}")
-
     onnx_program = torch.onnx.export(
         model,
         (dummy_input,),
@@ -231,6 +233,7 @@ def export_onnx(
         input_names=["input"],
         output_names=["output"],
         dynamo=True,
+        verbose=False if quiet else None,
         custom_translation_table=_pixel_unshuffle_translation_table(torch),
         # Fixed dimensions — no dynamic_axes
         # This gives TensorRT maximum optimization freedom
@@ -249,11 +252,12 @@ def export_onnx(
     _set_export_metadata(model_proto, scale=scale)
     onnx.save(model_proto, output_path, convert_attribute=True)
 
-    size_mb = os.path.getsize(output_path) / (1024 * 1024)
-    print(f"  Done: {size_mb:.1f} MB")
+    if not quiet:
+        size_mb = os.path.getsize(output_path) / (1024 * 1024)
+        print(f"  Done: {size_mb:.1f} MB")
 
 
-def run_export_conformance(model: Any, output_dir: Path) -> dict[str, Any]:
+def run_export_conformance(model: Any, output_dir: Path, *, quiet: bool = False) -> dict[str, Any]:
     """Compare the source model with a small ONNX graph from the same exporter."""
     import onnxruntime
     import torch
@@ -272,6 +276,7 @@ def run_export_conformance(model: Any, output_dir: Path) -> dict[str, Any]:
             EXPORT_PROBE_WIDTH,
             str(probe_path),
             scale=scale,
+            quiet=quiet,
         )
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = 1
@@ -342,7 +347,9 @@ def build_parser(*, prog: str = "export-onnx") -> argparse.ArgumentParser:
     )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("--verbose", action="store_true", help="Verbose output")
-    verbosity.add_argument("--quiet", action="store_true", help="Minimal output")
+    verbosity.add_argument(
+        "--quiet", action="store_true", help="Suppress progress and keep the conformance report"
+    )
     return parser
 
 
@@ -387,10 +394,7 @@ def _export(args: argparse.Namespace) -> None:
     log(f"  Model loaded: {type(model).__name__}")
 
     log("\n--- Validate source-model export conformance ---")
-    conformance = run_export_conformance(
-        model,
-        output_dir,
-    )
+    conformance = run_export_conformance(model, output_dir, quiet=args.quiet)
     scale = int(conformance["scale"])
     log(f"  Detected model scale: {scale}x")
 
@@ -401,7 +405,7 @@ def _export(args: argparse.Namespace) -> None:
             graph = Path(directory) / target["name"] / output.name
             graph.parent.mkdir()
             log(f"\n--- Export {output.name} ---")
-            export_onnx(model, target["h"], target["w"], str(graph), scale=scale)
+            export_onnx(model, target["h"], target["w"], str(graph), scale=scale, quiet=args.quiet)
             graphs[graph] = inspect_onnx_bundle(graph)
 
         with locked_directory(output_dir):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Sequence
 
@@ -12,6 +13,16 @@ def main(argv: Sequence[str] | None = None) -> int | None:
     if arguments:
         command, *args = arguments
         prog = f"trtvideo {command}"
+        if (
+            command in {"export-onnx", "prepare-onnx"}
+            and os.environ.get("TRTVIDEO_IMAGE_VARIANT") == "production"
+        ):
+            print(
+                f"ERROR: {prog} requires the model-tools image. "
+                "Use ghcr.io/egor-fedorov/trtvideo-model-tools.",
+                file=sys.stderr,
+            )
+            return 2
         match command:
             case "demo":
                 from trtvideo.cli import demo

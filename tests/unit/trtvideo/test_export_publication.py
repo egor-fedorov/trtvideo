@@ -64,24 +64,32 @@ def exporter(options, monkeypatch, make_weighted_onnx):
     monkeypatch.setattr(
         cli,
         "run_export_conformance",
-        lambda *_: {"scale": 1, "probe": probe, "output_shape": list(probe.shape), "metrics": {}},
+        lambda *_, quiet: {
+            "scale": 1,
+            "probe": probe,
+            "output_shape": list(probe.shape),
+            "metrics": {},
+        },
     )
 
-    def export(model, height, width, path, *, scale):
+    def export(model, height, width, path, *, scale, quiet):
         make_weighted_onnx(Path(path), external=True)
 
     monkeypatch.setattr(cli, "export_onnx", export)
     return options
 
 
-def test_export_publishes_all_sizes_and_shared_weights_before_report(exporter, tmp_path):
+def test_export_publishes_all_sizes_and_shared_weights_before_report(exporter, tmp_path, capsys):
     output = tmp_path / "out"
     report = tmp_path / "reports" / "custom.json"
     args = [*exporter, "--conformance-report", str(report)]
     cli.main(args)
+    assert "Export conformance: valid" in capsys.readouterr().out
     weights = output / "weights.bin"
     inode = weights.stat().st_ino
-    cli.main(args)
+    report.write_text("stale report")
+    cli.main([*args, "--quiet"])
+    assert not capsys.readouterr().out
     assert weights.stat().st_ino == inode
     assert sorted(p.name for p in output.iterdir()) == [
         "sr_1080p.onnx",
@@ -107,7 +115,7 @@ def test_failed_export_preserves_previous_set(
     previous = {p: p.read_bytes() for p in output.iterdir()}
     real_replace = os.replace
 
-    def export(model, height, width, path, *, scale):
+    def export(model, height, width, path, *, scale, quiet):
         if height == 1080:
             assert {p: p.read_bytes() for p in previous} == previous
             if failure == "second":
@@ -131,15 +139,17 @@ def test_failed_export_preserves_previous_set(
             cli, "write_conformance_report", Mock(side_effect=OSError("report failed"))
         )
     with pytest.raises(SystemExit) as exc:
-        cli.main(exporter)
+        cli.main([*exporter, "--quiet"])
     assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert not captured.out
     assert {
         "second": "second export failed",
         "source": "Checkpoint changed",
         "weights": "Conflicting external output weights",
         "report": "report failed",
         "rename": "report rename failed",
-    }[failure] in capsys.readouterr().err
+    }[failure] in captured.err
     assert {p: p.read_bytes() for p in output.iterdir()} == previous
     assert source.read_bytes() == (
         b"changed by another process" if failure == "source" else b"checkpoint"
