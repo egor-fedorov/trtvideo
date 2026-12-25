@@ -55,6 +55,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-25
+
 ### Added
 
 - Added `trtvideo --cuda-wait blocking` to reduce CPU use during GPU waits
