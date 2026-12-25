@@ -1,10 +1,12 @@
 """CPU integration coverage requiring the complete model-tools dependencies."""
 
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from trtvideo.cli import export_onnx
 from trtvideo.cli.export_onnx import (
     _pixel_unshuffle_translation_table,
     _translate_pixel_unshuffle,
@@ -59,3 +61,32 @@ def test_pixel_unshuffle_export_matches_torch(tmp_path: Path, factor: int) -> No
     (actual,) = session.run(None, {"input": inputs.numpy()})
 
     np.testing.assert_array_equal(actual, model(inputs).numpy())
+
+
+def test_quiet_export_silences_pytorch_for_probe_and_target(tmp_path, monkeypatch, capfd):
+    import torch
+
+    source = tmp_path / "tiny.pth"
+    source.touch()
+    monkeypatch.setattr(export_onnx, "load_model", lambda _: torch.nn.Identity().eval())
+    report = tmp_path / "evidence.json"
+    export_onnx.main(
+        [
+            "--model-path",
+            str(source),
+            "--output-dir",
+            str(tmp_path),
+            "--name",
+            "tiny",
+            "--size",
+            "32x16",
+            "--conformance-report",
+            str(report),
+            "--quiet",
+        ]
+    )
+    assert not capfd.readouterr().out
+    evidence = json.loads(report.read_text())
+    assert evidence["status"] == "valid"
+    assert evidence["exports"][0]["path"] == "tiny_32x16.onnx"
+    assert (tmp_path / "tiny_32x16.onnx").is_file()

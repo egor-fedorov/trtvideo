@@ -17,17 +17,22 @@ from trtvideo.pipelines.config import PipelineError, ProcessConfig, default_outp
 
 def build_parser() -> argparse.ArgumentParser:
     """Create the NVDEC/CV-CUDA/TensorRT/NVENC processing parser."""
+    production = os.environ.get("TRTVIDEO_IMAGE_VARIANT") == "production"
+    check = "compatibility-check (static ONNX only)" if production else "compatibility-check"
+    epilog = (
+        "Subcommands (trtvideo COMMAND --help):\n"
+        "  Diagnostics: doctor\n"
+        f"  Compatibility: {check}, compatibility-report\n"
+        "  Input preparation: prepare-compatibility-input\n"
+        "  Engine compilation: build-engine"
+    )
+    if not production:
+        epilog += "\n  Model tools: demo, export-onnx, prepare-onnx"
     parser = argparse.ArgumentParser(
         prog="trtvideo",
         description="GPU-resident TensorRT video processing",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(
-            "Subcommands (trtvideo COMMAND --help):\n"
-            "  Getting started: demo, doctor\n"
-            "  Compatibility: compatibility-check, compatibility-report\n"
-            "  Input preparation: prepare-compatibility-input\n"
-            "  Model tools: export-onnx, prepare-onnx, build-engine"
-        ),
+        epilog=epilog,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version()}")
     parser.add_argument("--engine", required=True, help="Path to .engine file")

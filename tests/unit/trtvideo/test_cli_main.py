@@ -84,6 +84,38 @@ def test_tool_help_is_discoverable_without_native_dependencies(command, option, 
     assert option in captured.out
 
 
+@pytest.mark.parametrize("variant", ["production", "model-tools", "benchmark", None])
+def test_help_lists_commands_for_the_selected_image(variant, monkeypatch, capsys):
+    if variant is None:
+        monkeypatch.delenv("TRTVIDEO_IMAGE_VARIANT", raising=False)
+    else:
+        monkeypatch.setenv("TRTVIDEO_IMAGE_VARIANT", variant)
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    for command in (
+        "doctor",
+        "compatibility-check",
+        "compatibility-report",
+        "prepare-compatibility-input",
+        "build-engine",
+    ):
+        assert command in help_text
+    assert ("static ONNX only" in help_text) == (variant == "production")
+    for command in ("demo", "export-onnx", "prepare-onnx"):
+        assert (command in help_text) == (variant != "production")
+
+
+@pytest.mark.parametrize("command", ["export-onnx", "prepare-onnx"])
+def test_production_redirects_conversion_commands_to_model_tools(command, monkeypatch, capsys):
+    monkeypatch.setenv("TRTVIDEO_IMAGE_VARIANT", "production")
+    assert main([command, "--quiet"]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert command in captured.err and "ghcr.io/egor-fedorov/trtvideo-model-tools" in captured.err
+
+
 @pytest.mark.parametrize("command", ["export-onnx", "prepare-onnx", "build-engine"])
 def test_missing_source_only_writes_to_stderr(command, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("trtvideo.cli.export_onnx.missing_export_modules", lambda: [])

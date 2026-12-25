@@ -530,7 +530,8 @@ them into `PipelineError`; only the CLI prints the error and exits with code 1.
 
 With TensorRT 11, FP16 is defined by ONNX tensor types rather than weak-typing
 builder flags. `prepare-onnx --precision fp16` converts internal floating-point
-tensors to FP16 while retaining FP32 I/O by default. The video runtime also
+tensors to FP16 and checks both bindings against the static source graph
+after saving. The checkpoint exporter uses FP32 I/O. The video runtime also
 supports true FP16 and mixed FP16/FP32 linear RGB bindings. `build-engine`
 then compiles the prepared ONNX without a separate
 FP16 flag.

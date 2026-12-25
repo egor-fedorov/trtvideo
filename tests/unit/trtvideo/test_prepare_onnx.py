@@ -6,7 +6,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
@@ -306,39 +306,100 @@ def test_fp16_names_avoid_existing_cast_outputs_and_cover_subgraphs():
 def test_fp16_conversion_suppresses_only_expected_truncation_warnings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    make_weighted_onnx,
 ) -> None:
-    source_model = SimpleNamespace(graph=SimpleNamespace(node=[]))
-    converted_model = object()
-    saved: list[tuple[object, str]] = []
+    import onnx
 
-    onnx_module = ModuleType("onnx")
-    onnx_module.__dict__["load"] = lambda _path: source_model
-    onnx_module.__dict__["save"] = lambda model, path: saved.append((model, path))
+    source = make_weighted_onnx(tmp_path / "model.onnx")
 
-    def convert(model: object, *, keep_io_types: bool) -> object:
-        assert model is source_model
-        assert keep_io_types is True
+    def convert(model, *, keep_io_types, check_fp16_ready):
+        assert keep_io_types and check_fp16_ready
         warnings.warn(
             "the float32 number 4e-08 will be truncated to 1e-07",
             UserWarning,
             stacklevel=1,
         )
         warnings.warn("actionable converter warning", UserWarning, stacklevel=1)
-        return converted_model
+        return model
 
-    float16_module = ModuleType("onnxconverter_common.float16")
-    float16_module.__dict__["convert_float_to_float16"] = convert
-    converter_package = ModuleType("onnxconverter_common")
-    converter_package.__dict__["float16"] = float16_module
-    monkeypatch.setitem(sys.modules, "onnx", onnx_module)
-    monkeypatch.setitem(sys.modules, "onnxconverter_common", converter_package)
+    converter = SimpleNamespace(convert_float_to_float16=convert)
+    monkeypatch.setattr(prepare_onnx, "_fp16_converter", lambda: converter)
 
     output = tmp_path / "model_fp16.onnx"
     with pytest.warns(UserWarning, match="actionable converter warning") as emitted:
-        convert_to_mixed_precision("model.onnx", str(output))
+        convert_to_mixed_precision(str(source), str(output))
 
     assert len(emitted) == 1
-    assert saved == [(converted_model, str(output))]
+    assert [node.op_type for node in onnx.load(output).graph.node] == ["Mul"]
+
+
+def test_changed_fp16_boundaries_are_bridged_by_real_casts(
+    tmp_path, make_weighted_onnx, monkeypatch
+):
+    import onnx
+
+    def convert(model, **kwargs):
+        graph = model.graph
+        graph.input[0].type.tensor_type.elem_type = onnx.TensorProto.FLOAT16
+        graph.output[0].type.tensor_type.elem_type = onnx.TensorProto.FLOAT16
+        graph.initializer[0].CopyFrom(
+            onnx.helper.make_tensor("gain", onnx.TensorProto.FLOAT16, [1], [0.5])
+        )
+        graph.node[0].name = "input_trtvideo_internal"
+        return model
+
+    converter = SimpleNamespace(convert_float_to_float16=convert)
+    monkeypatch.setattr(prepare_onnx, "_fp16_converter", lambda: converter)
+    source = make_weighted_onnx(tmp_path / "source.onnx")
+    output = tmp_path / "out.onnx"
+    convert_to_mixed_precision(str(source), str(output))
+    model = onnx.load(output)
+    onnx.checker.check_model(model, full_check=True)
+    first, body, last = model.graph.node
+    assert first.op_type == last.op_type == "Cast"
+    assert first.input[0] == "input" and last.output[0] == "output"
+    assert first.output[0] == body.input[0] != body.name
+    assert body.output[0] == last.input[0]
+    assert first.attribute[0].i == onnx.TensorProto.FLOAT16
+    assert last.attribute[0].i == onnx.TensorProto.FLOAT
+
+
+@pytest.mark.parametrize("change", ["input", "output", "dtype"])
+def test_changed_binding_preserves_graph_weights_and_receipt(
+    tmp_path, make_weighted_onnx, monkeypatch, change
+):
+    import onnx
+
+    from trtvideo.models import onnx_preparation
+
+    source = make_weighted_onnx(tmp_path / "source.onnx")
+    out = tmp_path / "out"
+    out.mkdir()
+    existing = make_weighted_onnx(out / "source_fp16.onnx", external=True)
+    preparation_path(existing).write_text("previous receipt")
+    before = {p: p.read_bytes() for p in out.iterdir()}
+
+    def convert(src, dst):
+        model = onnx.load(src)
+        graph = model.graph
+        if change == "input":
+            graph.input[0].name = graph.node[0].input[0] = "changed"
+        elif change == "output":
+            graph.output[0].name = graph.node[0].output[0] = "changed"
+        else:
+            graph.node[0].output[0] = "inner"
+            graph.output[0].type.tensor_type.elem_type = onnx.TensorProto.FLOAT16
+            graph.node.append(
+                onnx.helper.make_node("Cast", ["inner"], ["output"], to=onnx.TensorProto.FLOAT16)
+            )
+        onnx.save(model, dst)
+
+    monkeypatch.setattr(prepare_onnx, "_fp16_converter", lambda: None)
+    monkeypatch.setattr(onnx_preparation, "current_fp16_converter", lambda: {})
+    monkeypatch.setattr(prepare_onnx, "convert_to_mixed_precision", convert)
+    with pytest.raises(SystemExit, match="changed ONNX input/output"):
+        prepare_onnx.main([str(source), "--output-dir", str(out), "--precision", "fp16"])
+    assert {p: p.read_bytes() for p in out.iterdir()} == before
 
 
 @pytest.mark.parametrize(

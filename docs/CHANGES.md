@@ -67,7 +67,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   caches are not reused across different settings.
 - Exposed the existing model tools and compatibility input preparer as
   `trtvideo export-onnx`, `trtvideo prepare-onnx`, `trtvideo build-engine`, and
-  `trtvideo prepare-compatibility-input`. Their standalone commands still work. ONNX tools accept
+  `trtvideo prepare-compatibility-input`. Their standalone commands still work
+  in the corresponding images. Export and ONNX preparation require model-tools
+  in Docker. Export and build support `--quiet` without hiding errors. ONNX tools accept
   `--model-path` (export) and `--output-dir` (export and prepare) as well as
   the original underscore spellings.
 - Added two explicit policies for progressive HEVC Main10 PQ/HLG inputs:
@@ -83,7 +85,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   encoder on the requested GPU without making them SDR requirements.
 - Added native Linux x86_64 processing and demo installs with the `gpu` and
   `demo` Python extras. The environment doctor works without Docker and checks
-  FFmpeg and ffprobe. On this platform `export` and `demo` require CPU PyTorch;
+  FFmpeg's required encoder and pixel format, ffprobe and a CV-CUDA allocation
+  on the selected GPU. On this platform `export` and `demo` require CPU PyTorch;
   image-only dependencies are private groups, not installable extras.
   Docker remains the benchmark and compatibility reference.
 - `trtvideo --version` prints the installed package version without initializing
@@ -97,7 +100,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads
   discard their temporary files and leave previously cached assets untouched.
-  Cached FP16 graphs must match the current FP32 export and converter.
+  Demo checks dependencies before downloading and rebuilds damaged or stale
+  FP16 graphs from the verified FP32 export before replacing the cached pair.
   Cached engines must match the GPU and runtime; unrelated processing errors
   do not trigger an engine rebuild. A failed validation preserves the last
   successful video and report together.
@@ -120,14 +124,20 @@ Before `1.0.0`, use pragmatic semantic versioning:
   `compatibility-check` journal and report journal errors separately from
   video validation. They reject known floating image references and
   input/output aliases, and flag identical video hashes or differences
-  between the smoke and reporting environments for review.
+  between the smoke and reporting environments for review. A new
+  `--output-dir` may include missing parent directories.
 - `prepare-onnx` and `compatibility-check` preserve fixed axes and equality
   between repeated dimensions within each tensor. They use square defaults
   for square models. Pass `--scale N` when shapes and metadata do not establish
   the scale; preparation no longer assumes 2x. Shape inference now catches
   conflicts in computed sizes such as `Shape` feeding `Resize` or `Reshape`
-  before replacing a graph and its receipt. TensorRT checks the prepared
-  dimensions at build time.
+  before replacing a graph and its receipt. Existing variants are protected
+  against conflicting scales. Mixed FP16 preparation preserves the original
+  input and output types independently. TensorRT checks the prepared dimensions
+  at build time.
+- Demo, compatibility and benchmark checks use the reported base frame rate
+  if the average rate is unavailable, including FFmpeg's `0/0`. Video timing
+  still follows the presentation timestamps.
 - Video output is restricted to single-file MP4, M4V, MOV and MKV containers.
   FFmpeg preflight uses a private directory and the same explicit muxer as
   the final output, so segmented formats cannot overwrite neighboring files.

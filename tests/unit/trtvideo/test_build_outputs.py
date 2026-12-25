@@ -19,6 +19,7 @@ DEVICE = BuildDevice("GPU-A", "test GPU", "8.9", 13050, "test")
 def build(tmp_path, monkeypatch, make_weighted_onnx):
     source = make_weighted_onnx(tmp_path / "source.onnx")
     trt = MagicMock(__version__="test")
+    trt.ILogger = object
     trt.DataType.FLOAT = "float"
     builder = trt.Builder.return_value
     network = builder.create_network.return_value

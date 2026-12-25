@@ -1,4 +1,4 @@
-"""Opt-in compatibility smoke test for external ONNX weights, without downloading models."""
+"""GPU checks for ONNX preparation and external weights, without downloading models."""
 
 import json
 import os
@@ -68,7 +68,7 @@ class ExternalWeightsTest(unittest.TestCase):
             write_model(model, dynamic=dynamic)
             clip = root / "input.mp4"
             write_input(clip)
-            output = root / "report"
+            output = root / "new" / "nested" / "report"
             command = [
                 "trtvideo",
                 "compatibility-check",
@@ -88,6 +88,9 @@ class ExternalWeightsTest(unittest.TestCase):
                 "1",
             ]
             # Run outside the model directory: the builder must resolve weights beside the graph.
+            plan = subprocess.run([*command, "--dry-run"], cwd=root, capture_output=True, text=True)
+            self.assertEqual(plan.returncode, 0, plan.stderr)
+            self.assertFalse((root / "new").exists())
             result = subprocess.run(command, cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-6000:])
             report = json.loads((output / "model-compatibility-report.json").read_text())
@@ -122,6 +125,51 @@ class ExternalWeightsTest(unittest.TestCase):
     )
     def test_dynamic_external_fp16_preparation(self):
         self.check_workflow(dynamic=True)
+
+
+@unittest.skipUnless(
+    os.environ.get("TRTVIDEO_IMAGE_VARIANT") == "model-tools", "requires model-tools"
+)
+class ResizeBindingsTest(unittest.TestCase):
+    def test_fp16_preparation_preserves_fp32_sdr_path(self):
+        import tensorrt as trt
+
+        from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
+        from trtvideo.video.nvcodec.sdr_processor import create_sdr_processor
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            shape = [1, 3, 192, 320]
+            graph = helper.make_graph(
+                [
+                    helper.make_node("Shape", ["x"], ["size"]),
+                    helper.make_node("Resize", ["x", "", "", "size"], ["y"]),
+                ],
+                "resize",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, shape)],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, shape)],
+            )
+            model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+            onnx.save(model, root / "resize.onnx")
+            for command in (
+                ["prepare-onnx", "resize.onnx", "--precision", "fp16", "--output-dir", "."],
+                ["build-engine", "resize_fp16.onnx", "--timing-cache", "timing.cache"],
+            ):
+                result = subprocess.run(
+                    [*command, "--quiet"], cwd=root, capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "")
+            runtime = CvcudaTensorRTRuntime(str(root / "resize_fp16.engine"), quiet=True)
+            self.assertEqual(runtime.input_trt_dtype, trt.float32)
+            self.assertEqual(runtime.output_trt_dtype, trt.float32)
+            processor = create_sdr_processor(
+                runtime, gpu=0, color_spec_name="BT709", limited_range=True
+            )
+            try:
+                self.assertEqual(processor.backend, "fused-bt709-fp32")
+            finally:
+                processor.close()
 
 
 if __name__ == "__main__":

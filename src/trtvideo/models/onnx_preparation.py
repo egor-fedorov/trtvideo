@@ -34,7 +34,7 @@ class Converter(TypedDict):
 def current_fp16_converter() -> Converter:
     try:
         return Converter(
-            policy_version=2,
+            policy_version=3,
             onnx=version("onnx"),
             onnxconverter_common=version("onnxconverter-common"),
             keep_io_types=KEEP_IO_TYPES_FOR_FP16,
@@ -158,16 +158,19 @@ def _check_replacement_scale(source: Path, output: Path, scale: int | None) -> N
     except OnnxBundleError:
         previous = None
 
-    old_scale = previous["scale"] if previous else None
-    if old_scale is None and not read_onnx_contract(source).dynamic:
-        # A fixed-shape FP16 cache can be regenerated without a valid receipt.
-        old_scale = read_onnx_contract(output).scale
-    if old_scale is None or old_scale != scale:
-        reason = "unknown scale" if old_scale is None else f"scale {old_scale}x"
-        raise OnnxBundleError(
-            f"Cannot confirm the same scale for {output.name} (existing: {reason}); "
-            "choose another --output-dir"
-        )
+    # The receipt binds the graph bytes, not its own scale field. Check both.
+    error = f"Cannot confirm the same scale for {output.name}; choose another --output-dir"
+    try:
+        existing = read_onnx_contract(output)
+    except OnnxBundleError as exc:
+        raise OnnxBundleError(f"{error}: {exc}") from exc
+    if existing.dynamic or existing.scale is None or existing.scale != scale:
+        raise OnnxBundleError(error)
+    if previous is not None and previous["scale"] is not None:
+        if previous["scale"] != existing.scale:
+            raise OnnxBundleError(error)
+    elif read_onnx_contract(source).dynamic:
+        raise OnnxBundleError(error)
 
 
 @contextmanager

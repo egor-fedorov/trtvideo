@@ -65,7 +65,7 @@ from trtvideo.models.export_conformance import (
     validate_conformance_report,
 )
 from trtvideo.models.onnx_bundle import OnnxBundleError, inspect_onnx_bundle, parse_onnx_identity
-from trtvideo.models.onnx_preparation import verified_fp16_preparation
+from trtvideo.models.onnx_preparation import preparation_path, verified_fp16_preparation
 from trtvideo.pinned_assets import download_verified, matches_pin
 from trtvideo.runtime.build_device import BuildDevice, inspect_build_device
 
@@ -331,21 +331,32 @@ def _prepare_model(paths: DemoPaths, *, force: bool) -> None:
         ],
         force=force,
     )
-    _ensure_cached(
-        paths.fp16_onnx,
-        lambda: _valid_fp16_cache(paths),
-        [
-            sys.executable,
-            "-m",
-            "trtvideo.cli.prepare_onnx",
-            str(paths.fp32_onnx),
-            "--output-dir",
-            str(paths.onnx_dir),
-            "--precision",
-            "fp16",
-        ],
-        force=force,
-    )
+    with locked_directory(paths.onnx_dir):
+        if not force and _valid_fp16_cache(paths):
+            print(f"Using validated cache: {paths.fp16_onnx}")
+            return
+        # Only demo owns this cache. Never ask prepare-onnx to overwrite an
+        # unreadable graph or relax its scale guard for user-provided paths.
+        receipt = preparation_path(paths.fp16_onnx)
+        outputs = (paths.fp16_onnx, receipt)
+        validate_destinations(outputs, [paths.fp32_onnx, paths.export_conformance])
+        with staged_outputs(outputs) as staged:
+            graph = staged[paths.fp16_onnx]
+            _run(
+                [
+                    sys.executable,
+                    "-m",
+                    "trtvideo.cli.prepare_onnx",
+                    str(paths.fp32_onnx),
+                    "--output-dir",
+                    str(graph.parent),
+                    "--precision",
+                    "fp16",
+                ]
+            )
+            if not _valid_fp16_cache(replace(paths, fp16_onnx=graph)):
+                raise DemoError(f"generated artifact failed validation: {paths.fp16_onnx}")
+            preparation_path(graph).replace(staged[receipt])
 
 
 def _build_engine(paths: DemoPaths, *, gpu_id: int, force: bool) -> None:

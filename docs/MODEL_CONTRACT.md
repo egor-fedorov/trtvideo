@@ -62,7 +62,9 @@ checkpoint preparation path retains FP32 bindings around a mixed-FP16 graph:
 FP32 RGB input -> mixed-FP16 ONNX graph -> FP32 RGB output
 ```
 
-`prepare-onnx --precision fp16` creates that graph and keeps I/O types unchanged.
+`prepare-onnx --precision fp16` preserves each original binding independently.
+An FP32 input with an FP16 output stays that way. A cast back to FP32 restores
+the interface, not precision lost inside the graph.
 `build-engine` compiles the types encoded in ONNX; it does not apply a separate
 FP16 builder flag.
 
@@ -149,14 +151,18 @@ gh issue create \
   --body-file compatibility-report/model-compatibility-issue.md
 ```
 
+The output directory can have missing parents. `doctor` checks the nearest
+existing directory before the workflow creates the workspace. Do not start
+another check or resume in a workspace that is in use.
+
 `--dry-run` prints the complete plan without creating the output directory,
 downloading media, running `doctor`, or using the GPU. `--resume` always reruns
 `doctor`, then accepts the journal only when the model/input identities,
-parameters, image revision, and GPU/driver/TensorRT fingerprint match. The
+commands, parameters, image revision, and GPU/driver/TensorRT fingerprint match. The
 local journal binds the physical GPU UUID, not just its name or ordinal; the
-public report does not expose it. Journals predating this check require a new
-output directory. Generated
-files are hash-checked; changing one invalidates that step and all downstream
+public report does not expose it. Use a new directory for older journals that
+checked the parent instead of the workspace with `doctor --disk-path`.
+Generated files are hash-checked; changing one invalidates that step and all downstream
 steps. A failed final validation retains its diagnostic JSON and Markdown;
 `--resume` replaces them while retrying that unfinished tail. User-supplied
 checkpoints, ONNX files, external weights, and input videos are never deleted.
@@ -322,8 +328,11 @@ directly to `build-engine`.
 
 ONNX nodes may be unnamed. Before FP16 conversion, `prepare-onnx` assigns
 unique names to those nodes in memory so that generated casts have distinct
-outputs. Existing node names and the source file are unchanged. The new
-conversion policy invalidates older managed FP16 caches on their next use.
+outputs. Existing node names and the source file are unchanged. The saved
+graph must match the static input and output names, shapes and types. Demo
+and benchmark preparation refresh older FP16 conversions once. Check the
+graph hash before reusing a compiled engine; a policy change alone does
+not change the engine inputs.
 
 When preparation produces an ONNX file, keep the accompanying
 `<output>.onnx.prepare.json` beside it until the engine is built. It records
@@ -340,7 +349,8 @@ TensorRT network dimensions against the receipt before compiling.
 
 Variant filenames encode input size and precision, not scale. To prepare
 another scale, choose a different `--output-dir`. For example, a request
-for 2x cannot replace a prepared 1x graph at the same path. For dynamic
+for 2x cannot replace a prepared 1x graph at the same path. The static graph
+dimensions must agree with the receipt and requested scale. For dynamic
 sources, the existing graph and weights must match their preparation
 receipt before refreshing the same target. Use a new directory if the
 receipt is missing or stale. Use separate directories for different

@@ -8,7 +8,8 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from trtvideo import package_version
-from trtvideo.artifacts import sha256_file, staged_outputs, write_atomic_text
+from trtvideo.artifacts import locked_directory, sha256_file, staged_outputs, write_atomic_text
 from trtvideo.compatibility.evidence import (
     CompatibilityEvidenceError,
     check_image_reference,
@@ -287,7 +288,7 @@ def _resolved_plan(
                 "--gpu-id",
                 str(options.gpu_id),
                 "--disk-path",
-                str(options.output_dir.parent),
+                str(paths.root),
             ),
         ),
         WorkflowStep(
@@ -775,7 +776,7 @@ def _run_doctor_step(
     step = plan.steps[0]
     _print_step(step, 1, len(plan.steps))
     started = time.monotonic()
-    report = doctor_runner(gpu_id=plan.options.gpu_id, disk_path=plan.paths.root.parent)
+    report = doctor_runner(gpu_id=plan.options.gpu_id, disk_path=plan.paths.root)
     print(render_report(report), file=sys.stderr, flush=True)
     if not report.ready:
         raise CompatibilityWorkflowError("trtvideo doctor did not pass")
@@ -797,6 +798,33 @@ def print_dry_run(plan: CompatibilityPlan) -> None:
     for index, step in enumerate(plan.steps, start=1):
         _print_step(step, index, len(plan.steps))
     print("Dry run complete; no files were created and no GPU checks ran.", file=sys.stderr)
+
+
+@contextmanager
+def _locked_workspace(
+    plan: CompatibilityPlan, context: dict[str, Any]
+) -> Generator[WorkflowState, None, None]:
+    paths = plan.paths
+    if not plan.options.resume:
+        paths.root.mkdir(parents=True, exist_ok=True)
+    elif not paths.root.is_dir():
+        raise CompatibilityWorkflowError(f"Resume state does not exist: {paths.state}")
+
+    # Serialize startup on the root. The report subprocess needs that lock itself,
+    # so hold the stable input directory for the lifetime of the workflow.
+    inputs = paths.input_video.parent
+    with ExitStack() as run:
+        with locked_directory(paths.root, wait=False):
+            existing = plan.options.resume and inputs.is_dir()
+            if existing:
+                if paths.onnx_dir.is_dir() and inputs.samefile(paths.onnx_dir):
+                    raise CompatibilityWorkflowError("Input and ONNX directories must be distinct")
+                run.enter_context(locked_directory(inputs, wait=False))
+            state = WorkflowState.open(paths.state, context=context, resume=plan.options.resume)
+            if not existing:
+                inputs.mkdir()
+                run.enter_context(locked_directory(inputs, wait=False))
+        yield state
 
 
 def run_workflow(
@@ -824,11 +852,28 @@ def run_workflow(
     workflow_started = time.monotonic()
     doctor = _run_doctor_step(plan, doctor_runner=doctor_runner)
     context = workflow_context(plan, doctor)
-    state = WorkflowState.open(
-        plan.paths.state,
-        context=context,
-        resume=plan.options.resume,
+    try:
+        with _locked_workspace(plan, context) as state:
+            _run_steps(plan, state, public_commands, executor)
+    except OSError as exc:
+        raise CompatibilityWorkflowError(
+            f"Cannot use output directory {plan.paths.root}: {exc}"
+        ) from exc
+    print(
+        f"Compatibility check complete in {time.monotonic() - workflow_started:.1f}s: "
+        f"{plan.paths.report_json}",
+        file=sys.stderr,
+        flush=True,
     )
+    return plan.paths
+
+
+def _run_steps(
+    plan: CompatibilityPlan,
+    state: WorkflowState,
+    public_commands: str,
+    executor: Callable[[Sequence[str]], None],
+) -> None:
     remaining_steps = plan.steps[1:]
     with staged_outputs([plan.paths.commands]) as staged:
         staged[plan.paths.commands].write_text(public_commands, encoding="utf-8")
@@ -860,10 +905,3 @@ def run_workflow(
             file=sys.stderr,
             flush=True,
         )
-    print(
-        f"Compatibility check complete in {time.monotonic() - workflow_started:.1f}s: "
-        f"{plan.paths.report_json}",
-        file=sys.stderr,
-        flush=True,
-    )
-    return plan.paths

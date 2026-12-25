@@ -1,7 +1,11 @@
+import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import onnx
 import pytest
 
+from trtvideo.cli import export_onnx as cli
 from trtvideo.cli.export_onnx import _validate_exported_graph_contract
 
 
@@ -62,3 +66,24 @@ def test_exported_graph_rejects_dynamic_shape() -> None:
             input_w=1280,
             scale=4,
         )
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_export_controls_its_own_and_pytorch_progress(
+    quiet, tmp_path, monkeypatch, capsys, make_weighted_onnx
+):
+    torch = Mock()
+    torch.onnx.export.return_value.model_proto = onnx.load(make_weighted_onnx(tmp_path / "in.onnx"))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(cli, "freeze_reparameterized_convs", lambda _: 1)
+    output = tmp_path / "out.onnx"
+
+    cli.export_onnx(object(), 64, 64, str(output), scale=1, quiet=quiet)
+
+    assert output.is_file()
+    assert torch.onnx.export.call_args.kwargs["verbose"] is (False if quiet else None)
+    progress = capsys.readouterr().out
+    if quiet:
+        assert not progress
+    else:
+        assert "Reparameterized 1" in progress and "out.onnx" in progress and "Done" in progress

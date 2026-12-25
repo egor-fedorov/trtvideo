@@ -133,9 +133,11 @@ def test_invalid_prepared_clip_preserves_previous_outputs(tmp_path, monkeypatch)
     assert all(path.read_bytes() == path.name.encode() for path in (source, output, manifest))
 
 
-def test_custom_input_probe_accepts_declared_sdr_bt709(
+@pytest.mark.parametrize("color", ["bt709", "unspecified"])
+def test_custom_input_probe_accepts_explicit_or_default_hd_bt709(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    color: str,
 ) -> None:
     source = tmp_path / "custom.mp4"
     source.write_bytes(b"video")
@@ -147,15 +149,30 @@ def test_custom_input_probe_accepts_declared_sdr_bt709(
                 {
                     "width": 1920,
                     "height": 1080,
-                    "color_space": "bt709",
-                    "color_transfer": "bt709",
-                    "color_primaries": "bt709",
+                    "color_space": color,
+                    "color_transfer": color,
+                    "color_primaries": color,
                 }
             ]
         },
     )
 
     assert probe_video_size(source) == (1920, 1080)
+
+
+def test_custom_input_probe_requires_explicit_bt709_for_sd(tmp_path, monkeypatch):
+    source = tmp_path / "custom.mp4"
+    source.touch()
+    stream = {
+        "width": 640,
+        "height": 360,
+        "color_space": "unspecified",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709",
+    }
+    monkeypatch.setattr(compatibility_input, "_run_json", lambda _: {"streams": [stream]})
+    with pytest.raises(CompatibilityInputError, match="missing=color_space"):
+        probe_video_size(source)
 
 
 def test_custom_input_probe_rejects_hdr(

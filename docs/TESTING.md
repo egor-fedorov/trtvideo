@@ -92,7 +92,9 @@ match PyTorch exactly, and the exported graph must not use the incompatible
 and failed-publication tests in `tests/integration/`. CI additionally runs the
 real exporter and FP16 converter with the CPU-only export extra. The preparation
 tests execute FP32 and mixed-FP16 graphs in ONNX Runtime and compare the actual
-dimensions with the declared output. To run that step natively:
+dimensions with the declared output. Named and unnamed `Resize` cases exercise
+all four FP32/FP16 binding pairs and check the values, not just the ONNX types.
+To run that step natively:
 
 ```bash
 uv run --python 3.12 --frozen --extra export python -m pytest tests/model_tools
@@ -161,8 +163,13 @@ uv pip install --no-config --python .venv/bin/python --torch-backend cpu "${whee
 ```
 
 For checkpoint export alone, use `[export]` in place of `[demo]`; use
-`[gpu,export]` to request both processing and export explicitly. If using
-pip on Linux x86_64, install the required CPU builds in the same Python 3.12 venv **first**.
+`[gpu,export]` to request both processing and export explicitly. Check each
+in a fresh venv with `uv pip check --python .venv/bin/python` and run
+`.venv/bin/python -I /path/to/trtvideo/.github/scripts/check-export-runtime.py`
+to verify the CPU builds. The base CLI and `[gpu]` need no PyTorch index.
+
+If using pip on Linux x86_64, install the required CPU builds in the same
+Python 3.12 venv **first**.
 The CPU index is needed only for that step; do not make it the default for
 TensorRT or for the project:
 
@@ -171,6 +178,10 @@ python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2
 python -m pip install "${wheel}[demo]"
 python -m pip check
 ```
+
+These checks use local distributions. They do not establish whether the
+package index will accept their metadata. Before publishing, follow the
+[manual TestPyPI rehearsal](#manual-testpypi-rehearsal).
 
 On the dedicated GPU, run the full demo
 twice in the same clean workspace. Both reports must be valid; the second run
@@ -270,7 +281,10 @@ docker run --rm --gpus all -v "$PWD/tests/gpu:/checks:ro" trtvideo:latest \
 To check ONNX provenance on a GPU, use a clean build. Both images support
 direct builds from static ONNX with external weights. Only model-tools also
 prepares a dynamic graph for FP16. The test generates a 120-frame clip and
-models locally and verifies that changing just the weights blocks resume.
+models locally, starts with a missing parent directory and verifies that a
+dry run creates nothing and changing just the weights blocks resume.
+Model-tools also builds an unnamed `Shape` to `Resize` graph in quiet mode
+and checks the TensorRT bindings and fused BT.709 SDR selection.
 No network or downloaded weights are needed:
 
 ```bash
