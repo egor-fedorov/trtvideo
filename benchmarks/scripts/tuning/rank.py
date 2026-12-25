@@ -281,9 +281,7 @@ def load_disqualifications(
     return result
 
 
-def _performance_run_fps(
-    manifest: dict[str, Any], *, policy: MeasurementPolicy, video_policy: VideoPolicy
-) -> float:
+def _check_stage_parameters(manifest: dict[str, Any], policy: MeasurementPolicy) -> None:
     parameters = manifest["parameters"]
     expected_parameters = {
         "frames": policy.measured_frames,
@@ -295,9 +293,6 @@ def _performance_run_fps(
     ]
     if changed:
         raise TuningEvidenceError("Performance run changed stage parameters: " + ", ".join(changed))
-    return validate_video_measurement(
-        manifest, bitrate_validation=policy.bitrate_validation, video_policy=video_policy
-    )
 
 
 def _validate_suite(
@@ -374,6 +369,7 @@ def _validate_suite(
                 nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml", {})
                 if manifest.get("errors") or nvml.get("valid") is not True or nvml.get("errors"):
                     raise TuningEvidenceError("Unstable confirmation has invalid run telemetry")
+            _check_stage_parameters(manifest, policy)
             manifests.append(manifest)
             identities.append(
                 validate_run_manifest(
@@ -392,7 +388,9 @@ def _validate_suite(
                     checksum_length=64,
                 )
             )
-            fps = _performance_run_fps(manifest, policy=policy, video_policy=video_policy)
+            fps = validate_video_measurement(
+                manifest, bitrate_validation=policy.bitrate_validation, video_policy=video_policy
+            )
             if run.get("end_to_end_fps") != fps:
                 raise TuningEvidenceError("Performance suite run FPS differs from its raw manifest")
             values.append(fps)

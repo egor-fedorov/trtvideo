@@ -12,10 +12,12 @@ from typing import Any
 from benchmarks.scripts.contracts.benchmark import (
     BITRATE_TOLERANCE,
     VIDEO_FORMAT,
+    CompetitorError,
     output_gop,
     video_timing_errors,
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
+from benchmarks.scripts.contracts.tas import validate_recorded_tas
 from benchmarks.scripts.runtime.io import read_json_object
 from benchmarks.scripts.runtime.nvml import sensor_error, valid_measured_sampling
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
@@ -168,6 +170,7 @@ class RunIdentity:
     frames: int
     warmup_frames: int | None
     encoder: dict[str, Any]
+    tas_runtime: str | None = None
 
     def shared_model_key(self) -> tuple[Any, ...]:
         """Return fields that every implementation must share."""
@@ -187,7 +190,7 @@ class RunIdentity:
 
     def implementation_key(self) -> tuple[Any, ...]:
         """Return shared fields plus implementation-specific engine/image."""
-        return (*self.shared_model_key(), self.engine_sha256, self.image_id)
+        return (*self.shared_model_key(), self.engine_sha256, self.image_id, self.tas_runtime)
 
     def tuning_session_key(self) -> tuple[Any, ...]:
         """Return cross-stage fields that must not change during tuning."""
@@ -205,7 +208,7 @@ class RunIdentity:
 
     def tuning_implementation_key(self) -> tuple[Any, ...]:
         """Return the tuning session plus implementation image and engine."""
-        return (*self.tuning_session_key(), self.engine_sha256, self.image_id)
+        return (*self.tuning_session_key(), self.engine_sha256, self.image_id, self.tas_runtime)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -330,6 +333,7 @@ def extract_run_identity(
         frames=frames,
         warmup_frames=warmup_frames,
         encoder=encoder,
+        tas_runtime=_tas_runtime_key(manifest),
     )
 
 
@@ -575,6 +579,43 @@ def validate_video_measurement(
     return params["frames"] / wall
 
 
+def _tas_runtime_key(manifest: dict[str, Any]) -> str | None:
+    """Compare native builds across stages without including the varying I/O profile."""
+    if manifest.get("product") != "TheAnimeScripter":
+        return None
+    evidence = manifest.get("measured", {}).get("validation", {}).get("runtime_evidence")
+    if not isinstance(evidence, dict):
+        return None
+    return json.dumps(
+        [evidence.get(key) for key in ("source_revision", "adapter_sha256", "runtime")],
+        sort_keys=True,
+    )
+
+
+def validate_media_counts(run: dict[str, Any], *, frames: int) -> None:
+    """Compare the requested window to decoded frames and encoded packets."""
+    validation = run.get("measured", {}).get("validation", {})
+    observed = validation.get("observed") if isinstance(validation, dict) else None
+    requested = run.get("parameters", {}).get("frames")
+    if (
+        not is_integer(requested)
+        or requested != frames
+        or not isinstance(observed, dict)
+        or any(
+            not is_integer(observed.get(key)) or observed[key] != frames
+            for key in ("frame_count", "packet_count")
+        )
+    ):
+        raise ManifestContractError("Product-output frame count or packet count changed")
+
+
+def validate_tas_execution(run: dict[str, Any]) -> None:
+    try:
+        validate_recorded_tas(run)
+    except (CompetitorError, TypeError, KeyError, AttributeError) as exc:
+        raise ManifestContractError(f"TAS native execution differs: {exc}") from exc
+
+
 def validate_run_manifest(
     manifest: dict[str, Any],
     *,
@@ -623,6 +664,12 @@ def validate_run_manifest(
         require_warmup_frames=expectation.require_warmup_frames,
         require_hardware_environment=expectation.require_hardware_environment,
     )
+    if expectation.require_media_validation:
+        validate_media_counts(manifest, frames=identity.frames)
+    if manifest.get("product") == "TheAnimeScripter" and (
+        expectation.require_media_validation or expectation.video_policy is not None
+    ):
+        validate_tas_execution(manifest)
     if expectation.video_policy is not None:
         validate_video_measurement(
             manifest, bitrate_validation=True, video_policy=expectation.video_policy

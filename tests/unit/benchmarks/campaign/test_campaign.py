@@ -34,6 +34,7 @@ from benchmarks.scripts.campaign.run import CampaignRunError, run_campaign
 from benchmarks.scripts.runtime.environment import sha256_file
 from tests.unit.benchmarks.video_evidence import (
     SDR_CONVERSION,
+    add_tas_evidence,
     cpu_usage,
     measured_stage,
     monotonic_events,
@@ -213,6 +214,7 @@ def _campaign(
                         "cuda_graph": True,
                     }
                 )
+                add_tas_evidence(manifest)
             _write_json(
                 campaign_dir / implementation / f"round-{round_index:02d}" / "run-01/manifest.json",
                 manifest,
@@ -399,6 +401,8 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                 },
             },
         }
+        if implementation == "tas":
+            add_tas_evidence(manifest)
         _write_json(
             path,
             manifest,
@@ -1706,7 +1710,7 @@ def test_aggregate_campaign_rejects_tas_profile_drift_between_rounds(
     manifest["parameters"][field] = value
     _write_json(path, manifest)
 
-    with pytest.raises(CampaignError, match="tas execution profile changed"):
+    with pytest.raises(CampaignError, match="TAS upstream-default"):
         aggregate_campaign(campaign_dir, root=tmp_path, idle_seconds=10)
 
 
@@ -1739,6 +1743,8 @@ def test_aggregate_campaign_requires_shared_onnx(
     path = campaign_dir / f"{implementation}/round-01/run-01/manifest.json"
     manifest = json.loads(path.read_text())
     manifest["assets"]["onnx"]["sha256"] = "another-onnx"
+    if implementation == "tas":
+        add_tas_evidence(manifest)
     _write_json(path, manifest)
 
     with pytest.raises(CampaignError, match="ONNX SHA256"):

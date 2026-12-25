@@ -63,6 +63,35 @@ def measured_stage(frames: int, *, bitrate: bool = True, variant: str = "1080p")
     }
 
 
+def add_tas_evidence(
+    run: dict[str, Any],
+    *,
+    revision: str = "a" * 40,
+    adapter: str = "c" * 64,
+    versions: dict[str, str] | None = None,
+) -> None:
+    params = run["parameters"]
+    if "warmup" not in run:
+        run["warmup"] = stage(params["warmup_frames"])
+    for name, count in (("warmup", "warmup_frames"), ("measured", "frames")):
+        run[name]["validation"]["runtime_evidence"] = {
+            "schema_version": 1,
+            "status": "valid",
+            "errors": [],
+            "source_revision": revision,
+            "adapter_sha256": adapter,
+            "decode_method": params["decode_method"],
+            "writer": params["writer"],
+            "processed_frames": params[count],
+            "cuda_graph": True,
+            "engine_reused": True,
+            "engine_sha256": run["assets"]["engine"]["sha256"],
+            "onnx_sha256": run["assets"]["onnx"]["sha256"],
+            "runtime": versions
+            or dict.fromkeys(("python", "torch", "tensorrt", "nelux", "ffmpeg"), "test"),
+        }
+
+
 def cpu_usage(wall_sec: float, *, cores: float = 1, count: int = 16) -> dict[str, Any]:
     total = wall_sec * cores
     return ChildCpuUsage(

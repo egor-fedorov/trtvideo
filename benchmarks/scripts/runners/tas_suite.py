@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4, CompetitorError, load_json
+from benchmarks.scripts.contracts.tas import validate_runtime_evidence
 from benchmarks.scripts.runners.tas_profile import TasExecutionProfile
 from benchmarks.scripts.runtime.command import CommandSpec
 from benchmarks.scripts.runtime.environment import (
@@ -103,49 +104,16 @@ def load_runtime_evidence(
     adapter_sha256: str,
     runtime_versions: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Require actual I/O backends and reuse of the prebuilt canonical engine.
-
-    Adapter schema v1 reports effective (not requested) decode_method/writer,
-    cuda_graph, engine_reused, processed_frames, engine_sha256, onnx_sha256,
-    source_revision, adapter_sha256 and a runtime version object. A valid
-    document has status='valid' and an empty errors list.
-    """
-    evidence = load_json(path)
-    if type(evidence.get("schema_version")) is not int or evidence["schema_version"] != 1:
-        raise CompetitorError("Unsupported TAS runtime evidence schema")
-    if evidence.get("status") != "valid" or evidence.get("errors") != []:
-        raise CompetitorError(f"TAS runtime evidence is not valid: {evidence.get('errors')!r}")
-    expected: dict[str, str | bool | int] = {
-        "decode_method": profile.decode_method,
-        "writer": profile.writer,
-        "cuda_graph": True,
-        "engine_reused": True,
-        "processed_frames": frames,
-        "engine_sha256": engine_sha256,
-        "onnx_sha256": onnx_sha256,
-        "source_revision": source_revision,
-        "adapter_sha256": adapter_sha256,
-    }
-    mismatches = [
-        key
-        for key, value in expected.items()
-        if type(evidence.get(key)) is not type(value) or evidence.get(key) != value
-    ]
-    if mismatches:
-        raise CompetitorError(
-            "TAS runtime evidence differs from the contract: " + ", ".join(mismatches)
-        )
-    runtime = evidence.get("runtime")
-    if not isinstance(runtime, dict):
-        raise CompetitorError("TAS runtime evidence has no runtime version object")
-    for name in ("python", "torch", "tensorrt", "nelux", "ffmpeg"):
-        version = runtime.get(name)
-        if not isinstance(version, str) or version.strip().lower() in {"", "unknown"}:
-            raise CompetitorError(f"TAS runtime evidence has no {name} version")
-    for name, version in runtime_versions.items():
-        if runtime.get(name) != version:
-            raise CompetitorError(f"TAS runtime evidence {name} differs from the engine build")
-    return evidence
+    return validate_runtime_evidence(
+        load_json(path),
+        profile=profile,
+        frames=frames,
+        engine_sha256=engine_sha256,
+        onnx_sha256=onnx_sha256,
+        source_revision=source_revision,
+        adapter_sha256=adapter_sha256,
+        runtime_versions=runtime_versions,
+    )
 
 
 def run_tas_command(spec: CommandSpec, stdout_path: Path, stderr_path: Path) -> ProcessResult:

@@ -13,6 +13,7 @@ from benchmarks.scripts.contracts.manifest import (
     validate_execution_profile,
     validate_run_manifest,
 )
+from tests.unit.benchmarks.video_evidence import add_tas_evidence
 
 
 @pytest.mark.parametrize("value", [0, "0"])
@@ -63,7 +64,9 @@ def _manifest() -> dict[str, Any]:
             },
         },
         "reproducibility": {"publishable": True},
-        "measured": {"validation": {"valid": True}},
+        "measured": {
+            "validation": {"valid": True, "observed": {"frame_count": 400, "packet_count": 400}}
+        },
     }
 
 
@@ -217,6 +220,7 @@ def test_tas_run_identity_keeps_common_model_and_separate_engine() -> None:
         **_tas_profile(),
     }
     manifest["assets"]["engine"]["sha256"] = "tas-engine"
+    add_tas_evidence(manifest)
     identity = validate_run_manifest(
         manifest,
         expectation=RunExpectation(

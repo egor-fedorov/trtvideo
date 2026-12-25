@@ -1,4 +1,4 @@
-"""Replay an eligible TAS profile from JSON evidence in a copied tuning session."""
+"""Replay TAS eligibility and exclusions from JSON evidence in a copied tuning session."""
 
 from pathlib import Path
 from typing import Any
@@ -12,7 +12,10 @@ from benchmarks.scripts.contracts.manifest import (
     sdr_conversion,
     validate_run_manifest,
 )
-from benchmarks.scripts.contracts.winner_quality import validate_winner_quality
+from benchmarks.scripts.contracts.winner_quality import (
+    validate_product_comparisons,
+    validate_winner_quality,
+)
 from benchmarks.scripts.quality.model_space import CaptureManifest, ModelSpaceError
 from benchmarks.scripts.quality.preflight_tas import VSTRT_PROFILE
 from benchmarks.scripts.runtime.io import read_verified_json
@@ -96,6 +99,8 @@ def _product_identity(
         checksum_length=64,
     )
     campaign = extract_run_identity(first)
+    if identity.tas_runtime != campaign.tas_runtime:
+        raise ManifestContractError("TAS preflight differs from native runtime evidence")
     nvml = run["measured"].get("metrics", {}).get("nvml")
     if (shared_controls or nvml is not None) and (
         not isinstance(nvml, dict) or nvml.get("valid") is not True or nvml.get("errors")
@@ -118,33 +123,36 @@ def _product_identity(
     return identity
 
 
-def validate_preflight_exclusion(
-    reports: dict[str, dict[str, Any]], profile: dict[str, Any]
-) -> None:
+def _inference_exclusion(report: dict[str, Any], profile: dict[str, Any]) -> list[str]:
     """Only a TAS-specific quality failure can remove this profile from the grid."""
-    for kind in ("inference_parity", "product_output"):
-        report = reports.get(kind)
-        if report is None or report.get("status") != "invalid":
-            continue
-        comparisons = report.get("comparisons")
-        if not isinstance(comparisons, list):
-            raise ManifestContractError("Missing comparisons for TAS exclusion")
-        failed = [
-            row for row in comparisons if isinstance(row, dict) and row.get("status") == "invalid"
-        ]
-        if (
-            len(failed) != 1
-            or failed[0].get("implementation") != IMPLEMENTATIONS["tas"]
-            or report.get("workload_id") != profile["identity"]["workload_id"]
-            or report.get("variant") != profile["identity"]["variant"]
-            or (
-                kind == "inference_parity"
-                and failed[0].get("execution_profile") != profile["execution_profile"]
-            )
-        ):
-            raise ManifestContractError("Preflight failed for a different profile or control")
-        return
-    raise ManifestContractError("Preflight exclusion has no failed TAS quality gate")
+    rows = report["comparisons"]
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 2
+        or not all(isinstance(row, dict) for row in rows)
+    ):
+        raise ManifestContractError("Missing comparisons for TAS exclusion")
+    failed = [row for row in rows if row.get("status") == "invalid"]
+    if (
+        report.get("status") != "invalid"
+        or report.get("document_type") != "inference-parity"
+        or len(failed) != 1
+        or failed[0].get("implementation") != IMPLEMENTATIONS["tas"]
+        or report.get("workload_id") != profile["identity"]["workload_id"]
+        or report.get("variant") != profile["identity"]["variant"]
+        or failed[0].get("execution_profile") != profile["execution_profile"]
+        or report.get("publishable") is not False
+    ):
+        raise ManifestContractError("Preflight exclusion has no failed TAS quality gate")
+    errors = failed[0].get("errors")
+    if (
+        not isinstance(errors, list)
+        or not errors
+        or not all(isinstance(e, str) and e.startswith("output frame ") for e in errors)
+        or report.get("errors") != [f"TheAnimeScripter: {e}" for e in errors]
+    ):
+        raise ManifestContractError("Preflight exclusion has no TAS-specific output failure")
+    return errors
 
 
 def validate_preflight_quality(
@@ -154,8 +162,17 @@ def validate_preflight_quality(
     reports: dict[str, dict[str, Any]],
     first: dict[str, dict[str, Any]],
     winner_contract: dict[str, Any],
-) -> RunIdentity:
+) -> RunIdentity | None:
     """Apply workload limits with the preflight control and this specific TAS I/O path."""
+    excluded = profile["status"] == "disqualified"
+    inference_report = reports["inference_parity"]
+    rejected_inference = excluded and inference_report.get("status") == "invalid"
+    tensor_errors = _inference_exclusion(inference_report, profile) if rejected_inference else []
+    if profile["errors"][: len(tensor_errors)] != tensor_errors:
+        raise ManifestContractError("Preflight inference failure changed")
+    product_errors = profile["errors"][len(tensor_errors) :]
+    if "product_output" not in reports and (not rejected_inference or product_errors):
+        raise ManifestContractError("Missing product-output evidence for TAS exclusion")
     contract = {
         **winner_contract,
         "execution_profiles": {"vstrt": VSTRT_PROFILE, "tas": profile["execution_profile"]},
@@ -167,8 +184,11 @@ def validate_preflight_quality(
     directory = source.resolve(profile["result"]["path"]).parent
     products = {}
     for kind, report in reports.items():
-        validate_winner_quality(kind, report, contract=contract)
         product = kind == "product_output"
+        if product and product_errors:
+            validate_product_comparisons(report, contract, tas_errors=product_errors)
+        elif not (kind == "inference_parity" and rejected_inference):
+            validate_winner_quality(kind, report, contract=contract)
         stage = "product-output" if product else "tensor-quality"
         owner = source.resolve(controls.get(stage, profile["result"])["path"]).parent
         if report["reference"].get("implementation") != "trtvideo":
@@ -205,4 +225,4 @@ def validate_preflight_quality(
             item != inputs["trtvideo"] for item in inputs.values()
         ):
             raise ManifestContractError("Preflight canonical input tensor differs")
-    return products["tas"]
+    return None if excluded else products["tas"]
