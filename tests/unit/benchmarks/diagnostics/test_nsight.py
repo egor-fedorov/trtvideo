@@ -168,12 +168,17 @@ def test_gpu_memory_summaries_may_be_empty() -> None:
     } == OPTIONAL_EMPTY_STATS_REPORTS
 
 
-@pytest.mark.parametrize("fault", [None, "packet_count", "empty_trace", "journal"])
+@pytest.mark.parametrize(
+    "fault", [None, "packet_count", "contract", "luma", "empty_trace", "journal"]
+)
 def test_capture_pins_only_complete_standalone_evidence(tmp_path, monkeypatch, fault):
     parsed = args(tmp_path)
     paths = NsightPaths.create(Path(parsed.output_dir))
     workload = {**manifest(), "benchmark": {"contract_version": 2}}
     validation = stage(parsed.frames)["validation"]
+    validation["contract"] = {"frames": 1 if fault == "contract" else parsed.frames}
+    if fault == "luma":
+        validation["observed"]["luma_murmur3"].pop()
     if fault == "packet_count":
         validation["observed"]["packet_count"] -= 1
 

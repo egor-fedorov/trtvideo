@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.contracts.numbers import is_integer
+from benchmarks.scripts.contracts.repeatability import valid_fingerprints
 from benchmarks.scripts.runtime.io import sha256_file
 
 
@@ -33,6 +34,29 @@ def validated_frames(frames: object, validation: object) -> int:
         if not is_integer(count) or count != frames:
             raise ValueError(f"Nsight frames differ from observed {key}")
     return frames
+
+
+def capture_frames(frames: object, validation: object, command: object) -> int:
+    """Bind the byte-per-frame denominator to the invocation and decoded video."""
+    count = validated_frames(frames, validation)
+    if (
+        not isinstance(command, list)
+        or not all(isinstance(arg, str) for arg in command)
+        or command.count("--max-frames") != 1
+        or any(arg.startswith("--max-frames=") for arg in command)
+    ):
+        raise ValueError("Nsight frames require one --max-frames argument")
+    index = command.index("--max-frames") + 1
+    if index >= len(command) or command[index] != str(count):
+        raise ValueError("Nsight frames differ from --max-frames")
+    assert isinstance(validation, dict)
+    contract = validation.get("contract")
+    requested = contract.get("frames") if isinstance(contract, dict) else None
+    if not is_integer(requested) or requested != count:
+        raise ValueError("Nsight frames differ from the validation contract")
+    if not valid_fingerprints(validation["observed"].get("luma_murmur3"), count):
+        raise ValueError("Nsight frames lack matching luma fingerprints")
+    return count
 
 
 def nsight_hashes(
@@ -69,9 +93,11 @@ def verify_nsight_evidence(
     ):
         raise ValueError("Nsight command failed")
     parameters = manifest.get("parameters")
-    frames = validated_frames(
+    commands = manifest.get("commands")
+    frames = capture_frames(
         parameters.get("frames") if isinstance(parameters, dict) else None,
         profile.get("output_validation"),
+        commands.get("profile") if isinstance(commands, dict) else None,
     )
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict):

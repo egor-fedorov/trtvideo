@@ -250,6 +250,29 @@ def test_nsight_rejects_inconsistent_or_noninteger_counts_before_analysis(
         publish_diagnostics._compact_nsight(source, manifest["environment"], "a" * 40)
 
 
+@pytest.mark.parametrize("fault", ["counters", "contract", "luma", "duplicate", "missing"])
+def test_nsight_checks_the_frame_denominator_before_reading_sqlite(
+    nsight_archive, monkeypatch, fault
+):
+    source, directory, manifest = nsight_archive
+    validation = manifest["profile"]["output_validation"]
+    if fault == "counters":
+        manifest["parameters"]["frames"] = 1
+        validation["observed"].update(frame_count=1, packet_count=1)
+    elif fault == "contract":
+        validation["contract"]["frames"] = 120.0
+    elif fault == "luma":
+        validation["observed"]["luma_murmur3"].pop()
+    elif fault == "duplicate":
+        manifest["commands"]["profile"] += ["--max-frames=1"]
+    else:
+        del manifest["commands"]
+    write_json(directory / "manifest.json", manifest)
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: pytest.fail("unchecked analysis"))
+    with pytest.raises(DiagnosticPublicationError, match="Nsight frames"):
+        publish_diagnostics._compact_nsight(source, manifest["environment"], "a" * 40)
+
+
 @pytest.mark.parametrize("frames", [0, -1, True, 1.0, "1"])
 def test_nsight_sqlite_requires_positive_integer_frames(tmp_path, frames):
     with pytest.raises(DiagnosticPublicationError, match="positive integer"):

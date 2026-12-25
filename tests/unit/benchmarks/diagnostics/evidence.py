@@ -13,6 +13,8 @@ def write_nsight_capture(root: Path, directory: Path) -> dict:
     paths.trace.write_bytes(b"synthetic trace")
     if not paths.sqlite.exists():
         paths.sqlite.write_bytes(b"synthetic database")
+    validation = stage(120)["validation"]
+    validation["contract"] = {"frames": 120}
     report = {
         "document_type": "nsight-diagnostic",
         "scope": "diagnostic",
@@ -23,8 +25,9 @@ def write_nsight_capture(root: Path, directory: Path) -> dict:
         "variant": "1080p",
         "benchmark_contract_version": 2,
         "started_at_utc": "2026-12-15T00:00:00Z",
-        "profile": {"returncode": 0, "output_validation": stage(120)["validation"]},
+        "profile": {"returncode": 0, "output_validation": validation},
         "parameters": {"frames": 120},
+        "commands": {"profile": ["nsys", "profile", "trtvideo", "--max-frames", "120"]},
         "environment": {
             "image": {"repository_revision": "a" * 40, "source_dirty": False},
             "cpu": {},
