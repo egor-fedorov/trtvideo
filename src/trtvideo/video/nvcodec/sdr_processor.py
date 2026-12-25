@@ -35,11 +35,14 @@ class FusedSdrFrameProcessor:
     backend = "fused-bt709-fp32"
     fallback_reason = None
 
-    def __init__(self, runtime: CvcudaTensorRTRuntime, gpu: int) -> None:
+    def __init__(
+        self, runtime: CvcudaTensorRTRuntime, gpu: int, *, wait_before_input: bool = False
+    ) -> None:
         import cvcuda
         import PyNvVideoCodec as nvc
 
         self.runtime = runtime
+        self._wait_before_input = wait_before_input
         self._as_tensor = cvcuda.as_tensor
         self._nv12 = nvc.Pixel_Format.NV12
         w, h = runtime.output_w, runtime.output_h
@@ -65,6 +68,9 @@ class FusedSdrFrameProcessor:
         return self._as_tensor(raw_frame)
 
     def preprocess(self, nv12_input: cvcuda.Tensor) -> cvcuda.Tensor:
+        if self._wait_before_input:
+            # Sleep at a stream wait instead of stalling inside the next TensorRT enqueue.
+            self.runtime.synchronize()
         w, h = self.runtime.input_w, self.runtime.input_h
         ptr, pitch = surface_layout(nv12_input, w, h, 1)
         self.kernels.launch(
@@ -99,6 +105,7 @@ def create_sdr_processor(
     gpu: int,
     color_spec_name: str,
     limited_range: bool,
+    wait_before_input: bool = False,
     try_fused: bool | None = None,
 ) -> FusedSdrFrameProcessor | NvcodecFrameProcessor:
     version = None
@@ -119,7 +126,7 @@ def create_sdr_processor(
         reason = "incompatible-layout-or-dtype"
     else:
         try:
-            return FusedSdrFrameProcessor(runtime, gpu)
+            return FusedSdrFrameProcessor(runtime, gpu, wait_before_input=wait_before_input)
         except CompilerUnavailable as exc:
             if getattr(exc, "__notes__", ()):
                 raise  # A cleanup failure is not an unsupported target.

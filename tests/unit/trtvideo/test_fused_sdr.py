@@ -15,6 +15,7 @@ def tensor(*, dtype="<f4", strides=None):
         "shape": (1, 3, 6, 8),
         "typestr": dtype,
         "strides": strides,
+        "data": (4096, False),
     }
     return buffer
 
@@ -55,12 +56,56 @@ def test_select_before_allocating(
             rt, gpu=3, color_spec_name=matrix, limited_range=limited, try_fused=enabled
         )
         if expected:
-            fused.assert_called_once_with(rt, 3)
+            fused.assert_called_once_with(rt, 3, wait_before_input=False)
             stock.assert_not_called()
             assert p is fused.return_value
         else:
             fused.assert_not_called()
             assert p is stock.return_value
+
+
+@pytest.mark.parametrize("wait_before_input", [False, True])
+def test_fused_wait_is_between_decoder_event_and_input_launch(monkeypatch, wait_before_input):
+    calls = Mock()
+    runtime = SimpleNamespace(
+        input_w=8,
+        input_h=6,
+        output_w=8,
+        output_h=6,
+        stream_handle=7,
+        gpu_input=tensor(),
+        gpu_output=tensor(),
+        synchronize=calls.synchronize,
+    )
+    cv = Mock()
+    nv12 = SimpleNamespace(format="nv12", shape=(9, 8), decoder_stream_event=123)
+    monkeypatch.setitem(sys.modules, "cvcuda", cv)
+    monkeypatch.setitem(
+        sys.modules, "PyNvVideoCodec", SimpleNamespace(Pixel_Format=SimpleNamespace(NV12="nv12"))
+    )
+    with (
+        patch.object(sdr, "KernelModule", return_value=calls.kernels),
+        patch.object(sdr, "surface_layout", return_value=(8192, 8)),
+    ):
+        proc = sdr.create_sdr_processor(
+            runtime,
+            gpu=0,
+            color_spec_name="bt709",
+            limited_range=True,
+            wait_before_input=wait_before_input,
+        )
+        for _ in range(2):
+            proc.preprocess(proc.wrap_surface(nv12))
+        assert [c[0] for c in calls.mock_calls] == [
+            "kernels.wait_for_decoder",
+            *(["synchronize"] if wait_before_input else []),
+            "kernels.launch",
+        ] * 2
+        if wait_before_input:
+            calls.synchronize.side_effect = RuntimeError("stream failed")
+            with pytest.raises(RuntimeError, match="stream failed"):
+                proc.preprocess(proc.wrap_surface(nv12))
+            assert calls.kernels.launch.call_count == 2
 
 
 @pytest.mark.parametrize(
@@ -80,11 +125,18 @@ def test_only_environmental_failures_fall_back(failure, fallback):
         patch.object(sdr, "NvcodecFrameProcessor") as stock,
         patch.object(sdr, "FusedSdrFrameProcessor", side_effect=failure),
     ):
-        opts = dict(gpu=0, limited_range=True, color_spec_name="bt709", try_fused=True)
+        opts = dict(
+            gpu=0,
+            limited_range=True,
+            color_spec_name="bt709",
+            try_fused=True,
+            wait_before_input=True,
+        )
         if fallback:
             stock.return_value.backend = "cvcuda"
             proc = sdr.create_sdr_processor(rt, **opts)
             assert proc is stock.return_value
+            stock.assert_called_once_with(rt, color_spec_name="bt709", limited_range=True)
             assert sdr.sdr_conversion(proc) == {
                 "backend": "cvcuda",
                 "nvrtc_version": failure.version,
