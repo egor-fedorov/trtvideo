@@ -1458,7 +1458,7 @@ def test_export_rechecks_disqualified_unstable_candidate(tas_evidence):
         publish(tas_evidence)
 
 
-def test_export_verifies_evidence_for_promoted_winner(tas_evidence):
+def promoted_selection(tas_evidence, *, defect="output"):
     directory = replace_tas_confirmation(tas_evidence, [11] * 3, index=1)
     path = directory / "selection.json"
     selection = json.loads(path.read_text())
@@ -1480,7 +1480,23 @@ def test_export_verifies_evidence_for_promoted_winner(tas_evidence):
             }
         ],
     }
-    evidence = write_json(failed / "inference-parity.json", report)
+    if defect == "input":
+        reason = "input frame 0: canonical input tensor differs"
+    elif defect == "shared":
+        reason = "PSNR below threshold"
+        report["document_type"] = "product-output-parity"
+        row = report["comparisons"][0]
+        row["output_sha256"] = "a" * 64
+        report["comparisons"].append(
+            dict(row, implementation=IMPLEMENTATIONS["vstrt"], errors=[reason])
+        )
+    report["comparisons"][0]["errors"] = [reason]
+    path_in_attempt = (
+        "product-output/product-output-parity.json"
+        if defect == "shared"
+        else "tensor-quality/inference-parity.json"
+    )
+    evidence = write_json(failed.parent / path_in_attempt, report)
     rejection = {"evidence": tas_evidence.canonical(evidence), "reason": reason}
     write_json(
         directory / "disqualifications.json",
@@ -1490,8 +1506,22 @@ def test_export_verifies_evidence_for_promoted_winner(tas_evidence):
     excluded.update(status="disqualified", errors=[f"Full winner quality gate failed: {reason}"])
     write_json(path, selection)
     reseal_selection(tas_evidence, directory)
-    assert publish(tas_evidence)["publishable"]
+    return directory, evidence
 
+
+@pytest.mark.parametrize(
+    ("defect", "expected"), [("input", "Shared-input inference"), ("shared", "same invalid MP4")]
+)
+def test_export_cannot_promote_a_slower_winner_for_a_shared_defect(tas_evidence, defect, expected):
+    promoted_selection(tas_evidence, defect=defect)
+    with pytest.raises(PublicationError, match=expected):
+        publish(tas_evidence)
+
+
+def test_export_verifies_evidence_for_promoted_winner(tas_evidence):
+    _, evidence = promoted_selection(tas_evidence)
+    assert publish(tas_evidence)["publishable"]
+    report = json.loads(evidence.read_text())
     report["comparisons"][0]["execution_profile"] = PROFILES["tas-cpu-ffmpeg"]
     write_json(evidence, report)
     with pytest.raises(PublicationError, match="disqualification execution profile"):

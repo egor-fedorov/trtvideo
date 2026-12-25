@@ -508,6 +508,61 @@ def _enforce_tuning_session_contract(assessments: list[CandidateAssessment]) -> 
             )
 
 
+def candidate_failures(report: dict[str, Any], *, tensor: bool) -> dict[str, str]:
+    """Only independent output failures can disqualify scheduling candidates."""
+    comparisons = report.get("comparisons")
+    if not isinstance(comparisons, list) or not all(isinstance(row, dict) for row in comparisons):
+        raise TuningEvidenceError("Invalid quality comparisons")
+    failures: dict[str, str] = {}
+    seen: set[str] = set()
+    for row in comparisons:
+        name = next(
+            (k for k, product in PRODUCTS.items() if product == row.get("implementation")), None
+        )
+        if name is None or name in seen:
+            raise TuningEvidenceError("Unknown or duplicate quality comparison")
+        seen.add(name)
+        errors = row.get("errors", [])
+        if row.get("status") == "valid" and not errors:
+            continue
+        if (
+            row.get("status") != "invalid"
+            or not isinstance(errors, list)
+            or not errors
+            or not all(isinstance(error, str) and error for error in errors)
+        ):
+            raise TuningEvidenceError("Invalid candidate quality failure")
+        if tensor and (
+            any(not error.startswith("output frame ") for error in errors)
+            or not isinstance(row.get("tensors", []), list)
+            or any(
+                not isinstance(t, dict)
+                or (t.get("stage") == "input" and t.get("status") != "valid")
+                for t in row.get("tensors", [])
+            )
+        ):
+            raise TuningEvidenceError(
+                f"Shared-input inference evidence failed for {PRODUCTS[name]}: " + "; ".join(errors)
+            )
+        failures[name] = "; ".join(errors)
+    if not failures:
+        stage = "inference" if tensor else "product-output"
+        raise TuningEvidenceError(
+            f"Winner {stage} gate failed without a candidate-specific failure"
+        )
+    if not tensor and failures.keys() == PRODUCTS.keys():
+        hashes = [row.get("output_sha256") for row in comparisons]
+        if not all(isinstance(digest, str) and digest for digest in hashes):
+            raise TuningEvidenceError("Missing hashes for invalid product outputs")
+        if len(set(hashes)) == 1:
+            raise TuningEvidenceError(
+                f"Both competitors produced the same invalid MP4 ({str(hashes[0])[:12]}): "
+                + "; ".join(sorted(set(failures.values())))
+                + ". This is a common product-path failure, not evidence against either candidate"
+            )
+    return failures
+
+
 def _validate_disqualification(
     assessment: CandidateAssessment,
     rejection: dict[str, str],
@@ -532,22 +587,12 @@ def _validate_disqualification(
         )
     if report.get("workload_id") != workload_id or report.get("variant") != variant:
         raise TuningEvidenceError("Candidate disqualification changed workload or variant")
-    comparisons = report.get("comparisons")
-    if not isinstance(comparisons, list):
-        raise TuningEvidenceError("Candidate disqualification report has no comparisons")
-    product = PRODUCTS[assessment.candidate.implementation]
-    matching = [
-        comparison
-        for comparison in comparisons
-        if isinstance(comparison, dict)
-        and comparison.get("implementation") == product
-        and comparison.get("status") == "invalid"
-    ]
-    if len(matching) != 1:
-        raise TuningEvidenceError(
-            "Candidate disqualification does not prove one matching quality failure"
-        )
-    comparison = matching[0]
+    implementation = assessment.candidate.implementation
+    failures = candidate_failures(report, tensor=report["document_type"] == "inference-parity")
+    if failures.get(implementation) != rejection["reason"]:
+        raise TuningEvidenceError("Candidate disqualification does not match the recorded failure")
+    product = PRODUCTS[implementation]
+    comparison = next(row for row in report["comparisons"] if row["implementation"] == product)
     profile = comparison.get("execution_profile")
     if (
         report["document_type"] == "inference-parity" or profile is not None
@@ -558,13 +603,16 @@ def _validate_disqualification(
         raise TuningEvidenceError("Candidate disqualification has no product-output run")
     if run_manifest_value is not None:
         run_manifest_path = source.resolve(run_manifest_value)
+        run = read_verified_json(
+            run_manifest_path,
+            sha256=comparison.get("run_manifest_sha256"),
+            label="Disqualified product-output run",
+            error=TuningEvidenceError,
+        )
+        if run["measured"]["output"]["sha256"] != comparison.get("output_sha256"):
+            raise TuningEvidenceError("Disqualified product-output hash changed")
         identity = validate_run_manifest(
-            read_verified_json(
-                run_manifest_path,
-                sha256=comparison.get("run_manifest_sha256"),
-                label="Disqualified product-output run",
-                error=TuningEvidenceError,
-            ),
+            run,
             expectation=RunExpectation(
                 product=PRODUCTS[assessment.candidate.implementation],
                 workload_id=workload_id,

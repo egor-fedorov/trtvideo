@@ -51,6 +51,7 @@ from benchmarks.scripts.tuning.rank import (
     PRODUCTS,
     TuningEvidenceError,
     candidate_directory,
+    candidate_failures,
     load_disqualifications,
     load_tas_preflight,
     rank_tuned_candidates,
@@ -899,70 +900,10 @@ def _winner_signature(winners: dict[str, Candidate]) -> str:
 
 
 def _candidate_failures(report_path: Path, *, tensor: bool) -> dict[str, str]:
-    """Classify one report snapshot; shared-path failures must not eliminate winners."""
-    comparisons = [c for c in _load_json(report_path).get("comparisons", []) if isinstance(c, dict)]
-    if not tensor and (common := _common_product_output_failure(comparisons)):
-        raise TuningWorkflowError(common)
-    failures = {}
-    for comparison in comparisons:
-        if comparison.get("status") == "valid":
-            continue
-        errors = comparison.get("errors", [])
-        if tensor:
-            infrastructure = [
-                str(error) for error in errors if not str(error).startswith("output frame ")
-            ]
-            if infrastructure:
-                implementation = comparison.get("implementation", "unknown implementation")
-                raise TuningWorkflowError(
-                    f"Shared-input inference evidence failed for {implementation}: "
-                    + "; ".join(infrastructure)
-                )
-        product = comparison.get("implementation")
-        implementation = next(
-            (name for name, expected in PRODUCTS.items() if product == expected),
-            None,
-        )
-        if implementation is None:
-            continue
-        failures[implementation] = (
-            "; ".join(str(error) for error in errors) if errors else "invalid"
-        )
-    if not failures:
-        stage = "inference" if tensor else "product-output"
-        raise TuningWorkflowError(
-            f"Winner {stage} gate failed without a candidate-specific failure: {report_path}"
-        )
-    return failures
-
-
-def _common_product_output_failure(comparisons: list[dict[str, Any]]) -> str | None:
-    """Identify one byte-identical invalid output shared by both competitors."""
-    if (
-        len(comparisons) != len(PRODUCTS)
-        or {comparison.get("implementation") for comparison in comparisons}
-        != set(PRODUCTS.values())
-        or any(comparison.get("status") == "valid" for comparison in comparisons)
-    ):
-        return None
-    output_hashes: set[str] = set()
-    for comparison in comparisons:
-        output_hash = comparison.get("output_sha256")
-        if not isinstance(output_hash, str) or not output_hash:
-            return None
-        output_hashes.add(output_hash)
-    if len(output_hashes) != 1:
-        return None
-    output_sha256 = next(iter(output_hashes))
-    reasons = sorted(
-        {str(error) for comparison in comparisons for error in comparison.get("errors", [])}
-    )
-    detail = "; ".join(reasons) if reasons else "product-output gate failed"
-    return (
-        "Both external implementations produced the same invalid MP4 "
-        f"({output_sha256[:12]}): {detail}. This is a common product-path "
-        "failure, not evidence against either scheduling candidate"
-    )
+    try:
+        return candidate_failures(_load_json(report_path), tensor=tensor)
+    except TuningEvidenceError as exc:
+        raise TuningWorkflowError(str(exc)) from exc
 
 
 def _record_disqualifications(

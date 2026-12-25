@@ -754,13 +754,13 @@ def test_rank_promotes_only_if_another_confirmed_candidate_passes_quality(tmp_pa
                         "implementation": PRODUCTS["vstrt"],
                         "status": "invalid",
                         "execution_profile": contract.candidate(candidate_id).execution_profile(),
-                        "errors": ["inference parity failed"],
+                        "errors": ["output frame 1: inference parity failed"],
                     }
                 ],
             },
         )
         rejected[candidate_id] = {
-            "reason": "inference parity failed",
+            "reason": "output frame 1: inference parity failed",
             "evidence": evidence_path.relative_to(tmp_path).as_posix(),
         }
 
