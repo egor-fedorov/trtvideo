@@ -99,16 +99,20 @@ uv run --locked --no-dev --extra gpu trtvideo doctor
 uv run --locked --no-dev --extra demo trtvideo demo --root .demo-native
 ```
 
-The `gpu` extra does not install PyTorch. On Linux x86_64, `demo` and
-`export` require CPU builds of PyTorch and torchvision. The checkout already
-selects their index. When adding either extra to an existing GPU venv from a
-[built wheel](docs/TESTING.md#native-package), use
-`uv pip install --torch-backend cpu "${wheel}[demo]"` (or `[gpu,export]`).
-Without access to the CPU builds a fresh install fails rather than adding
-PyTorch's CUDA stack alongside TensorRT.
-The `demo` extra adds CPU model export; video
-processing still runs on the GPU. With the command above, look for
-`.demo-native/output/demo_1440p.mp4` and `.demo-native/demo-result.json`. Use different engine, timing-cache and demo paths
+The `gpu` extra does not install PyTorch. On Linux x86_64, `demo` combines
+`gpu` with `export`: model export uses CPU PyTorch, video processing uses the
+GPU. The checkout already selects the CPU index. Look for
+`.demo-native/output/demo_1440p.mp4` and `.demo-native/demo-result.json`.
+
+**Installing a locally built wheel?** Outside the checkout, set `wheel` to
+its absolute path. In a clean Python 3.12 environment, use
+`uv pip install --torch-backend cpu "${wheel}[demo]"`. With pip, first
+[install the pinned CPU builds of torch and torchvision](docs/TESTING.md#native-package)
+from the PyTorch CPU index, then run `python -m pip install "${wheel}[demo]"`
+using the normal package index. Use `[export]` for conversion only or
+`[gpu,export]` for both. PyPI alone does not supply these CPU builds.
+
+Use different engine, timing-cache and demo paths
 for native and Docker installs: the native TensorRT wheel is 11.5.0.63, not
 the NGC build. Rebuild engines from the static ONNX when switching runtimes.
 Published benchmarks and compatibility reports still require their Docker
@@ -118,9 +122,12 @@ a validated target either. Use `trtvideo doctor` to check runtime readiness.
 
 ## Measured Throughput And Resource Use
 
-The September campaigns compare **trtvideo / vs-mlrt / TheAnimeScripter (TAS)**
-on TensorRT **11.2.1.2**, with independently selected and quality-validated
-external profiles. TAS is a separate product, not another vs-mlrt wrapper.
+The September 2026 campaigns compare **trtvideo / vs-mlrt / TheAnimeScripter (TAS)**
+at revision `b5bf437` on TensorRT **11.2.1.2**, not today's production build.
+Each FPS result divides 1,000 frames by the measured process lifetime,
+including startup and shutdown. It is not a steady-state rate for a long stream.
+The external profiles were tuned and quality-checked independently.
+TAS is a separate product, not another vs-mlrt wrapper.
 
 Across independent RTX 3090 and RTX 4090 sessions, RealESRGAN stays within 1.8%
 of the fastest tuned external result. SPAN ranges from parity on RTX 3090 to
@@ -355,12 +362,14 @@ docker run --rm --gpus all \
   trtvideo:latest trtvideo doctor --disk-path /output
 ```
 
-The command actively initializes CUDA, TensorRT, and a minimal CV-CUDA device
-allocation. It also reports native or container execution, checks FFmpeg and
-ffprobe, the NVIDIA driver, the selected GPU, NVDEC/NVENC driver entry points,
-PyNvVideoCodec, available VRAM, and free
-space plus write access on the selected filesystem. Use `--gpu-id` and
-`--disk-path` when the defaults do not describe the intended run.
+The command initializes CUDA and TensorRT and tests a small CV-CUDA allocation
+on the selected GPU. It checks the NVIDIA driver, NVDEC/NVENC entry points,
+PyNvVideoCodec, available VRAM, FFmpeg and ffprobe. For the container preflight,
+SDR and tonemap need `libx264` with `yuv420p`; HDR preservation needs `libx265`
+with `yuv420p10le`. Video encoding still uses NVENC.
+Use `--gpu-id` and `--disk-path` to select the GPU and output directory.
+For a new directory, `doctor` checks free space and write access at the nearest
+existing parent without creating anything.
 
 For HDR preservation, run `trtvideo doctor --hdr` (equivalent to
 `--hdr preserve`). It checks the CUDA driver bindings and NVRTC, then queries
@@ -371,7 +380,7 @@ compile a kernel, test a particular resolution, or process a frame. The default
 SDR check does not require either HDR profile or NVRTC. Both
 the native GPU installation and the published Docker images target Linux x86_64.
 
-If CUDA cannot select the requested device, the GPU, CUDA and VRAM checks all
+If CUDA cannot select the requested device, the GPU, CUDA, CV-CUDA and VRAM checks all
 fail. After selection they report independently: a failed memory query does
 not invalidate a detected GPU name or API version. Any failed required check
 still makes the command exit nonzero.
@@ -413,7 +422,8 @@ assets. Keep the root on a mounted host directory so it survives `--rm`;
 use a separate root for each GPU if switching between cards. Two demos cannot
 write to the same root concurrently; choose another `--root` or wait for the first.
 Demo checks the FP16 graph against the FP32 export, conversion settings and
-tool versions. A missing or stale preparation receipt triggers reconversion.
+tool versions. If the graph is damaged or its receipt is missing or stale,
+demo prepares and validates a new pair before replacing the cached files.
 The output video and report replace the previous pair only after validation.
 Demo reuses an engine only when the model, engine bytes, GPU UUID, CUDA
 runtime and TensorRT version match. Moving the same card to another visible
@@ -539,11 +549,10 @@ docker run --rm \
   --precision fp16
 ```
 
-`--precision fp16` performs a lightweight ONNX graph rewrite through
-`onnxconverter-common`: internal floating-point tensors are converted to FP16,
-while input/output tensors remain FP32. This is the preparation default,
-not a runtime restriction: static linear RGB engines can also use FP16 or
-mixed FP16/FP32 bindings. This step does not require a GPU.
+`--precision fp16` converts the graph to mixed FP16 with `onnxconverter-common`.
+The checkpoint export above keeps its FP32 input and output. For other ONNX
+models, each boundary retains its own original type (FP32 or FP16).
+Preparation checks the saved names, shapes and types without a GPU.
 If you already have a dynamic ONNX graph instead, see
 [how to prepare a fixed-size variant](docs/MODEL_CONTRACT.md#start-from-existing-onnx).
 
@@ -829,7 +838,8 @@ docker run --rm --gpus all \
 Progress is written to `stderr`, so `--json -` keeps `stdout` suitable for
 machine-readable JSON. Per-stage timings are collected separately with
 `trtvideo --profile` or `trtvideo --profile-json` and are not treated as the
-end-to-end benchmark.
+end-to-end benchmark. In a stage profile, `gpu_peak_mem_mb: null` means the
+peak was not measured, not zero. Use benchmark NVML samples for peak VRAM.
 
 See the [timing contract](benchmarks/methodology.md#timing-contract) for what
 counts toward FPS, and the [results checklist](benchmarks/GPU_RUNBOOK.md#results)
@@ -864,12 +874,13 @@ The internal benchmark image additionally provides:
 benchmark-trtvideo
 ```
 
-The standalone commands `export-onnx`, `prepare-onnx`, `build-engine`, and
-`prepare-compatibility-input` remain available for existing scripts. Both
-spellings run the same implementation. Prefer `--model-path` and `--output-dir`;
+The standalone aliases `build-engine` and `prepare-compatibility-input` work
+in both images. Use model-tools for `export-onnx` and `prepare-onnx`, whether
+standalone or as subcommands. Prefer `--model-path` and `--output-dir`;
 `--model_path` and `--output_dir` are retained as aliases. The model tools write
-progress and results to stdout, and errors and warnings to stderr. Check the
-exit code for success.
+progress and results to stdout, and errors and warnings to stderr. `--quiet`
+suppresses progress without disabling reports or errors. Check the exit code
+for success.
 
 Use `--help` to view all arguments:
 
