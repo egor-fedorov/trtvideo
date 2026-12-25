@@ -662,6 +662,9 @@ inference. Use MKV in that case.
 FFmpeg writes the final container to a temporary file next to the destination.
 Only after the staged media passes its checks does it atomically replace the
 requested path. A failure before that point leaves an existing output untouched.
+The standalone processing CLI handles `SIGTERM` (including a normal Docker stop)
+by unwinding the job and removing its temporary files. Allow time for cleanup:
+forced termination with `SIGKILL` can leave temporary files behind.
 Optional completion and profile reports are written afterwards; a reporting
 error does not roll back a finished video. A new video gets normal file permissions
 under the process umask; replacing a regular file preserves its read, write
@@ -681,10 +684,13 @@ frame timestamps.
 
 Finite files need not declare a frame count or container duration. For example,
 a timestamped Matroska file can be decoded to EOF using the last video packet's
-duration, even when the audio continues longer. The CLI rejects a skipped
-start or a premature end when decoded timestamps or counts conflict with
-source packets. A frame limit with a known next timestamp checks the requested
-prefix, not the unread tail. If the source bitrate is also unknown, pass
+duration, even when the audio continues longer. If NVDEC starts at a later
+keyframe in H.264 Matroska, the CLI retries from the first packet before
+processing any frames. For MP4 trimmed without re-encoding, packets marked
+for discard can help decode the first visible frame but do not count as
+displayed frames. A skipped start or premature end that still conflicts with
+source packets is an error. A frame limit with a known next timestamp checks
+the requested prefix, not the unread tail. If the source bitrate is also unknown, pass
 `--bitrate-mbps`.
 
 Models see the coded width and height, even for portrait videos stored as a

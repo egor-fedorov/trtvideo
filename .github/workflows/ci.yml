@@ -82,8 +82,23 @@ jobs:
       - name: Run unit tests
         run: make test-unit
 
-      - name: Run GPU-free integration tests
-        run: make test-integration
+      - name: Run GPU-free integration tests with FFmpeg 5.1 on Debian
+        run: |
+          docker run --rm trtvideo:dev ffmpeg -version | grep '^ffmpeg version 5\.1\.'
+          make test-integration
+
+      - name: Run media tests with FFmpeg 6.1 on Ubuntu
+        run: |
+          if [[ ! -x /usr/bin/ffmpeg ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          export PATH="/usr/bin:$PATH"
+          ffmpeg -version | grep '^ffmpeg version 6\.1\.'
+          ffprobe -version | grep '^ffprobe version 6\.1\.'
+          uv run --python 3.12 --frozen python -c \
+            'from trtvideo.video.output.preservation import has_display_rotation_option; assert has_display_rotation_option()'
+          uv run --python 3.12 --frozen python -m pytest -v -m docker tests/integration
 
       - name: Run CLI smoke tests
         run: make cli-smoke

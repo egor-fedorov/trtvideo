@@ -31,6 +31,24 @@ class CompilerUnavailable(ColorContractError):
         self.version = version
 
 
+def _ptx_arch(device_arch: int) -> str:
+    try:
+        from cuda.bindings import nvrtc as nv
+
+        result = nv.nvrtcGetSupportedArchs()
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise CompilerUnavailable(f"NVRTC unavailable: {exc}") from exc
+    (supported,) = _checked(result, "nvrtcGetSupportedArchs")
+    # The driver can JIT PTX for a newer GPU than the compiler knows about.
+    target = max((arch for arch in supported if arch <= device_arch), default=None)
+    if target is None:
+        raise CompilerUnavailable(
+            f"No compatible NVRTC PTX target for compute_{device_arch} (supported: {supported})",
+            "unsupported-target",
+        )
+    return f"compute_{target}"
+
+
 def _compile_error(
     program: nvrtc.nvrtcProgram, status: int, arch: str, source: str
 ) -> ColorContractError:
@@ -92,7 +110,10 @@ class KernelModule:
         self.stream = driver.CUstream(stream)
         self.functions: dict[str, driver.CUfunction] = {}
         (props,) = _checked(runtime.cudaGetDeviceProperties(device), "cudaGetDeviceProperties")
-        arch = f"{'sm' if cubin else 'compute'}_{props.major}{props.minor}"
+        if cubin:
+            arch = f"sm_{props.major}{props.minor}"
+        else:
+            arch = _ptx_arch(10 * props.major + props.minor)
         image, self.nvrtc_version = compile_module(source, arch, cubin=cubin)
         self.module: driver.CUmodule | None
         result = driver.cuModuleLoadData(image)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Generator, Iterator
-from contextlib import nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from fractions import Fraction
 from functools import partial
 from pathlib import Path
@@ -34,7 +34,7 @@ from trtvideo.video.hdr import HLG, HdrContract, hdr_contract
 from trtvideo.video.hevc_hdr import StaticHdr, inspect_hdr
 from trtvideo.video.metadata import VideoMetadata
 from trtvideo.video.nvcodec.bitrate import MAX_NVENC_BITRATE_BPS, auto_bitrate_from_source
-from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
+from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames, iter_sequential_frames
 from trtvideo.video.nvcodec.encoder import (
     NvencCbrContract,
     format_nvenc_fps,
@@ -56,6 +56,7 @@ from trtvideo.video.output.preservation import rotation_args
 from trtvideo.video.output.timed_track import TimedVideoTrack, remux_track
 from trtvideo.video.output.timeline import PacketTimeline
 from trtvideo.video.probe import (
+    SkippedVideoStart,
     VideoProbeError,
     last_frame_end,
     probe_video,
@@ -69,6 +70,17 @@ if TYPE_CHECKING:
     from PyNvVideoCodec import DecodedFrame, PyNvEncoder, ThreadedDecoder
 
     from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
+
+
+@contextmanager
+def _codec_errors(stage: str) -> Generator[None, None, None]:
+    import PyNvVideoCodec as nvc
+
+    try:
+        yield
+    except (nvc.PyNvVCException, nvc.PyNvVCExceptionUnsupported) as exc:
+        detail = " ".join(str(exc).partition("\nat /")[0].split()) or type(exc).__name__
+        raise PipelineError(f"{stage} failed: {detail}") from exc
 
 
 class NvcodecPipeline:
@@ -156,10 +168,11 @@ class NvcodecPipeline:
         if self._hdr:
             from trtvideo.video.nvcodec.capabilities import require_encoder, require_main10_decoder
 
-            require_main10_decoder(self.config.gpu_id, (info.width, info.height))
-            require_encoder(
-                self.config.gpu_id, self.config.codec, ten_bit=self._hdr.mode == "preserve"
-            )
+            with _codec_errors("HDR codec capability query"):
+                require_main10_decoder(self.config.gpu_id, (info.width, info.height))
+                require_encoder(
+                    self.config.gpu_id, self.config.codec, ten_bit=self._hdr.mode == "preserve"
+                )
             self._static_hdr = inspect_hdr(self.config.input_path, info.stream_side_data)
         else:
             check_sequence(self.config.input_path, info.codec_name)
@@ -252,9 +265,11 @@ class NvcodecPipeline:
                 )
 
             bitrate = self._resolve_bitrate(runtime)
-            self._setup_decoder()
+            with _codec_errors("NVDEC initialization"):
+                self._setup_decoder()
             self._lifecycle.mark_phase("decoder_initialized")
-            self._setup_encoder(bitrate)
+            with _codec_errors(f"NVENC initialization ({runtime.output_w}x{runtime.output_h})"):
+                self._setup_encoder(bitrate)
             self._lifecycle.mark_phase("encoder_initialized")
 
             if self._total_frames is None:
@@ -268,6 +283,7 @@ class NvcodecPipeline:
         wall_start = time.perf_counter()
         frames = self._decode_frames()
         with (
+            _codec_errors("NVDEC/NVENC frame processing"),
             self._nvtx.range("trtvideo.frame_loop"),
             self._profiler.capture(runtime.create_timing_event)
             if self._profiler
@@ -277,7 +293,7 @@ class NvcodecPipeline:
             self._run_frame_loop(frames, frame_times, frame_loop_started=wall_start)
         frame_loop_sec = time.perf_counter() - wall_start
         self._lifecycle.mark_phase("frame_loop_completed")
-        with self._nvtx.range("trtvideo.finalize"):
+        with _codec_errors("Video finalization"), self._nvtx.range("trtvideo.finalize"):
             self._finalize()
         self._lifecycle.mark_phase("pipeline_finalized")
         return frame_loop_sec, time.perf_counter() - wall_start
@@ -445,6 +461,39 @@ class NvcodecPipeline:
         )
 
     def _decode_frames(self) -> Generator[DecodedFrame, None, None]:
+        try:
+            yield from self._validated_frames(self._threaded_frames())
+            return
+        except SkippedVideoStart:
+            info = self._video_info()
+            if not (info.is_matroska and info.codec_name == "h264"):
+                raise
+
+        self._release_decoder()
+        self._log_verbose("NVDEC skipped the first Matroska GOP; retrying from packet zero")
+        runtime = self._runtime()
+        yield from self._validated_frames(
+            iter_sequential_frames(
+                self.config.input_path,
+                gpu_id=self.config.gpu_id,
+                stream=runtime.stream_handle,
+                synchronize=runtime.synchronize,
+            )
+        )
+
+    def _validated_frames(
+        self, frames: Generator[DecodedFrame, None, None]
+    ) -> Generator[DecodedFrame, None, None]:
+        with closing(frames):
+            first = next(frames, None)
+            if first is None:
+                return
+            validate_decoded_start(self.config.input_path, self._video_info(), first.getPTS())
+            yield first
+            del first
+            yield from frames
+
+    def _threaded_frames(self) -> Generator[DecodedFrame, None, None]:
         """Yield native surfaces while respecting ThreadedDecoder ownership."""
         runtime = self._runtime()
         decoder = self._decoder_instance()
@@ -484,8 +533,6 @@ class NvcodecPipeline:
                 timeline.set_end(pts)
                 break
             self._slot = timeline.submit(pts)
-            if frame_index == 0:
-                validate_decoded_start(self.config.input_path, self._video_info(), pts)
             started = time.perf_counter()
             self._process_frame(raw_frame)
             completed = time.perf_counter()
@@ -667,23 +714,14 @@ class NvcodecPipeline:
                     raise PipelineError(
                         "Final mux did not preserve Main10 color or static HDR metadata"
                     )
-            elif self._hdr and (
-                observed.codec_name != self.config.codec
-                or observed.pix_fmt != "yuv420p"
-                or (
-                    observed.color_range,
-                    observed.color_space,
-                    observed.color_transfer,
-                    observed.color_primaries,
-                )
-                != ("tv", "bt709", "bt709", "bt709")
-                or any(
+            else:
+                self._color_contract().verify_sdr_output(observed, self.config.codec)
+                if self._hdr and any(
                     item.get("side_data_type")
                     in {"Content light level metadata", "Mastering display metadata"}
                     for item in observed.stream_side_data
-                )
-            ):
-                raise PipelineError("Final mux did not produce limited-range 8-bit SDR BT.709")
+                ):
+                    raise PipelineError("Final mux retained HDR metadata after tonemapping")
         self._lifecycle.mark_phase("mux_completed")
 
     def _close_track(self) -> None:
@@ -693,6 +731,9 @@ class NvcodecPipeline:
 
     def _release_codecs(self) -> None:
         self._encoder = None
+        self._release_decoder()
+
+    def _release_decoder(self) -> None:
         decoder, self._decoder = self._decoder, None
         if decoder is not None:
             decoder.end()

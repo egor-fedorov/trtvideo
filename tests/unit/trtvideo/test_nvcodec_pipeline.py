@@ -76,6 +76,57 @@ def test_pipeline_import_without_site_packages():
     )
 
 
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_native_encoder_error_preserves_cause_and_existing_output(
+    tmp_path, monkeypatch, unsupported
+):
+    class CodecError(Exception):
+        pass
+
+    class Unsupported(Exception):
+        pass
+
+    config = ProcessConfig(
+        tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4", bitrate_mbps=1, quiet=True
+    )
+    config.engine_path.touch()
+    config.input_path.touch()
+    config.output_path.write_bytes(b"previous")
+    pipeline = nvcodec.NvcodecPipeline(config)
+    runtime = SimpleNamespace(input_w=320, input_h=192, output_w=320, output_h=192)
+    decoder = Mock()
+    failure = (Unsupported if unsupported else CodecError)(
+        "CreateEncoder : \nError code : 8\nat /project/src/encoder.cpp:42"
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "PyNvVideoCodec",
+        SimpleNamespace(
+            PyNvVCException=CodecError,
+            PyNvVCExceptionUnsupported=Unsupported,
+            ThreadedDecoder=Mock(return_value=decoder),
+            OutputColorType=Mock(),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "trtvideo.runtime.cvcuda_tensorrt",
+        SimpleNamespace(CvcudaTensorRTRuntime=Mock(return_value=runtime)),
+    )
+    monkeypatch.setattr(nvcodec, "probe_video", lambda path: replace(INFO, start_pts=0))
+    monkeypatch.setattr("trtvideo.video.output.transaction.preflight_output_container", Mock())
+    monkeypatch.setattr(pipeline, "_setup_encoder", Mock(side_effect=failure))
+    with pytest.raises(
+        PipelineError,
+        match=r"NVENC initialization \(320x192\) failed: CreateEncoder : Error code : 8$",
+    ) as raised:
+        pipeline.run()
+    assert raised.value.__cause__ is failure
+    decoder.end.assert_called_once_with()
+    assert config.output_path.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {config.engine_path, config.input_path, config.output_path}
+
+
 @pytest.mark.parametrize("source", ["video_bit_rate", "container_bit_rate"])
 def test_auto_bitrate_rejects_vbv_overflow_before_opening_codecs(tmp_path, monkeypatch, source):
     config = ProcessConfig(tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4")
@@ -186,6 +237,71 @@ def test_run_preserves_processing_error_and_existing_output_if_cleanup_fails(tmp
     track.close.assert_called_once_with()
     assert config.output_path.read_bytes() == b"previous"
     assert set(tmp_path.iterdir()) == {config.engine_path, config.input_path, config.output_path}
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("pix_fmt", "yuvj420p"),
+        ("codec_name", "hevc"),
+        ("color_range", "pc"),
+        ("color_space", "bt709"),
+        ("color_transfer", None),
+        ("color_primaries", "bt470bg"),
+    ],
+)
+def test_sdr_mux_mismatch_prevents_publication(tmp_path, monkeypatch, field, value):
+    config = ProcessConfig(
+        tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4", quiet=True
+    )
+    config.engine_path.touch()
+    config.input_path.touch()
+    config.output_path.write_bytes(b"previous")
+    pipeline = nvcodec.NvcodecPipeline(config)
+    tagged = replace(
+        INFO,
+        codec_name="h264",
+        start_pts=0,
+        chroma_location="center",
+        color_range="tv",
+        color_space="smpte170m",
+        color_primaries="smpte170m",
+        color_transfer="smpte170m",
+    )
+
+    def finalize(frame_times, engine_digest):
+        pipeline._runtime_engine = Mock(output_w=320, output_h=192)
+        pipeline._timeline = Mock(first=0, end=10)
+        pipeline._encoder = Mock()
+        pipeline._track = Mock()
+        pipeline._working_output().write_bytes(b"wrong tags")
+        pipeline._finalize()
+
+    monkeypatch.setattr(nvcodec, "probe_video", lambda path: tagged)
+    monkeypatch.setattr(nvcodec, "check_sequence", Mock())
+    monkeypatch.setattr("trtvideo.video.output.transaction.preflight_output_container", Mock())
+    monkeypatch.setattr(
+        nvcodec, "remux_track", Mock(return_value=replace(tagged, **{field: value}))
+    )
+    monkeypatch.setattr(pipeline, "_execute_pipeline", finalize)
+    with pytest.raises(PipelineError, match=f"Final mux reported {field}="):
+        pipeline.run()
+    assert config.output_path.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {config.engine_path, config.input_path, config.output_path}
+
+
+@pytest.mark.parametrize("fmt", ["yuv420p", "yuvj420p"])
+def test_sdr_mux_accepts_full_range_and_equivalent_primaries(fmt):
+    output = replace(
+        INFO,
+        codec_name="hevc",
+        pix_fmt=fmt,
+        color_range="pc",
+        color_space="bt709",
+        color_transfer="bt709",
+        color_primaries="ebu3213",
+    )
+    ColorTags("pc", "bt709", "bt709", "jedec-p22").verify_sdr_output(output, "hevc")
 
 
 @pytest.mark.parametrize("with_light", [False, True])

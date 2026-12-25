@@ -109,6 +109,37 @@ def make_timing_clip(path: Path, rate: str, offset: str, bframes: str, *, vfr: b
     _check_source(path, full=False)
 
 
+def make_multigop_clip(path: Path, duration: int, *options: str, full: bool = False) -> None:
+    """Keep x264 defaults unless a test needs a particular reordering window."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=s=320x192:r=24:d={duration}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=sample_rate=48000:duration={duration}",
+            "-vf",
+            _BT709 + (":range=full" if full else ":range=limited"),
+            "-c:v",
+            "libx264",
+            *options,
+            "-color_range",
+            "pc" if full else "tv",
+            "-c:a",
+            "aac",
+            path,
+        ],
+        check=True,
+    )
+    _check_source(path, full=full)
+
+
 def make_truncated_clips(root: Path) -> tuple[Path, Path]:
     """Keep the faststart index intact, cutting before and inside the ninth packet."""
     source = root / "intact.mp4"

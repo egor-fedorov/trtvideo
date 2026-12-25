@@ -4,6 +4,9 @@ from enum import Enum
 from trtvideo.runtime.buffers import CudaArray, CudaBufferProvider
 from trtvideo.video.nvcodec.encoder import NvencPacket
 
+class PyNvVCException(Exception): ...
+class PyNvVCExceptionUnsupported(Exception): ...
+
 class MEDIA_FORMAT(Enum):
     MP4 = ...
 
@@ -17,6 +20,7 @@ class PacketData:
 
 class PyNvDemuxer:
     def __iter__(self) -> Iterator[PacketData]: ...
+    def GetNvCodecId(self) -> cudaVideoCodec: ...
     def GetTimebaseNum(self) -> int: ...
     def GetTimebaseDen(self) -> int: ...
 
@@ -70,6 +74,18 @@ class DecodedFrame:
     decoder_stream_event: int
     def getPTS(self) -> int: ...
     def __dlpack__(self, stream: int | None = None) -> object: ...
+
+class PyNvDecoder:
+    def Decode(self, packet: PacketData, /) -> list[DecodedFrame]: ...
+
+def CreateDecoder(
+    *,
+    gpuid: int,
+    codec: cudaVideoCodec,
+    cudastream: int,
+    usedevicememory: bool,
+    outputColorType: OutputColorType,
+) -> PyNvDecoder: ...
 
 class ThreadedDecoder:
     def __init__(

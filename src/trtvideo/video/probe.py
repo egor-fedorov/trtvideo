@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
-from dataclasses import replace
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Any
 
 from trtvideo.video.geometry import DisplayGeometry
@@ -16,6 +19,10 @@ from trtvideo.video.metadata import ContainerMetadata, VideoMetadata, VideoTrack
 
 class VideoProbeError(RuntimeError):
     """Raised when FFprobe cannot produce valid primary-stream metadata."""
+
+
+class SkippedVideoStart(VideoProbeError):
+    """The first decoded surface is later than the first visible packet."""
 
 
 _MP4_FORMAT_TAGS = {"major_brand", "minor_version", "compatible_brands", "encoder"}
@@ -175,7 +182,7 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     formats = str(format_payload.get("format_name", "")).split(",")
     if "matroska" in formats or "webm" in formats:
         # FFprobe may infer this field from a longer audio track. Use video packets at EOF.
-        return replace(info, duration_ts=None)
+        return replace(info, duration_ts=None, is_matroska=True)
     if (
         Path(input_path).suffix.lower() == ".mp4"
         and "mp4" in formats
@@ -188,10 +195,7 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     return info
 
 
-def _probe_timing(
-    path: Path, section: str, *options: str, selector: str = "V:0"
-) -> list[dict[str, Any]]:
-    kind = "subtitle" if selector == "s" else "video"
+def _subtitle_packets(path: Path) -> list[dict[str, Any]]:
     try:
         result = subprocess.run(
             [
@@ -199,8 +203,9 @@ def _probe_timing(
                 "-v",
                 "error",
                 "-select_streams",
-                selector,
-                *options,
+                "s",
+                "-show_entries",
+                "packet=stream_index,pts,duration",
                 "-of",
                 "json",
                 str(path),
@@ -210,11 +215,11 @@ def _probe_timing(
         )
         # A partial MP4 can produce both valid JSON and demuxer errors with exit code zero.
         if result.returncode or result.stderr.strip():
-            raise VideoProbeError(f"Cannot verify {kind} packets: {result.stderr.strip()}")
+            raise VideoProbeError(f"Cannot verify subtitle packets: {result.stderr.strip()}")
         payload = json.loads(result.stdout)
     except (OSError, ValueError) as exc:
-        raise VideoProbeError(f"Cannot verify {kind} packets: {exc}") from exc
-    rows = payload.get(section) if isinstance(payload, dict) else None
+        raise VideoProbeError(f"Cannot verify subtitle packets: {exc}") from exc
+    rows = payload.get("packets") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise VideoProbeError("Invalid FFprobe timing data")
     return rows
@@ -223,11 +228,8 @@ def _probe_timing(
 def last_subtitle_end(path: Path, container: ContainerMetadata) -> Fraction | None:
     """Check all copied cues: a long overlapping cue need not be the last packet."""
     clocks = dict(container.subtitle_clocks)
-    packets = _probe_timing(
-        path, "packets", "-show_entries", "packet=stream_index,pts,duration", selector="s"
-    )
     latest = None
-    for packet in packets:
+    for packet in _subtitle_packets(path):
         index = packet.get("stream_index")
         base = clocks.get(index) if isinstance(index, int) else None
         pts, duration = packet.get("pts"), packet.get("duration")
@@ -248,28 +250,90 @@ def last_subtitle_end(path: Path, container: ContainerMetadata) -> Fraction | No
     return latest
 
 
-def _packet_times(path: Path, interval: str) -> dict[int, int | None]:
-    packets = _probe_timing(
-        path, "packets", "-read_intervals", interval, "-show_entries", "packet=pts,duration,flags"
-    )
-    times = {}
-    for packet in packets:
-        flags = packet.get("flags", "")
+@dataclass(slots=True)
+class _PacketTiming:
+    count: int = 0
+    first_pts: int | None = None
+    last_pts: int | None = None
+    last_duration: int | None = None
+
+
+def _read_packet_timing(lines: Iterable[str], limit: int | None) -> _PacketTiming:
+    timing = _PacketTiming()
+    for line in lines:
+        # Empty side-data sections can add a trailing comma and a blank line.
+        if not line.strip():
+            continue
+        timestamp, duration, flags = line.rstrip(",\n").split(",")
         if "C" in flags:
             raise VideoProbeError("Corrupt video packet")
-        pts = packet.get("pts")
-        if "D" not in flags and isinstance(pts, int):
-            times[pts] = _parse_optional_int(packet.get("duration"))
-    return times
+        if "D" in flags:
+            continue
+        timing.count += 1
+        if timestamp != "N/A":
+            pts = int(timestamp)
+            if timing.first_pts is None or pts < timing.first_pts:
+                timing.first_pts = pts
+            if timing.last_pts is None or pts >= timing.last_pts:
+                timing.last_pts = pts
+                timing.last_duration = _parse_optional_int(duration)
+        if timing.count == limit:
+            break
+    return timing
+
+
+def _video_packet_timing(
+    path: Path, *, interval: str | None = None, limit: int | None = None
+) -> _PacketTiming:
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "V:0",
+        *(["-read_intervals", interval] if interval else []),
+        "-show_entries",
+        "packet=pts,duration,flags:packet_side_data=",
+        "-of",
+        "csv=p=0",
+        str(path),
+    ]
+    try:
+        with (
+            TemporaryFile() as errors,
+            subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process,
+        ):
+            assert process.stdout is not None
+            try:
+                timing = _read_packet_timing(process.stdout, limit)
+                # Only a prefix probe may stop before ffprobe reaches EOF.
+                limited = timing.count == limit
+                if limited:
+                    process.kill()
+                status = process.wait()
+            except BaseException:
+                process.kill()
+                raise
+            errors.seek(0)
+            detail = errors.read(2048).decode(errors="replace").strip()
+            if status and not (limited and status == -signal.SIGKILL):
+                detail = detail or f"ffprobe exited with status {status}"
+            # A partial MP4 can produce valid packet rows and exit zero with demuxer errors.
+            if detail:
+                raise VideoProbeError(f"Cannot verify video packets: {detail}")
+            return timing
+    except (OSError, ValueError) as exc:
+        raise VideoProbeError(f"Cannot verify video packets: {exc}") from exc
 
 
 def _first_packet_pts(path: Path) -> int:
-    packets = _packet_times(path, "%+#16")
-    if not packets:
+    # Count the reorder window in visible packets, after any MP4 edit-list preroll.
+    first = _video_packet_timing(path, limit=16).first_pts
+    if first is None:
         raise VideoProbeError(
             "Input video has no presentation timestamps; use a timestamped container"
         )
-    return min(packets)
+    return first
 
 
 def validate_video_clock(path: Path, info: VideoMetadata) -> None:
@@ -284,7 +348,8 @@ def validate_decoded_start(path: Path, info: VideoMetadata, pts: int) -> None:
     if info.start_pts != pts:
         first = _first_packet_pts(path)
         if first != pts:
-            raise VideoProbeError(f"Decoder started at PTS {pts}, expected first video PTS {first}")
+            error = SkippedVideoStart if pts > first else VideoProbeError
+            raise error(f"Decoder started at PTS {pts}, expected first video PTS {first}")
 
 
 def last_frame_end(
@@ -297,28 +362,28 @@ def last_frame_end(
         if end > pts and info.nb_frames and info.nb_frames == decoded_frames:
             return end
 
-    # Read the last GOP by presentation timestamp, not packet decode order.
+    # A suspect count needs one full packet scan. Otherwise seek to the final GOP.
     assert info.time_base is not None
-    packets = _packet_times(path, f"{float(pts * info.time_base):.6f}%")
-    if not packets or max(packets) != pts:
+    check_count = (
+        decoded_frames is not None and info.nb_frames > 0 and info.nb_frames != decoded_frames
+    )
+    interval = None if check_count else f"{float(pts * info.time_base):.6f}%"
+    packets = _video_packet_timing(path, interval=interval)
+    if packets.last_pts != pts:
         raise VideoProbeError(f"Decoded EOF at PTS {pts} does not match the final video packet")
-    duration = packets[pts]
+    duration = packets.last_duration
     if duration is None:
         raise VideoProbeError(f"Cannot determine the duration of the last video frame at PTS {pts}")
     packet_end = pts + duration
-    if decoded_frames is not None and info.nb_frames and info.nb_frames != decoded_frames:
+    if check_count:
         if end is not None and packet_end != end:
             raise VideoProbeError(
                 f"Incomplete video: decoded {decoded_frames} frames ending at {packet_end}, "
                 f"header declares {info.nb_frames} frames ending at {end}"
             )
-        # Only a suspect frame count needs a whole-file packet count (no decoding).
-        video = _probe_timing(
-            path, "streams", "-count_packets", "-show_entries", "stream=nb_read_packets"
-        )
-        if (
-            len(video) != 1
-            or _parse_optional_int(video[0].get("nb_read_packets")) != decoded_frames
-        ):
-            raise VideoProbeError("Decoded frame count does not match the source video packets")
+        if packets.count != decoded_frames:
+            raise VideoProbeError(
+                f"Decoded frame count {decoded_frames} does not match "
+                f"{packets.count} visible video packets"
+            )
     return packet_end

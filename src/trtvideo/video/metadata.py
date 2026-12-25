@@ -85,3 +85,4 @@ class VideoMetadata:
     # Confirmed by the whole-container probe, never inferred from the video stream alone.
     mp4_copy_candidate: bool = False
     container: ContainerMetadata = ContainerMetadata()
+    is_matroska: bool = False

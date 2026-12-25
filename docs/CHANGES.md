@@ -77,6 +77,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
   converts to 100-nit SDR BT.709 before inference with an SDR model. Compatibility
   reports accept declared SDR-capable engines but do not validate HDR domains.
   The runtime checks the declared hash against the exact engine bytes it loads.
+  HDR kernels use the newest compatible NVRTC PTX target.
   The final container probe verifies HDR color. `trtvideo doctor --hdr [preserve|tonemap]`
   checks the driver bindings, NVRTC, Main10 decode and the selected mode's
   encoder on the requested GPU without making them SDR requirements.
@@ -135,6 +136,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
   NV12 and P016 geometry instead of guessing the UV plane offset.
 - SDR output now signals centered chroma to match the existing 2×2 averaging
   filter. SDR input accepts left, center or unspecified chroma positions.
+  The staged output must match the requested codec, pixel format and color tags.
 - Limited-range BT.709 SDR with dense FP32 model inputs and outputs now uses
   fused GPU color conversion when NVRTC supports the device. Other SDR modes
   continue to use CV-CUDA. No new dependency or command-line flag is required.
@@ -203,7 +205,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   for older caches; an unchanged verified resolution is not reconverted.
 - Video processing preserves source frame timestamps and audio sync on VFR
   inputs, including finite files without a declared frame count or duration
-  and runs limited by `--max-frames`. Final remux requires temporary disk space
+  and runs limited by `--max-frames`. H.264 Matroska retries a skipped first
+  GOP before inference. MP4 edit-list preroll does not count towards displayed
+  frames. Final remux requires temporary disk space
   for one additional compressed video track beside the output. If processing
   fails, the temporary track is closed without a trailer error masking the
   original failure or replacing an existing output. A limited run rejects
@@ -212,6 +216,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   comment are checked before publication; other global tags are best effort.
 - Atomically published videos respect normal file creation permissions and
   retain the permission bits of an existing regular output on replacement.
+  The processing CLI cleans up on `SIGTERM` and reports native codec failures
+  with their processing stage instead of a traceback.
 - Stage profiling reuses five CUDA events instead of retaining five per frame.
   The profile table and JSON report keep their existing timing and warmup rules.
 - Video processing and user-supplied compatibility inputs preserve quarter-turn
@@ -225,6 +231,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - `make test` and the test stage of `make check` show GPU-free test progress
   by file and report one total duration for the pytest session. The lightweight
   gate also tests ONNX precision detection and lints shell scripts with ShellCheck.
+  CI runs the media tests on both FFmpeg 5.1 and 6.1.
 - Both release runners check the live Git tag against the event commit on
   every attempt, including retries. GHCR promotion rechecks it after GPU
   acceptance. Missing or moved tags and ambiguous registry lookups stop the

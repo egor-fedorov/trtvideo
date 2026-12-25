@@ -60,7 +60,11 @@ FP16 weights and non-tensor value info). To run only the FFmpeg tests:
 make test-media-integration
 ```
 
-It creates a synthetic MKV with two audio tracks, a subtitle, chapters, global
+CI runs the media cases on both Debian with FFmpeg 5.1 (the checks image)
+and Ubuntu 24.04 with FFmpeg 6.1 (the production version family). This exercises
+both the legacy rotation path and the `-display_rotation` option.
+
+The suite creates a synthetic MKV with two audio tracks, a subtitle, chapters, global
 metadata, and an attachment. The test applies the shared output mapping,
 validates every preserved stream with `ffprobe`, and fully decodes video plus
 both audio tracks. A separate case confirms that MP4 preflight rejects source
@@ -247,6 +251,11 @@ outputs do not retain HDR signalling. To check for host staging, capture
 The opt-in end-to-end timestamp regression builds a small TensorRT engine and
 generates its own inputs. It checks every video PTS and copied audio packet,
 H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode.
+Multi-GOP H.264 Matroska and stream-copy trimmed MP4 tests also compare every
+output frame's luma to an independent software decode. They check the first
+GOP, delayed frames, edit-list preroll, audio packet hashes and timestamps.
+Where NVENC reports a minimum H.264 width above 128, the suite also checks
+that a 128-pixel input fails with a CLI diagnostic and no partial output.
 MP4 fixtures truncated at and inside a packet verify that premature EOF leaves
 an existing output intact, while an earlier cut with a known next PTS succeeds.
 Two finite Matroska fixtures omit the video frame count and stream duration;

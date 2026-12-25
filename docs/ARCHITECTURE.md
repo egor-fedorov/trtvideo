@@ -74,8 +74,8 @@ creates the only production orchestrator, `NvcodecPipeline`:
    then close the track. HDR light measurement, when required, opens a decoder
    for that finished track rather than keeping two decoder sessions alive.
    FFmpeg stream-copies the track with the source's non-video streams into the staged container.
-10. Probe the staged output and verify track properties and any applicable
-    geometry or HDR contract. After cleanup, atomically replace the destination.
+10. Probe the staged output and verify track properties, geometry and the
+    SDR or HDR contract. After cleanup, atomically replace the destination.
 11. Emit the final summary and any requested profile or completion report.
     These run after publication, not as prerequisites for it.
 
@@ -176,7 +176,12 @@ Both paths keep frames in device memory through NVENC. Only compressed packets
 are written to the private track. The CV-CUDA conversion path works as follows:
 
 1. `PyNvVideoCodec.ThreadedDecoder` decodes the compressed stream through NVDEC
-   and returns an NV12 surface in device memory.
+   and returns an NV12 surface in device memory. If the first PTS is confirmed
+   to be late for H.264 Matroska, the pipeline closes that session before
+   opening a sequential demuxer and decoder on the processing stream. It
+   checks the start again before submitting any frames, synchronizes before
+   surfaces can be reused and drains delayed frames at EOF. Other probe and
+   decode errors do not trigger this retry.
 2. CV-CUDA wraps the decoded surface through its CUDA buffer interface. A
    zero-copy NHWC view crops any pitch padding without copying the frame.
 3. `CvcudaFrameBuffers` and `CvcudaTensorRTRuntime` reuse preallocated RGB,
@@ -201,9 +206,11 @@ are written to the private track. The CV-CUDA conversion path works as follows:
    At EOF, a consistent count and video duration avoid another probe. Otherwise
    the last displayed packet is identified by PTS, not decode order. Matroska
    always uses the packet path because FFprobe may infer a video duration from
-   longer audio. A count mismatch requires corroborating packet count and timing;
-   conflicting evidence fails before publication. This is not a full integrity
-   scan of the input.
+   longer audio. A count mismatch triggers one streaming scan of the selected
+   video track to verify count and timing. Both the start and count checks
+   exclude discard packets, such as MP4 edit-list preroll, without removing
+   them from the decoder input. Conflicting evidence fails before publication.
+   This is not a full integrity scan of the input.
 9. Once the track is closed, FFmpeg aligns the enhanced video and the source
    non-video streams on the same timeline and stream-copies them into the
    staged container, with faststart for MP4/MOV.
@@ -317,10 +324,12 @@ range is rejected rather than silently rescaling the samples.
 For explicitly tagged PQ or HLG HEVC
 Main10, the user must select an HDR policy. In preserve mode, pitch-aware
 CUDA kernels unpack and pack MSB-aligned P010 directly on the TensorRT stream.
-The HDR processor loads NVRTC-compiled PTX and launches it through the existing
-`cuda.bindings.driver` API. It acquires the module after surface setup and
-releases it even if final synchronization reports an error.
-They resample chroma at its declared position and expose nonlinear BT.2020
+The HDR processor compiles PTX for the highest virtual architecture supported
+by NVRTC that does not exceed the device's compute capability. This lets the
+driver JIT the PTX on newer devices. SDR CUBIN compilation still targets the
+actual device. The HDR processor launches kernels through `cuda.bindings.driver`
+and releases the module even if final synchronization reports an error.
+The kernels resample chroma at its declared position and expose nonlinear BT.2020
 RGB to a matching model, without an 8-bit intermediate. The NVDEC producer
 event orders the read; NVENC consumes the output on the same stream.
 
@@ -351,8 +360,10 @@ HD/UHD and BT.601-compatible metadata for SD. On the CV-CUDA path, `AdvCvtColor`
 selected YUV matrix to full-range code values, so the pipeline explicitly
 expands limited-range NV12 before RGB conversion and compresses the generated
 NV12 before NVENC. Full-range input bypasses those range transforms. The output
-receives populated `color_range`, `color_space`, `color_transfer`, and
-`color_primaries` fields.
+must carry the expected `color_range`, `color_space`, `color_transfer`, and
+`color_primaries` fields. The final probe does not substitute input defaults
+for missing tags. Both `yuv420p` and `yuvj420p` can signal full-range output
+with explicit `pc` range.
 
 The two SDR paths use the same chroma filter. For left-sited input a luma
 pixel equidistant from two chroma samples uses the left one. This produces
@@ -423,6 +434,9 @@ The final container is built at a same-directory temporary path. A successful
 FFmpeg exit alone does not publish it: verification and pipeline cleanup must
 also succeed before `os.replace` exposes it. An error inside this transaction
 removes the staging file and leaves any previous destination untouched.
+The standalone processing command handles a default `SIGTERM` by exiting with
+status 143 through the same cleanup path. It does not roll back an already
+published file or install a handler for embedded calls with explicit arguments.
 
 ## Profiling And Benchmarking
 

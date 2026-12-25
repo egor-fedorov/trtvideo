@@ -199,6 +199,82 @@ def test_bad_header_count_alone_does_not_fail_intact_stream(tmp_path):
         last_frame_end(path, info, last, decoded_frames=24)
 
 
+@pytest.mark.parametrize("discarded,bframes", [(0, 0), (6, 0), (24, 0), (24, 3)])
+def test_mp4_edit_list_matches_displayed_frames(tmp_path, discarded, bframes):
+    source = tmp_path / "full.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x192:r=24:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=48000:duration=2",
+            "-c:v",
+            "libx264",
+            "-g",
+            "48",
+            "-sc_threshold",
+            "0",
+            "-bf",
+            str(bframes),
+            "-c:a",
+            "aac",
+            source,
+        ],
+        check=True,
+    )
+    path = source
+    if discarded:
+        path = tmp_path / "trim.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", str(discarded / 24), "-i", source, "-c", "copy", path],
+            check=True,
+        )
+
+    raw = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "V:0",
+            "-show_entries",
+            "packet=pts,flags:frame=pts",
+            "-of",
+            "json",
+            path,
+        ]
+    )
+    rows = json.loads(raw)["packets_and_frames"]
+    packets = [row for row in rows if row["type"] == "packet"]
+    visible = [packet["pts"] for packet in packets if "D" not in packet["flags"]]
+    pts = [row["pts"] for row in rows if row["type"] == "frame"]
+    info = probe_video(path)
+    assert info.nb_frames == len(packets) == 48
+    assert sorted(visible) == pts
+    if bframes:
+        assert visible != pts
+    expected = [Fraction(i, 24) for i in range(48 - discarded)]
+    assert [tick * info.time_base for tick in pts] == expected
+
+    # Force the packet check even when the stream header has the right start.
+    validate_decoded_start(path, replace(info, start_pts=None), pts[0])
+    with pytest.raises(VideoProbeError, match="expected first video PTS 0"):
+        validate_decoded_start(path, info, pts[1])
+    end = last_frame_end(path, info, pts[-1], decoded_frames=len(pts))
+    assert end * info.time_base == Fraction(len(pts), 24)
+    with pytest.raises(VideoProbeError, match="frame count"):
+        last_frame_end(path, info, pts[-1], decoded_frames=len(pts) - 1)
+    with pytest.raises(VideoProbeError, match="EOF"):
+        last_frame_end(path, info, pts[-2], decoded_frames=len(pts) - 1)
+
+
 def test_detects_missing_leading_gop_with_b_frames(tmp_path):
     path = tmp_path / "two-gops.mkv"
     _clip(path, "-bf", "3", "-g", "12", "-sc_threshold", "0")
