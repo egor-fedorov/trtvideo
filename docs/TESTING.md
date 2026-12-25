@@ -820,7 +820,7 @@ There is no scheduled cleanup or delete step in the release job.
 
 ### PyPI Publication
 
-Starting with the next stable public GitHub release, the same workflow builds
+Starting with v0.8.0, the stable GitHub release workflow builds
 the wheel and sdist once on a GitHub-hosted runner. The release tag must match
 `vMAJOR.MINOR.PATCH` and the project version. Both the GPU and PyPI jobs
 download the same Actions artifact by ID, verify its digest and require

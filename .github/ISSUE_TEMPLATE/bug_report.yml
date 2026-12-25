@@ -69,7 +69,7 @@ body:
     attributes:
       label: Installation method
       description: For Docker provide the image reference or digest; for native provide the installer, extra and Python version.
-      placeholder: "e.g. ghcr.io/egor-fedorov/trtvideo:v0.7.0 or uv checkout, gpu extra, Python 3.12"
+      placeholder: "e.g. ghcr.io/egor-fedorov/trtvideo:v0.8.0 or trtvideo[gpu]==0.8.0, Python 3.12"
     validations:
       required: true
 
