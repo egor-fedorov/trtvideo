@@ -459,6 +459,42 @@ long-run peak process VRAM and at most 100 ms median short-run overhead.
 For equal frame counts, paired FPS gain is
 `100 * (control_ns - fused_ns) / fused_ns`. Compute deltas, signs, medians
 and gate decisions from unrounded data. Round only for display.
+
+#### Within-host CUDA wait A/B
+
+Use the same dedicated host, Madrid clip and clean checkout as for the SDR
+test. Supply two distinct native 720p x2 engines and their adjacent
+`.engine.json` declarations. For example, with the SPAN engine from above:
+
+```bash
+uv run --locked --no-dev --extra gpu trtvideo build-engine \
+  models/benchmarks/realesrgan-x2plus/onnx/realesrgan_x2plus_720p_fp16.onnx \
+  -o artefacts/real-sdr.engine
+uv run --locked --no-dev --extra gpu --group benchmark \
+  python -m benchmarks.scripts.diagnostics.cuda_wait_ab \
+  --span-engine artefacts/span-sdr.engine --realesrgan-engine artefacts/real-sdr.engine \
+  --output-dir artefacts/cuda-wait-ab
+```
+
+The [wait protocol](../benchmarks/scripts/diagnostics/cuda_wait_ab.py) runs the
+processing CLI in fresh processes. It changes only `--cuda-wait`, not the
+SDR backend or the enqueue path. Leave `CUDA_LAUNCH_BLOCKING` unset. Both
+models run 17-frame smoke checks in both modes to prime a shared CUDA cache.
+Then four pairs per model alternate auto/blocking and blocking/auto, with
+1,000 frames for SPAN and 120 for RealESRGAN. CPU cores are child-tree user
+plus system seconds divided by process wall seconds, including startup and
+exit. The parent and post-exit FFmpeg checks are excluded.
+
+Each child must use fused BT.709 FP32 and return the expected scheduling bits
+from the current CUDA context. Require the same NVML coverage as above, full
+decode, valid SDR tags and timing, 12 Mbps within 10% on long runs and identical
+MP4 hashes per model and length. Retain all evidence locally. An invalid series
+exits 2 without a decision. A complete series writes `decision.json`: for each
+model require at least 0.2 logical cores saved by median paired difference,
+lower CPU use in at least three pairs, and at most 3% median paired FPS loss.
+Exit 0 means both models met those targets; exit 1 means at least one missed
+them. This evaluates the opt-in policy, not a change to the default or the
+published comparative results.
 These are engineering criteria for this workload, not significance tests.
 
 ## Quality Gate
