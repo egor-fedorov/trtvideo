@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from benchmarks.scripts.contracts.benchmark import CompetitorError
 from benchmarks.scripts.contracts.engine import (
     EngineContractError,
     locked_onnx_sha256,
@@ -18,7 +19,7 @@ from benchmarks.scripts.diagnostics.nsight_evidence import (
     require_standalone_sqlite,
     verify_nsight_evidence,
 )
-from benchmarks.scripts.runners.trtexec import build_trtexec_command
+from benchmarks.scripts.runners.trtexec import build_trtexec_command, verify_trtexec_timing
 from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json, sha256_file
 from benchmarks.scripts.runtime.nvml import sensor_error, valid_measured_sampling
 from benchmarks.scripts.runtime.suite import (
@@ -471,10 +472,11 @@ def _read_trtexec_run(
     _require(source.canonical(path) == str(expected), f"Aliased trtexec manifest: {expected}")
     manifest, digest = read_json_snapshot(path, error=DiagnosticPublicationError)
     artifacts = manifest.get("artifacts")
+    if not isinstance(artifacts, dict):
+        raise DiagnosticPublicationError(f"Missing trtexec artifacts: {path}")
     _require(
         is_integer(manifest.get("run_index"))
         and manifest["run_index"] == index
-        and isinstance(artifacts, dict)
         and artifacts.get("manifest") == str(expected),
         f"Wrong trtexec run identity: {path}",
     )
@@ -508,13 +510,32 @@ def _read_trtexec_run(
         and run["throughput_qps"] == qps,
         f"Invalid or inconsistent trtexec throughput: {path}",
     )
-    # Legacy processed_iterations echoed --iterations. Only a timing trace is an observation.
-    for key in ("processed_iterations", "timing_trace_queries"):
-        if key in metrics:
-            _require(
-                is_integer(metrics[key]) and metrics[key] == suite["parameters"]["frames"],
-                f"Inconsistent trtexec {key}: {path}",
-            )
+
+    def retained(key: str, filename: str) -> Path:
+        canonical = expected.parent / filename
+        raw = source.resolve(canonical)
+        _require(
+            source.canonical(raw) == str(canonical)
+            and artifacts.get(key, str(canonical)) == str(canonical),
+            f"Wrong trtexec {key} artifact: {path}",
+        )
+        return raw
+
+    try:
+        logs = []
+        for key in ("stdout", "stderr"):
+            raw = retained(key, f"trtexec.{key}.log")
+            if raw.is_file():
+                logs.append(raw.read_text(encoding="utf-8", errors="replace"))
+        verify_trtexec_timing(
+            metrics,
+            suite["parameters"],
+            metrics.get("process_wall_time_sec"),
+            times=retained("times", "trtexec.times.json"),
+            output="\n".join(logs).strip() or None,
+        )
+    except (CompetitorError, OSError, ValueError) as exc:
+        raise DiagnosticPublicationError(f"{exc}: {path}") from exc
     return manifest, digest
 
 
