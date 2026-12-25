@@ -37,10 +37,13 @@ class ProcessConfig:
     quiet: bool = False
     hdr_mode: HdrMode | None = None
     engine_manifest_path: Path | None = None
+    cuda_wait: Literal["auto", "blocking"] = "auto"
 
     def __post_init__(self) -> None:
         if self.gpu_id < 0:
             raise PipelineError("--gpu-id must be non-negative")
+        if self.cuda_wait not in ("auto", "blocking"):
+            raise PipelineError("--cuda-wait must be auto or blocking")
         if self.max_frames < 0:
             raise PipelineError("--max-frames must be non-negative")
         if self.warmup_frames < 0:

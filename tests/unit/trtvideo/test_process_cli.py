@@ -24,6 +24,7 @@ def test_parser_uses_single_gpu_resident_contract() -> None:
 
     assert parser.prog == "trtvideo"
     assert process_config_from_args(args).codec == "h264"
+    assert process_config_from_args(args).cuda_wait == "auto"
     assert args.bitrate_mbps is None
     assert args.result_json is None
     assert args.progress_jsonl is None
@@ -45,6 +46,8 @@ def test_cli_arguments_map_to_typed_process_config() -> None:
             "videos/input.mp4",
             "--max-frames",
             "12",
+            "--cuda-wait",
+            "blocking",
             "--profile-json",
             "artefacts/profile.json",
             "--result-json",
@@ -59,6 +62,7 @@ def test_cli_arguments_map_to_typed_process_config() -> None:
     assert str(config.engine_path) == "models/model.engine"
     assert str(config.output_path) == "videos/input_processed.mp4"
     assert config.max_frames == 12
+    assert config.cuda_wait == "blocking"
     assert str(config.profile_json_path) == "artefacts/profile.json"
     assert str(config.result_json_path) == "artefacts/result.json"
     assert str(config.progress_jsonl_path) == "artefacts/progress.jsonl"
@@ -82,6 +86,11 @@ def test_removed_backend_options_are_rejected(removed_option: str) -> None:
 def test_engine_is_required() -> None:
     with pytest.raises(SystemExit):
         build_parser().parse_args(["--input", "videos/input.mp4"])
+
+
+def test_invalid_wait_policy_is_rejected_before_loading_cuda() -> None:
+    with pytest.raises(SystemExit):
+        main(["--input", "in.mp4", "--engine", "model.engine", "--cuda-wait", "spin"])
 
 
 def test_profile_help_warns_about_serialized_non_throughput_measurement() -> None:
@@ -225,5 +234,6 @@ with (
         assert not result.stdout
     elif flag == "--result-json":
         assert json.loads(result.stdout)["status"] == "completed"
+        assert json.loads(result.stdout)["request"]["cuda_wait"] == "auto"
     else:
         assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["progress"]

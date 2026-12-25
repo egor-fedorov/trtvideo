@@ -57,6 +57,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
 
 ### Added
 
+- Added `trtvideo --cuda-wait blocking` to reduce CPU use during GPU waits
+  at a possible throughput cost. The default (`auto`) leaves CUDA scheduling
+  unchanged. Completion JSON records the requested policy in `request.cuda_wait`.
 - Added an opt-in [within-host SDR A/B check](TESTING.md#within-host-sdr-ab)
   with a versioned protocol and per-process NVML, backend and output evidence.
   It checks the destination and native packages up front, requires continuous

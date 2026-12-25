@@ -708,6 +708,12 @@ display rotation and non-square pixels without rotating the model input.
 Mirrored or arbitrary display transforms are rejected before GPU processing.
 With an older FFmpeg without `-display_rotation`, use MP4 or MOV for rotated clips.
 
+For background jobs, add `--cuda-wait blocking` to let the host thread sleep
+while waiting for the GPU. This can free CPU time at a small cost in FPS.
+Omit it or use `--cuda-wait auto` to leave CUDA scheduling unchanged.
+The option applies to video processing only, not engine building. Start a
+fresh process if another library has already activated the GPU context.
+
 Human status, interval progress, and the final summary are written to `stderr`.
 Progress uses the observed wall time for the latest frame-loop window rather
 than the asynchronous per-frame submission time:

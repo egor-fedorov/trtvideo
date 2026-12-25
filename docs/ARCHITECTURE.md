@@ -261,7 +261,14 @@ Blocking that thread reduced CPU use without removing the synchronization
 that protects decoder surfaces. The [wait-policy comparison](PERFORMANCE_LOG.md#2026-12-02---cuda-wait-policy-on-rtx-4060-ti)
 uses direct TensorRT enqueue in both arms; it is separate from the CUDA Graph
 replay experiment in [issue #9](https://github.com/egor-fedorov/trtvideo/issues/9).
-The CLI does not expose a wait-policy switch.
+The processing CLI leaves CUDA scheduling untouched by default
+(`--cuda-wait auto`). With `--cuda-wait blocking`, it sets only the scheduling
+bits of the selected device's primary context before HDR capability checks
+or TensorRT initialization. This policy is shared within the process, not
+scoped to one stream. An already active context with a different policy
+is an error; the pipeline never resets it. Neither mode changes enqueue
+order or decoder fences. The result JSON records the request, not a
+measurement of how long the thread slept.
 
 NVENC uses no B-frames. Rate control and GOP/IDR spacing use the positive
 rational `avg_frame_rate`, falling back to `r_frame_rate` only if necessary:

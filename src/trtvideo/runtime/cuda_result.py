@@ -1,16 +1,17 @@
-"""Interpret CUDA Runtime results without loading CUDA on the diagnostic host."""
+"""Interpret CUDA Runtime and Driver results without loading CUDA on the diagnostic host."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, overload
 
 if TYPE_CHECKING:
+    from cuda.bindings.driver import CUresult
     from cuda.bindings.runtime import cudaError_t
 
 
 @overload
 def checked_values[*Values](
-    result: tuple[cudaError_t, *Values], operation: str
+    result: tuple[cudaError_t | CUresult, *Values], operation: str
 ) -> tuple[*Values]: ...
 
 
@@ -19,7 +20,7 @@ def checked_values(result: cudaError_t, operation: str) -> tuple[()]: ...
 
 
 def checked_values[*Values](
-    result: tuple[cudaError_t, *Values] | cudaError_t | tuple[()], operation: str
+    result: tuple[cudaError_t | CUresult, *Values] | cudaError_t | tuple[()], operation: str
 ) -> tuple[*Values] | tuple[()]:
     values = result if isinstance(result, tuple) else (result,)
     if not values:
