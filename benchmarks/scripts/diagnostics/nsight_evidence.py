@@ -7,9 +7,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.contracts.benchmark import output_gop, video_timing_errors
 from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.contracts.repeatability import valid_fingerprints
 from benchmarks.scripts.runtime.io import sha256_file
+
+NSIGHT_WORKLOAD = ("liveaction_span_madrid", "liveaction-span-madrid-v1", "1080p")
+NSIGHT_FRAMES = 120
+NSIGHT_FPS = "24/1"
 
 
 def require_standalone_sqlite(path: Path, *, error: type[Exception] = ValueError) -> None:
@@ -36,7 +41,7 @@ def validated_frames(frames: object, validation: object) -> int:
     return frames
 
 
-def capture_frames(frames: object, validation: object, command: object) -> int:
+def capture_frames(frames: object, validation: object, command: object, *, fps: str) -> int:
     """Bind the byte-per-frame denominator to the invocation and decoded video."""
     count = validated_frames(frames, validation)
     if (
@@ -51,11 +56,23 @@ def capture_frames(frames: object, validation: object, command: object) -> int:
         raise ValueError("Nsight frames differ from --max-frames")
     assert isinstance(validation, dict)
     contract = validation.get("contract")
-    requested = contract.get("frames") if isinstance(contract, dict) else None
+    if not isinstance(contract, dict):
+        raise ValueError("Nsight frames lack a validation contract")
+    requested = contract.get("frames")
     if not is_integer(requested) or requested != count:
         raise ValueError("Nsight frames differ from the validation contract")
     if not valid_fingerprints(validation["observed"].get("luma_murmur3"), count):
         raise ValueError("Nsight frames lack matching luma fingerprints")
+    gop = output_gop(fps)
+    if (
+        contract.get("fps") != fps
+        or not is_integer(contract.get("gop_frames"))
+        or contract["gop_frames"] != gop
+    ):
+        raise ValueError("Nsight validation contract differs from the workload cadence")
+    errors = video_timing_errors(validation["observed"], frames=count, fps=fps, gop_frames=gop)
+    if errors:
+        raise ValueError(f"Nsight video timing differs from the workload: {errors}")
     return count
 
 
@@ -76,7 +93,12 @@ def verify_nsight_evidence(
     resolve: Callable[[str], Path],
     digest: Callable[[Path], str] = sha256_file,
 ) -> tuple[int, Path, Path]:
-    """Follow both capture-time digests, including when the archive has moved."""
+    """Verify the canonical workflow capture before reading either artifact."""
+    _, workload_id, variant = NSIGHT_WORKLOAD
+    if manifest.get("workload_id") != workload_id or manifest.get("variant") != variant:
+        raise ValueError("Wrong Nsight workload or variant")
+    if manifest.get("benchmark_contract_version") != 2:
+        raise ValueError("Wrong Nsight contract")
     if (
         manifest.get("document_type") != "nsight-diagnostic"
         or manifest.get("scope") != "diagnostic"
@@ -98,7 +120,10 @@ def verify_nsight_evidence(
         parameters.get("frames") if isinstance(parameters, dict) else None,
         profile.get("output_validation"),
         commands.get("profile") if isinstance(commands, dict) else None,
+        fps=NSIGHT_FPS,
     )
+    if frames != NSIGHT_FRAMES:
+        raise ValueError(f"Nsight frames must match the {NSIGHT_FRAMES}-frame workflow capture")
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict):
         raise ValueError("Nsight artifacts are missing")

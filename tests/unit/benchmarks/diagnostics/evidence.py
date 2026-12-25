@@ -7,6 +7,17 @@ from benchmarks.scripts.runtime.io import sha256_file, write_json
 from tests.unit.benchmarks.video_evidence import stage
 
 
+def shorten_capture(report: dict, *, adjust_timing: bool) -> None:
+    report["parameters"]["frames"] = 1
+    report["commands"]["profile"][-1] = "1"
+    validation = report["profile"]["output_validation"]
+    validation["contract"]["frames"] = 1
+    observed = validation["observed"]
+    observed.update(frame_count=1, packet_count=1, luma_murmur3=observed["luma_murmur3"][:1])
+    if adjust_timing:
+        observed.update(duration_sec=1 / 24, keyframe_count=1, keyframe_gaps_frames=[])
+
+
 def write_nsight_capture(root: Path, directory: Path) -> dict:
     paths = NsightPaths.create(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -14,7 +25,7 @@ def write_nsight_capture(root: Path, directory: Path) -> dict:
     if not paths.sqlite.exists():
         paths.sqlite.write_bytes(b"synthetic database")
     validation = stage(120)["validation"]
-    validation["contract"] = {"frames": 120}
+    validation["contract"] = {"frames": 120, "fps": "24/1", "gop_frames": 24}
     report = {
         "document_type": "nsight-diagnostic",
         "scope": "diagnostic",

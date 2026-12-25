@@ -16,6 +16,7 @@ from benchmarks.scripts.contracts.engine import (
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.diagnostics.nsight_evidence import (
+    NSIGHT_WORKLOAD,
     require_standalone_sqlite,
     verify_nsight_evidence,
 )
@@ -38,7 +39,6 @@ TRTEXEC_WORKLOADS = (
     ("liveaction_span_madrid", "SPAN", "liveaction-span-madrid-v1", "720p"),
     ("liveaction_span_madrid", "SPAN", "liveaction-span-madrid-v1", "1080p"),
 )
-NSIGHT_WORKLOAD = ("liveaction_span_madrid", "liveaction-span-madrid-v1", "1080p")
 REQUIRED_SQLITE_TABLES = {
     "CUPTI_ACTIVITY_KIND_KERNEL",
     "CUPTI_ACTIVITY_KIND_MEMCPY",
@@ -639,9 +639,6 @@ def _compact_nsight(
         CANONICAL_ROOT / "nsight" / f"{base}-{variant}" / "manifest.json"
     )
     manifest, manifest_sha = read_json_snapshot(manifest_path, error=DiagnosticPublicationError)
-    _require(manifest.get("workload_id") == workload_id, "Wrong Nsight workload")
-    _require(manifest.get("variant") == variant, "Wrong Nsight variant")
-    _require(manifest.get("benchmark_contract_version") == 2, "Wrong Nsight contract")
     try:
         frames, trace_path, sqlite_path = verify_nsight_evidence(
             manifest, directory=manifest_path.parent, resolve=source.resolve, digest=_digest

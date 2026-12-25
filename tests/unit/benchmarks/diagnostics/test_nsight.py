@@ -28,6 +28,7 @@ def manifest() -> dict:
     return {
         "id": "span-test",
         "clip": {
+            "fps": "24/1",
             "variants": [
                 {
                     "name": "1080p",
@@ -38,7 +39,7 @@ def manifest() -> dict:
                         "bitrate_mbps": 60,
                     },
                 }
-            ]
+            ],
         },
     }
 
@@ -176,7 +177,11 @@ def test_capture_pins_only_complete_standalone_evidence(tmp_path, monkeypatch, f
     paths = NsightPaths.create(Path(parsed.output_dir))
     workload = {**manifest(), "benchmark": {"contract_version": 2}}
     validation = stage(parsed.frames)["validation"]
-    validation["contract"] = {"frames": 1 if fault == "contract" else parsed.frames}
+    validation["contract"] = {
+        "frames": 1 if fault == "contract" else parsed.frames,
+        "fps": "24/1",
+        "gop_frames": 24,
+    }
     if fault == "luma":
         validation["observed"]["luma_murmur3"].pop()
     if fault == "packet_count":
@@ -221,6 +226,12 @@ def test_capture_pins_only_complete_standalone_evidence(tmp_path, monkeypatch, f
         assert code == 2 and report["status"] == "invalid" and report["errors"]
         if fault == "journal":
             assert Path(f"{paths.sqlite}-journal").read_bytes() == b"pending"
+
+
+def test_standalone_capture_allows_a_short_trace():
+    validation = stage(1)["validation"]
+    validation["contract"] = {"frames": 1, "fps": "24/1", "gop_frames": 24}
+    assert nsight.capture_frames(1, validation, ["trtvideo", "--max-frames", "1"], fps="24/1") == 1
 
 
 def test_capture_does_not_replace_an_existing_attempt(tmp_path):

@@ -207,10 +207,13 @@ Before `1.0.0`, use pragmatic semantic versioning:
   recheck winner quality against the workload. Export replays candidate
   selection, TAS execution profiles and exclusions, and round order. It
   checks process timing, video cadence, GPU telemetry, CPU and energy
-  accounting before computing statistics. Shared input or output failures
-  cannot disqualify an individual winner. Diagnostic export checks the
-  `trtexec` command and timing against retained logs and verifies Nsight
-  frame counts against the capture. Existing published snapshots remain readable,
+  accounting before computing statistics. Inference exclusions require
+  matching input digests for every frame and output errors reproduced from
+  workload thresholds. Shared failures cannot disqualify an individual winner.
+  Video cadence checks include the final GOP. Diagnostic export checks the
+  `trtexec` command and timing against retained logs. Resume and export
+  require a 120-frame Nsight capture with matching cadence before computing
+  per-frame metrics. Existing published snapshots remain readable,
   but incomplete raw evidence cannot be republished.
 - Benchmark preparation verifies each cached FP16 model against its FP32
   export, conversion settings and tool versions. Rerun asset preparation once

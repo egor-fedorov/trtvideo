@@ -778,7 +778,10 @@ execution. Profiler-affected FPS is never published. Collection records SHA-256
 for both the trace and standalone SQLite database. Resume and export verify
 these digests. The profile command's `--max-frames`, requested count, output
 contract, decoded frames, packets and luma fingerprint count must all agree
-before the frame count can be used as a denominator.
+before the frame count can be used as a denominator. The workflow and
+publisher also require the canonical 120 frames at 24 FPS and check duration
+and GOP spacing before opening SQLite. Shorter standalone traces are useful
+for local analysis but cannot replace the workflow capture.
 
 ## Environment Contract
 
