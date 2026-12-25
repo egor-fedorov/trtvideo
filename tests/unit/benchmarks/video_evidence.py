@@ -27,6 +27,14 @@ def stage(frames: int, *, bitrate: bool = False, variant: str = "1080p") -> dict
             "full_decode": True,
             "frame_count": True,
             "packet_count": True,
+            "video_stream_count": True,
+            "other_stream_count": True,
+            "first_packet_keyframe": True,
+            "pts_monotonic": True,
+            "dts_monotonic": True,
+            "fps": True,
+            "duration": True,
+            "keyframe_interval": True,
             "width": True,
             "height": True,
             **({"bitrate": True} if bitrate else {}),
@@ -38,6 +46,10 @@ def stage(frames: int, *, bitrate: bool = False, variant: str = "1080p") -> dict
             "height": 1440 if variant == "720p" else 2160,
             "luma_murmur3": ["a" * 32] * frames,
             "packet_count": frames,
+            "fps": "24/1",
+            "duration_sec": frames / 24,
+            "keyframe_count": math.ceil(frames / 24),
+            "keyframe_gaps_frames": [24] * ((frames - 1) // 24),
             "video_bitrate_bps": 60_000_000,
         },
     }
@@ -63,7 +75,9 @@ def cpu_usage(wall_sec: float, *, cores: float = 1, count: int = 16) -> dict[str
     ).as_dict()
 
 
-def telemetry(wall_sec: float = 1.0, *, frames: int = 1000) -> dict[str, Any]:
+def telemetry(
+    wall_sec: float = 1.0, *, frames: int = 1000, vram: float = 3000, limit: float = 350
+) -> dict[str, Any]:
     return {
         "valid": True,
         "errors": [],
@@ -77,8 +91,10 @@ def telemetry(wall_sec: float = 1.0, *, frames: int = 1000) -> dict[str, Any]:
             "graphics_count_limit": 0,
         },
         "utilization": {"average_gpu_percent": 90},
-        "memory": {"peak_delta_mib": 3000},
+        "temperature": {"start_c": 45, "peak_c": 50},
+        "memory": {"baseline_used_mib": 500, "peak_used_mib": 500 + vram, "peak_delta_mib": vram},
         "power": {
+            "limit_w": limit,
             "average_w": 240,
             "energy_j": 240 * wall_sec,
             "joules_per_frame": 240 * wall_sec / frames,

@@ -11,8 +11,8 @@ from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
     RunExpectation,
     RunIdentity,
+    VideoPolicy,
     artifact_path,
-    benchmark_output_size,
     execution_profile,
     load_json,
     validate_run_manifest,
@@ -282,7 +282,7 @@ def load_disqualifications(
 
 
 def _performance_run_fps(
-    manifest: dict[str, Any], *, policy: MeasurementPolicy, output_size: tuple[int, int]
+    manifest: dict[str, Any], *, policy: MeasurementPolicy, video_policy: VideoPolicy
 ) -> float:
     parameters = manifest["parameters"]
     expected_parameters = {
@@ -296,7 +296,7 @@ def _performance_run_fps(
     if changed:
         raise TuningEvidenceError("Performance run changed stage parameters: " + ", ".join(changed))
     return validate_video_measurement(
-        manifest, bitrate_validation=policy.bitrate_validation, output_size=output_size
+        manifest, bitrate_validation=policy.bitrate_validation, video_policy=video_policy
     )
 
 
@@ -310,7 +310,7 @@ def _validate_suite(
     contract_version: int,
     max_relative_spread: float,
     policy: MeasurementPolicy,
-    output_size: tuple[int, int],
+    video_policy: VideoPolicy,
     allow_unstable: bool = False,
 ) -> None:
     assessment.suite_path = source.canonical(suite_path)
@@ -392,7 +392,7 @@ def _validate_suite(
                     checksum_length=64,
                 )
             )
-            fps = _performance_run_fps(manifest, policy=policy, output_size=output_size)
+            fps = _performance_run_fps(manifest, policy=policy, video_policy=video_policy)
             if run.get("end_to_end_fps") != fps:
                 raise TuningEvidenceError("Performance suite run FPS differs from its raw manifest")
             values.append(fps)
@@ -637,7 +637,7 @@ def verify_unstable_confirmation(
         contract_version=workload["benchmark"]["contract_version"],
         variant=variant,
         max_relative_spread=policy.max_relative_spread,
-        output_size=benchmark_output_size(workload, variant),
+        video_policy=VideoPolicy.from_workload(workload, variant),
         allow_unstable=True,
     )
     if assessment.errors or not assessment.spread_exclusion:
@@ -659,7 +659,7 @@ def _validate_state_stage(
     sweep_dir: Path,
     source: EvidencePaths,
     policy: MeasurementPolicy,
-    output_size: tuple[int, int],
+    video_policy: VideoPolicy,
 ) -> list[CandidateAssessment]:
     assessments = []
     seen = set()
@@ -691,7 +691,7 @@ def _validate_state_stage(
             contract_version=contract_version,
             max_relative_spread=policy.max_relative_spread,
             policy=policy,
-            output_size=output_size,
+            video_policy=video_policy,
             allow_unstable=stage == "confirmation",
         )
         if assessment.median_fps != entry.get("median_fps"):
@@ -1110,7 +1110,7 @@ def _load_adaptive_assessments(
             contract_version=contract_version,
             sweep_dir=sweep_dir,
             source=source,
-            output_size=benchmark_output_size(workload, variant),
+            video_policy=VideoPolicy.from_workload(workload, variant),
             policy=contract.search.reconnaissance,
         )
         confirmation = _validate_state_stage(
@@ -1126,7 +1126,7 @@ def _load_adaptive_assessments(
             contract_version=contract_version,
             sweep_dir=sweep_dir,
             source=source,
-            output_size=benchmark_output_size(workload, variant),
+            video_policy=VideoPolicy.from_workload(workload, variant),
             policy=contract.search.confirmation,
         )
         _validate_completion(

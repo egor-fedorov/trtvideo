@@ -12,7 +12,7 @@ from benchmarks.scripts.contracts.manifest import ManifestContractError as Campa
 from benchmarks.scripts.contracts.manifest import (
     RunExpectation,
     RunIdentity,
-    benchmark_output_size,
+    VideoPolicy,
     extract_run_identity,
     sdr_conversion,
     validate_execution_profile,
@@ -209,7 +209,7 @@ def _validate_manifest(
     *,
     implementation: str,
     round_index: int,
-    output_size: tuple[int, int],
+    video_policy: VideoPolicy,
 ) -> RunIdentity:
     try:
         return validate_run_manifest(
@@ -217,7 +217,7 @@ def _validate_manifest(
             expectation=RunExpectation(
                 product=IMPLEMENTATIONS[implementation],
                 run_index=1,
-                canonical_output_size=output_size,
+                video_policy=video_policy,
             ),
         )
     except CampaignError as exc:
@@ -235,7 +235,7 @@ def _validate_common_contract(
     first_identity = extract_run_identity(first)
     workload_id = first_identity.workload_id
     variant = first_identity.variant
-    output_size = benchmark_output_size(workload, variant)
+    video_policy = VideoPolicy.from_workload(workload, variant)
     revision = first_identity.repository_revision
     encoder = first_identity.encoder
     input_sha = first_identity.input_sha256
@@ -257,7 +257,7 @@ def _validate_common_contract(
                 manifest,
                 implementation=implementation,
                 round_index=round_index,
-                output_size=output_size,
+                video_policy=video_policy,
             )
             if implementation == "trtvideo" and sdr_conversion(manifest) != conversion:
                 raise CampaignError(f"trtvideo round {round_index} changed SDR conversion")

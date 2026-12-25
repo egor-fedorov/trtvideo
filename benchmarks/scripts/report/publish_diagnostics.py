@@ -20,7 +20,7 @@ from benchmarks.scripts.diagnostics.nsight_evidence import (
 )
 from benchmarks.scripts.runners.trtexec import build_trtexec_command
 from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json, sha256_file
-from benchmarks.scripts.runtime.nvml import valid_measured_sampling
+from benchmarks.scripts.runtime.nvml import sensor_error, valid_measured_sampling
 from benchmarks.scripts.runtime.suite import (
     canonical_suite_errors,
     compute_suite_statistics,
@@ -31,8 +31,6 @@ from trtvideo.artifacts import write_atomic_text
 
 CANONICAL_ROOT = PurePosixPath("artefacts/benchmarks/diagnostics")
 DEFAULT_OUTPUT = Path("benchmarks/results/rtx-3090/diagnostics.json")
-# A sanity bound for the recorded sensor values. Thermal throttling is checked separately.
-MAX_TRTEXEC_TEMPERATURE_C = 125
 TRTEXEC_WORKLOADS = (
     ("realesrgan_x2plus_madrid", "RealESRGAN_x2plus", "realesrgan-x2plus-madrid-v1", "720p"),
     ("realesrgan_x2plus_madrid", "RealESRGAN_x2plus", "realesrgan-x2plus-madrid-v1", "1080p"),
@@ -447,22 +445,9 @@ def _trtexec_nvml(manifest: dict[str, Any], power_limit: float) -> dict[str, Any
         metrics.get("process_wall_time_sec"),
     ):
         raise DiagnosticPublicationError(f"Invalid trtexec NVML coverage: {path}")
-    power = nvml.get("power")
-    _require(
-        isinstance(power, dict)
-        and is_finite_number(power.get("limit_w"))
-        and power["limit_w"] == power_limit
-        and power.get("power_cap_observed") is ("sw_power_cap" in nvml["throttle_reasons"]),
-        f"Inconsistent trtexec GPU power limit or cap: {path}",
-    )
-    temperature = nvml.get("temperature")
-    _require(
-        isinstance(temperature, dict)
-        and is_integer(temperature.get("peak_c"))
-        and is_integer(temperature.get("start_c"))
-        and 0 <= temperature["start_c"] <= temperature["peak_c"] <= MAX_TRTEXEC_TEMPERATURE_C,
-        f"Invalid trtexec GPU temperature: {path}",
-    )
+    error = sensor_error(nvml, power_limit)
+    if error:
+        raise DiagnosticPublicationError(f"{error} for trtexec: {path}")
     return nvml
 
 

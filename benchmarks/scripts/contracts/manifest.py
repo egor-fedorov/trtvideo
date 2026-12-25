@@ -9,10 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE, VIDEO_FORMAT
+from benchmarks.scripts.contracts.benchmark import (
+    BITRATE_TOLERANCE,
+    VIDEO_FORMAT,
+    output_gop,
+    video_timing_errors,
+)
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_object
-from benchmarks.scripts.runtime.nvml import valid_measured_sampling
+from benchmarks.scripts.runtime.nvml import sensor_error, valid_measured_sampling
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
 
 PROFILE_PARAMETER_KEYS = (
@@ -233,7 +238,7 @@ class RunExpectation:
     execution_profile: dict[str, Any] | None = None
     require_reproducible: bool = True
     require_media_validation: bool = False
-    canonical_output_size: tuple[int, int] | None = None
+    video_policy: VideoPolicy | None = None
     require_workload_identity: bool = True
     require_warmup_frames: bool = True
     require_hardware_environment: bool = False
@@ -358,16 +363,29 @@ def validate_sdr_conversion(value: object) -> dict[str, str | None]:
     raise ManifestContractError("Invalid SDR conversion evidence")
 
 
-def benchmark_output_size(workload: dict[str, Any], variant: str) -> tuple[int, int]:
-    try:
-        output = find_clip_variant(workload, variant)["benchmark_output"]
-        return output["width"], output["height"]
-    except (WorkloadError, KeyError, TypeError) as exc:
-        raise ManifestContractError(f"Invalid workload output: {exc}") from exc
+@dataclass(frozen=True)
+class VideoPolicy:
+    width: int
+    height: int
+    fps: str
+    interval_ms: int
+
+    @classmethod
+    def from_workload(cls, workload: dict[str, Any], variant: str) -> VideoPolicy:
+        try:
+            output = find_clip_variant(workload, variant)["benchmark_output"]
+            return cls(
+                output["width"],
+                output["height"],
+                workload["clip"]["fps"],
+                workload["benchmark"]["nvml_sample_interval_ms"],
+            )
+        except (WorkloadError, KeyError, TypeError) as exc:
+            raise ManifestContractError(f"Invalid workload output: {exc}") from exc
 
 
 def _validate_video_stage(
-    stage: Any, *, name: str, frames: int, bitrate_bps: int | None, output_size: tuple[int, int]
+    stage: Any, *, name: str, frames: int, bitrate_bps: int | None, video_policy: VideoPolicy
 ) -> dict[str, Any]:
     if (
         not isinstance(stage, dict)
@@ -388,7 +406,20 @@ def _validate_video_stage(
     if (
         not isinstance(checks, dict)
         or not all(v is True for v in checks.values())
-        or not {"full_decode", "frame_count", "packet_count"} <= checks.keys()
+        or not {
+            "full_decode",
+            "frame_count",
+            "packet_count",
+            "video_stream_count",
+            "other_stream_count",
+            "first_packet_keyframe",
+            "pts_monotonic",
+            "dts_monotonic",
+            "fps",
+            "duration",
+            "keyframe_interval",
+        }
+        <= checks.keys()
         or not isinstance(observed, dict)
         or any(
             not is_integer(observed.get(key)) or observed[key] != frames
@@ -403,7 +434,12 @@ def _validate_video_stage(
             or (key == "has_b_frames" and not is_integer(observed[key]))
         ):
             raise ManifestContractError(f"{name} output {key} differs from the video contract")
-    for key, expected in zip(("width", "height"), output_size, strict=True):
+    timing = video_timing_errors(
+        observed, frames=frames, fps=video_policy.fps, gop_frames=output_gop(video_policy.fps)
+    )
+    if timing:
+        raise ManifestContractError(f"{name} media timing differs from workload: {timing}")
+    for key, expected in (("width", video_policy.width), ("height", video_policy.height)):
         if (
             checks.get(key) is not True
             or not is_integer(observed.get(key))
@@ -440,6 +476,8 @@ def _validate_resources(metrics: dict[str, Any]) -> None:
         (power, "average_w", None),
         (power, "energy_j", None),
         (power, "joules_per_frame", None),
+        (nvml.get("memory"), "baseline_used_mib", None),
+        (nvml.get("memory"), "peak_used_mib", None),
         (nvml.get("memory"), "peak_delta_mib", None),
     ):
         value = group.get(field) if isinstance(group, dict) else None
@@ -451,7 +489,9 @@ def _validate_resources(metrics: dict[str, Any]) -> None:
             raise ManifestContractError(f"Invalid measured resource: {field}")
     wall = metrics["wall_time_sec"]
     total = cpu["user_time_sec"] + cpu["system_time_sec"]
+    memory = nvml["memory"]
     for record, field, expected in (
+        (memory, "peak_delta_mib", max(0, memory["peak_used_mib"] - memory["baseline_used_mib"])),
         (cpu, "total_time_sec", total),
         (cpu, "average_cores", total / wall),
         (cpu, "capacity_percent", total / wall / available * 100),
@@ -463,7 +503,7 @@ def _validate_resources(metrics: dict[str, Any]) -> None:
 
 
 def validate_video_measurement(
-    manifest: dict[str, Any], *, bitrate_validation: bool, output_size: tuple[int, int]
+    manifest: dict[str, Any], *, bitrate_validation: bool, video_policy: VideoPolicy
 ) -> float:
     """Recheck a full video run before ranking or publishing cached results."""
     params = manifest["parameters"]
@@ -479,14 +519,14 @@ def validate_video_measurement(
         name="Warmup",
         frames=params["warmup_frames"],
         bitrate_bps=None,
-        output_size=output_size,
+        video_policy=video_policy,
     )
     measured = _validate_video_stage(
         manifest.get("measured"),
         name="Measured",
         frames=params["frames"],
         bitrate_bps=target,
-        output_size=output_size,
+        video_policy=video_policy,
     )
     output = measured.get("output")
     if (
@@ -515,7 +555,9 @@ def validate_video_measurement(
         or not math.isclose(fps, params["frames"] / wall, rel_tol=1e-12)
     ):
         raise ManifestContractError("Performance run FPS does not match its full-process wall time")
-    if not valid_measured_sampling(
+    if params.get(
+        "nvml_sample_interval_ms"
+    ) != video_policy.interval_ms or not valid_measured_sampling(
         metrics.get("nvml"),
         params.get("nvml_sample_interval_ms"),
         wall,
@@ -523,6 +565,12 @@ def validate_video_measurement(
         max_graphics_processes=params.get("max_graphics_processes", 0),
     ):
         raise ManifestContractError("Unverified NVML sampling or invalid throttle reasons")
+    gpu = manifest["environment"].get("gpu")
+    error = sensor_error(
+        metrics["nvml"], gpu.get("power_limit_w") if isinstance(gpu, dict) else None
+    )
+    if error:
+        raise ManifestContractError(error)
     _validate_resources(metrics)
     return params["frames"] / wall
 
@@ -575,8 +623,8 @@ def validate_run_manifest(
         require_warmup_frames=expectation.require_warmup_frames,
         require_hardware_environment=expectation.require_hardware_environment,
     )
-    if expectation.canonical_output_size is not None:
+    if expectation.video_policy is not None:
         validate_video_measurement(
-            manifest, bitrate_validation=True, output_size=expectation.canonical_output_size
+            manifest, bitrate_validation=True, video_policy=expectation.video_policy
         )
     return identity

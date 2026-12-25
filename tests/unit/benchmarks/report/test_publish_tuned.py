@@ -230,12 +230,7 @@ def performance_run(params, fps, variant):
             "total_sec": wall,
         },
         "cpu": cpu_usage(wall, cores=1.5, count=12),
-        "nvml": {
-            **telemetry(wall, frames=frames),
-            "temperature": {"peak_c": 50},
-            "utilization": {"average_gpu_percent": 90},
-            "memory": {"peak_delta_mib": 3000, "peak_used_mib": 3500},
-        },
+        "nvml": telemetry(wall, frames=frames),
     }
     return {
         "status": "valid",
@@ -1744,6 +1739,8 @@ def test_publication_rejects_internally_consistent_matrix_from_another_host(
                 path = tas_evidence.resolve(run_record)
                 run = json.loads(path.read_text())
                 run["environment"][component][field] = value
+                if field == "power_limit_w":
+                    run["measured"]["metrics"]["nvml"]["power"]["limit_w"] = value
                 write_json(path, run)
                 round_value["manifest_sha256"][name] = artifact(tas_evidence, path)["sha256"]
         write_json(campaign_path, campaign)
@@ -1898,6 +1895,13 @@ def test_publisher_replays_campaign_execution_with_fresh_hashes(tas_evidence, ch
         ("fps", "FPS does not match"),
         ("media", "media validation"),
         ("thermal", "invalid throttle"),
+        ("cadence", "media timing"),
+        ("duration", "media timing"),
+        ("gop", "keyframe_interval"),
+        ("vram", "peak_delta_mib"),
+        ("interval", "NVML sampling"),
+        ("temperature", "GPU temperature"),
+        ("power", "GPU power"),
         ("resources", "summary differs from verified runs"),
     ],
 )
@@ -1914,6 +1918,23 @@ def test_publisher_recomputes_complete_campaign_even_with_fresh_digests(
             run["measured"]["validation"]["valid"] = False
         elif field == "thermal":
             metrics["nvml"]["throttle_reasons"] = ["hw_thermal_slowdown"]
+        elif field == "cadence":
+            run["measured"]["validation"]["observed"]["fps"] = "60/1"
+        elif field == "duration":
+            run["measured"]["validation"]["observed"]["duration_sec"] = 1
+        elif field == "gop":
+            run["measured"]["validation"]["observed"].update(
+                keyframe_count=1, keyframe_gaps_frames=[]
+            )
+        elif field == "vram":
+            metrics["nvml"]["memory"]["peak_delta_mib"] = 9000
+        elif field == "interval":
+            run["parameters"]["nvml_sample_interval_ms"] = 10000
+            metrics["nvml"].update(max_sample_gap_ms=49000, sample_count=3)
+        elif field == "temperature":
+            metrics["nvml"]["temperature"]["peak_c"] = 999
+        elif field == "power":
+            metrics["nvml"]["power"]["limit_w"] = 275
         else:
             metrics["cpu"] = cpu_usage(metrics["wall_time_sec"], cores=2, count=12)
         write_json(path, run)

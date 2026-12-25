@@ -134,12 +134,11 @@ def _candidate_evidence(
                         "end_to_end_fps": fps,
                         "processed_frames": policy.measured_frames,
                         "wall_time_sec": policy.measured_frames / fps,
-                        "nvml": {
-                            **telemetry(
-                                policy.measured_frames / fps, frames=policy.measured_frames
-                            ),
-                            "memory": {"peak_delta_mib": peak_vram_mib},
-                        },
+                        "nvml": telemetry(
+                            policy.measured_frames / fps,
+                            frames=policy.measured_frames,
+                            vram=peak_vram_mib,
+                        ),
                         "cpu": cpu_usage(policy.measured_frames / fps, cores=cpu_cores, count=12),
                     },
                 },
@@ -505,7 +504,7 @@ def confirmation_evidence(tmp_path, request):
             {
                 "source": RepositoryEvidence(tmp_path),
                 "suite_path": suite_path,
-                "output_size": (3840, 2160),
+                "video_policy": rank.VideoPolicy.from_workload(workload, "1080p"),
                 "workload_id": workload["id"],
                 "variant": "1080p",
                 "contract_version": workload["benchmark"]["contract_version"],
@@ -918,6 +917,7 @@ def test_rank_rejects_environment_drift_between_search_stages(tmp_path: Path) ->
     ):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["environment"]["gpu"]["power_limit_w"] = 320.0
+        manifest["measured"]["metrics"]["nvml"]["power"]["limit_w"] = 320.0
         _write_json(manifest_path, manifest)
 
     with pytest.raises(TuningEvidenceError, match="CPU/GPU environment contract"):

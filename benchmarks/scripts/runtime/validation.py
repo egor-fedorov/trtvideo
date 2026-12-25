@@ -6,12 +6,15 @@ import json
 import math
 import subprocess
 from dataclasses import asdict, dataclass, replace
-from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any
 
-from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE, INCOMPLETE_MP4
+from benchmarks.scripts.contracts.benchmark import (
+    BITRATE_TOLERANCE,
+    INCOMPLETE_MP4,
+    video_timing_errors,
+)
 from benchmarks.scripts.contracts.repeatability import valid_fingerprints
 from trtvideo.video.fps import parse_stream_fps
 from trtvideo.video.inspection import (
@@ -238,12 +241,8 @@ def validate_output_probe(
             contract.has_b_frames,
         )
 
-    expected_fps = Fraction(contract.fps)
     rate = parse_stream_fps(stream)
     actual_fps = f"{rate.numerator}/{rate.denominator}" if rate is not None else None
-    checks["fps"] = rate == expected_fps
-    if not checks["fps"]:
-        errors.append(f"fps: expected {contract.fps!r}, got {actual_fps!r}")
 
     frame_count = probe.get("decoded_video_frames")
     _check_equal(checks, errors, "frame_count", frame_count, contract.frames)
@@ -252,17 +251,6 @@ def validate_output_probe(
     duration = _parse_float(stream.get("duration"))
     if duration is None:
         duration = _parse_float(probe.get("format", {}).get("duration"))
-    expected_duration = contract.frames / float(expected_fps)
-    duration_tolerance = 1.0 / float(expected_fps) + 1e-6
-    duration_matches = (
-        duration is not None and abs(duration - expected_duration) <= duration_tolerance
-    )
-    checks["duration"] = duration_matches
-    if not duration_matches:
-        errors.append(
-            f"duration: expected {expected_duration:.6f}s +/- {duration_tolerance:.6f}s, "
-            f"got {duration!r}"
-        )
 
     bad_pts_index = first_invalid_timestamp(packets, "pts")
     bad_dts_index = first_invalid_timestamp(packets, "dts")
@@ -287,21 +275,6 @@ def validate_output_probe(
         current - previous
         for previous, current in zip(keyframe_indices, keyframe_indices[1:], strict=False)
     ]
-    if contract.gop_frames is not None:
-        expected_keyframes = max(1, math.ceil(contract.frames / contract.gop_frames))
-        gop_matches = len(keyframe_indices) >= expected_keyframes and (
-            expected_keyframes == 1
-            or (
-                bool(keyframe_gaps)
-                and all(abs(gap - contract.gop_frames) <= 1 for gap in keyframe_gaps)
-            )
-        )
-        checks["keyframe_interval"] = gop_matches
-        if not gop_matches:
-            errors.append(
-                f"keyframe_interval: expected {contract.gop_frames} +/- 1 frames, "
-                f"got {keyframe_gaps!r}"
-            )
 
     stream_bitrate = _parse_int(stream.get("bit_rate"))
     container_bitrate = _parse_int(probe.get("format", {}).get("bit_rate"))
@@ -340,6 +313,13 @@ def validate_output_probe(
         "video_bitrate_bps": actual_bitrate,
         "bitrate_relative_delta": bitrate_delta,
     }
+    timing = video_timing_errors(
+        observed, frames=contract.frames, fps=contract.fps, gop_frames=contract.gop_frames
+    )
+    checks.update(fps="fps" not in timing, duration="duration" not in timing)
+    if contract.gop_frames is not None:
+        checks["keyframe_interval"] = "keyframe_interval" not in timing
+    errors.extend(f"{name}: {detail}" for name, detail in timing.items())
     return {
         "valid": not errors,
         "contract": asdict(contract),
