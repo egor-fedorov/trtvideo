@@ -166,17 +166,18 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     format_tags = format_payload.get("tags", {})
     if not isinstance(format_tags, dict):
         raise VideoProbeError("FFprobe format tags must be a JSON object")
+    formats = str(format_payload.get("format_name", "")).split(",")
     info = replace(
         _video_metadata(stream, container_bit_rate),
         container=_container_metadata(streams, format_tags),
+        is_mp4_family="mp4" in formats,
     )
-    formats = str(format_payload.get("format_name", "")).split(",")
     if "matroska" in formats or "webm" in formats:
         # FFprobe may infer this field from a longer audio track. Use video packets at EOF.
         return replace(info, duration_ts=None, is_matroska=True)
     if (
         Path(input_path).suffix.lower() == ".mp4"
-        and "mp4" in formats
+        and info.is_mp4_family
         and len(streams) == 1
         and payload.get("chapters") == []
         and format_tags.keys() <= _MP4_FORMAT_TAGS
@@ -244,6 +245,7 @@ def last_subtitle_end(path: Path, container: ContainerMetadata) -> Fraction | No
 @dataclass(slots=True)
 class _PacketTiming:
     count: int = 0
+    discarded: int = 0
     first_pts: int | None = None
     last_pts: int | None = None
     last_duration: int | None = None
@@ -259,6 +261,7 @@ def _read_packet_timing(lines: Iterable[str], limit: int | None) -> _PacketTimin
         if "C" in flags:
             raise VideoProbeError("Corrupt video packet")
         if "D" in flags:
+            timing.discarded += 1
             continue
         timing.count += 1
         if timestamp != "N/A":
@@ -366,15 +369,23 @@ def last_frame_end(
     if duration is None:
         raise VideoProbeError(f"Cannot determine the duration of the last video frame at PTS {pts}")
     packet_end = pts + duration
-    if check_count:
-        if end is not None and packet_end != end:
+    if check_count and packets.count != decoded_frames:
+        raise VideoProbeError(
+            f"Decoded frame count {decoded_frames} does not match "
+            f"{packets.count} visible video packets"
+        )
+    if check_count and end is not None and packet_end != end:
+        # A stream-copy edit can leave a fraction of a frame in the MP4 header.
+        # Trust the displayed end only if discard packets explain the entire count gap.
+        partial_edit = (
+            info.is_mp4_family
+            and packets.discarded > 0
+            and packets.count + packets.discarded == info.nb_frames
+            and 0 < end - packet_end < duration
+        )
+        if not partial_edit:
             raise VideoProbeError(
                 f"Incomplete video: decoded {decoded_frames} frames ending at {packet_end}, "
                 f"header declares {info.nb_frames} frames ending at {end}"
-            )
-        if packets.count != decoded_frames:
-            raise VideoProbeError(
-                f"Decoded frame count {decoded_frames} does not match "
-                f"{packets.count} visible video packets"
             )
     return packet_end

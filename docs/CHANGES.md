@@ -219,7 +219,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   inputs, including finite files without a declared frame count or duration
   and runs limited by `--max-frames`. H.264 Matroska retries a skipped first
   GOP before inference. MP4 edit-list preroll does not count towards displayed
-  frames. Final remux requires temporary disk space
+  frames. Stream-copy cuts of H.264 and HEVC MP4 files with B-frames no longer
+  fail at EOF when the edit list leaves a sub-frame remainder in the header.
+  Final remux requires temporary disk space
   for one additional compressed video track beside the output. If processing
   fails, the temporary track is closed without a trailer error masking the
   original failure or replacing an existing output. A limited run rejects

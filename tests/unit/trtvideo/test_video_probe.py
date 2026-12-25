@@ -166,7 +166,9 @@ def test_packet_copy_candidate_requires_confirmed_plain_mp4(
         "run",
         lambda *_a, **_kw: FakeCompletedProcess(0, json.dumps(payload)),
     )
-    assert video_probe.probe_video(path).mp4_copy_candidate is expected
+    info = video_probe.probe_video(path)
+    assert info.mp4_copy_candidate is expected
+    assert info.is_mp4_family is ("mp4" in payload["format"]["format_name"].split(","))
 
 
 def test_probe_video_raises_when_ffprobe_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,6 +368,57 @@ def test_suspect_count_checks_visible_packets_and_end_in_one_scan(monkeypatch):
     assert "-read_intervals" not in probe.call_args.args[0]
     process.kill.assert_not_called()
     process.wait.assert_called_once_with()
+
+
+@pytest.mark.parametrize("delta", [0, 1, 39])
+def test_mp4_preroll_uses_display_end_not_rounded_header(monkeypatch, delta):
+    rows = "-40,40,KD_\n0,40,___\n80,40,___\n40,15,___\n"
+    probe, _ = _mock_packet_probe(monkeypatch, rows)
+    info = VideoMetadata(
+        320,
+        192,
+        25,
+        "25/1",
+        4,
+        start_pts=0,
+        duration_ts=120 + delta,
+        time_base=Fraction(1, 1000),
+        is_mp4_family=True,
+    )
+    assert video_probe.last_frame_end(Path("clip"), info, 80, decoded_frames=3) == 120
+    probe.assert_called_once()
+    assert "-read_intervals" not in probe.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "mp4, declared, discarded, delta, decoded",
+    [
+        (True, 4, 1, -1, 3),  # Header ends before the visible stream.
+        (True, 4, 1, 40, 3),  # A whole frame is unaccounted for.
+        (True, 4, 0, 1, 3),
+        (True, 5, 1, 1, 3),  # Discard does not explain all missing packets.
+        (True, 4, 1, 1, 2),  # A visible frame was lost.
+        (False, 4, 1, 1, 3),
+    ],
+)
+def test_unexplained_end_mismatch_is_not_mp4_preroll(
+    monkeypatch, mp4, declared, discarded, delta, decoded
+):
+    rows = "-40,40,KD_\n" * discarded + "0,40,___\n80,40,___\n40,40,___\n"
+    _mock_packet_probe(monkeypatch, rows)
+    info = VideoMetadata(
+        320,
+        192,
+        25,
+        "25/1",
+        declared,
+        start_pts=0,
+        duration_ts=120 + delta,
+        time_base=Fraction(1, 1000),
+        is_mp4_family=mp4,
+    )
+    with pytest.raises(VideoProbeError, match="Incomplete video|frame count"):
+        video_probe.last_frame_end(Path("clip.mp4"), info, 80, decoded_frames=decoded)
 
 
 @pytest.mark.parametrize(

@@ -209,7 +209,11 @@ are written to the private track. The CV-CUDA conversion path works as follows:
    longer audio. A count mismatch triggers one streaming scan of the selected
    video track to verify count and timing. Both the start and count checks
    exclude discard packets, such as MP4 edit-list preroll, without removing
-   them from the decoder input. Conflicting evidence fails before publication.
+   them from the decoder input. A stream-copy cut can leave the MP4 header
+   slightly longer than the displayed video. Use the last visible packet's
+   end only when the excess is less than that packet's duration, discard
+   packets account for the entire count difference, and the visible packet
+   count and last PTS match the decoder. Conflicting evidence fails before publication.
    This is not a full integrity scan of the input.
 9. Once the track is closed, FFmpeg aligns the enhanced video and the source
    non-video streams on the same timeline and stream-copies them into the

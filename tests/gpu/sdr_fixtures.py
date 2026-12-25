@@ -9,10 +9,10 @@ from trtvideo.video.probe import probe_video
 _BT709 = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
 
 
-def _check_source(path: Path, *, full: bool) -> None:
+def _check_source(path: Path, *, full: bool, codec: str = "h264") -> None:
     info = probe_video(path)
     assert (info.codec_name, info.pix_fmt, info.color_range) == (
-        "h264",
+        codec,
         "yuvj420p" if full else "yuv420p",
         "pc" if full else "tv",
     ), info
@@ -109,8 +109,15 @@ def make_timing_clip(path: Path, rate: str, offset: str, bframes: str, *, vfr: b
     _check_source(path, full=False)
 
 
-def make_multigop_clip(path: Path, duration: int, *options: str, full: bool = False) -> None:
-    """Keep x264 defaults unless a test needs a particular reordering window."""
+def make_multigop_clip(
+    path: Path,
+    duration: int,
+    *options: str,
+    full: bool = False,
+    rate: str = "24",
+    hevc: bool = False,
+) -> None:
+    """Keep encoder defaults unless a test needs a particular reordering window."""
     subprocess.run(
         [
             "ffmpeg",
@@ -119,7 +126,7 @@ def make_multigop_clip(path: Path, duration: int, *options: str, full: bool = Fa
             "-f",
             "lavfi",
             "-i",
-            f"testsrc2=s=320x192:r=24:d={duration}",
+            f"testsrc2=s=320x192:r={rate}:d={duration}",
             "-f",
             "lavfi",
             "-i",
@@ -127,7 +134,8 @@ def make_multigop_clip(path: Path, duration: int, *options: str, full: bool = Fa
             "-vf",
             _BT709 + (":range=full" if full else ":range=limited"),
             "-c:v",
-            "libx264",
+            "libx265" if hevc else "libx264",
+            *(["-x265-params", "pools=1:frame-threads=1:log-level=error"] if hevc else []),
             *options,
             "-color_range",
             "pc" if full else "tv",
@@ -137,7 +145,19 @@ def make_multigop_clip(path: Path, duration: int, *options: str, full: bool = Fa
         ],
         check=True,
     )
-    _check_source(path, full=full)
+    _check_source(path, full=full, codec="hevc" if hevc else "h264")
+
+
+def make_trimmed_mp4(
+    path: Path, rate: str, start: str, *trim_options: str, hevc: bool = False
+) -> None:
+    """Stream-copy a cut inside a GOP using FFmpeg's default movie timescale."""
+    source = path.with_suffix(".source.mp4")
+    make_multigop_clip(source, 3, "-g", "90", "-bf", "3", rate=rate, hevc=hevc)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", start, "-i", source, *trim_options, "-c", "copy", path],
+        check=True,
+    )
 
 
 def make_truncated_clips(root: Path) -> tuple[Path, Path]:

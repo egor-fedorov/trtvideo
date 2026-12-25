@@ -265,6 +265,9 @@ H.264/HEVC, VFR and fractional CFR, nonzero start, frame limits and full decode.
 Multi-GOP H.264 Matroska and stream-copy trimmed MP4 tests also compare every
 output frame's luma to an independent software decode. They check the first
 GOP, delayed frames, edit-list preroll, audio packet hashes and timestamps.
+Trimmed H.264 and HEVC clips with B-frames exercise fractional frame rates
+and cuts between frames. Run these through EOF as well as with a frame limit:
+only EOF compares the last displayed packet with the stream duration.
 Where NVENC reports a minimum H.264 width above 128, the suite also checks
 that a 128-pixel input fails with a CLI diagnostic and no partial output.
 MP4 fixtures truncated at and inside a packet verify that premature EOF leaves
