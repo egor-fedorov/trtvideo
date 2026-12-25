@@ -1,10 +1,9 @@
 # Model Contract
 
-This page describes `main`. For the published `v0.7.0` images, use the
-[contract and commands at that tag](https://github.com/egor-fedorov/trtvideo/blob/v0.7.0/docs/MODEL_CONTRACT.md).
-That release uses TensorRT's `26.06-py3` base and standalone `build-engine`;
-`main` uses `26.11-py3` and also exposes it as `trtvideo build-engine`.
-The HDR declarations and processing modes below are not in `v0.7.0`.
+The v0.8.0 images use TensorRT's `26.11-py3` base. Rebuild engines and
+timing caches when upgrading from v0.7.0. If you still use the older images,
+follow the [v0.7.0 model contract](https://github.com/egor-fedorov/trtvideo/blob/v0.7.0/docs/MODEL_CONTRACT.md).
+
 Use the same image tag (or its digest) for every step of a
 compatibility report, including export, engine build, processing and resume.
 Do not combine a released image with artifacts prepared by a different checkout.

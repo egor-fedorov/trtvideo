@@ -36,13 +36,13 @@ also shows where throughput was at parity.
 
 Try the five-second demo from any writable directory on a Linux host with an
 NVIDIA driver and Docker GPU passthrough. No checkout or model preparation is
-needed. This command uses the published **v0.7.0** image:
+needed. Use the **v0.8.0** model-tools image:
 
 ```bash
 docker run --rm --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD:/work" --workdir /work \
-  ghcr.io/egor-fedorov/trtvideo-model-tools:v0.7.0 \
-  python3 -m trtvideo.cli.demo --root .demo
+  ghcr.io/egor-fedorov/trtvideo-model-tools:v0.8.0 \
+  trtvideo demo --root .demo
 ```
 
 The first run downloads the source clip and RealESRGAN weights, builds an
@@ -51,21 +51,20 @@ engine for your GPU, and upscales five seconds of video. Open
 reuse the downloads and engine. See [Demo Details](#demo-details) for the
 validation report and cache options.
 
-The [v0.7.0 release](https://github.com/egor-fedorov/trtvideo/blob/v0.7.0/README.md) uses the
-module command above, not the `trtvideo demo` subcommand. The rest of this
-README describes `main`: use `make demo` from a checkout. Build from `main`
-for HDR modes, source VFR timing, or preservation of display rotation and
-non-square pixels. For a Docker-free installation, see [native Linux with uv](#native-linux-with-uv).
+**Upgrading from v0.7.0?** Rebuild your TensorRT engines and timing caches
+for TensorRT 11.5 before processing your own videos. The demo manages its
+own cache. For the previous images, use the
+[v0.7.0 instructions](https://github.com/egor-fedorov/trtvideo/blob/v0.7.0/README.md).
 
 **Already have an engine?** Use the smaller production image for your own video:
 
 ```bash
-docker pull ghcr.io/egor-fedorov/trtvideo:v0.7.0
+docker pull ghcr.io/egor-fedorov/trtvideo:v0.8.0
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD:/work" \
   --workdir /work \
-  ghcr.io/egor-fedorov/trtvideo:v0.7.0 trtvideo \
+  ghcr.io/egor-fedorov/trtvideo:v0.8.0 trtvideo \
   --engine model.engine \
   --input input.mp4 \
   --output output.mp4
@@ -89,8 +88,32 @@ disk space for the unpacked environment and uv cache. Allow access to
 PyPI and NVIDIA's wheel server; the demo also uses the CPU PyTorch index and
 downloads the pinned assets.
 
-**Install from source.** v0.7.0 was a Docker release, not a PyPI release.
-From a fresh checkout, use the repository lock:
+**Install from PyPI.** For engine building and video processing without
+PyTorch, create a virtual environment in a new directory:
+
+```bash
+uv venv --python 3.12
+uv pip install --python .venv/bin/python 'trtvideo[gpu]==0.8.0'
+.venv/bin/trtvideo doctor
+```
+
+**Want to try the demo?** Install `demo` instead of `gpu` or add it to the
+same environment. It includes `gpu` and `export`. The CPU PyTorch builds are
+for model export only; video processing still runs on the GPU.
+
+```bash
+uv pip install --python .venv/bin/python --torch-backend cpu 'trtvideo[demo]==0.8.0'
+.venv/bin/trtvideo demo --root .demo-native
+```
+
+The video and validation report are in `.demo-native/output/demo_1440p.mp4`
+and `.demo-native/demo-result.json`. Use `[export]` for conversion only or
+`[gpu,export]` for both. If you use pip instead of uv for `demo` or `export`, first
+[install the pinned CPU builds of torch and torchvision](docs/TESTING.md#native-package)
+from the PyTorch CPU index, then install the desired extra from PyPI.
+
+**Install from source.** A checkout uses the repository lock and already
+selects the CPU PyTorch index:
 
 ```bash
 git clone https://github.com/egor-fedorov/trtvideo.git
@@ -98,19 +121,6 @@ cd trtvideo
 uv run --locked --no-dev --extra gpu trtvideo doctor
 uv run --locked --no-dev --extra demo trtvideo demo --root .demo-native
 ```
-
-The `gpu` extra does not install PyTorch. On Linux x86_64, `demo` combines
-`gpu` with `export`: model export uses CPU PyTorch, video processing uses the
-GPU. The checkout already selects the CPU index. Look for
-`.demo-native/output/demo_1440p.mp4` and `.demo-native/demo-result.json`.
-
-**Installing a locally built wheel?** Outside the checkout, set `wheel` to
-its absolute path. In a clean Python 3.12 environment, use
-`uv pip install --torch-backend cpu "${wheel}[demo]"`. With pip, first
-[install the pinned CPU builds of torch and torchvision](docs/TESTING.md#native-package)
-from the PyTorch CPU index, then run `python -m pip install "${wheel}[demo]"`
-using the normal package index. Use `[export]` for conversion only or
-`[gpu,export]` for both. PyPI alone does not supply these CPU builds.
 
 Use different engine, timing-cache and demo paths
 for native and Docker installs: the native TensorRT wheel is 11.5.0.63, not
@@ -847,7 +857,7 @@ for the artifacts required to publish a comparison.
 
 ## CLI Reference
 
-Production image commands on `main`:
+Production image commands:
 
 ```bash
 trtvideo
