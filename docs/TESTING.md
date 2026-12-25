@@ -145,12 +145,17 @@ For the native path, build the sdist and wheel with
 Run `bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist` on the native
 Linux GPU host. It installs the wheel with the `gpu` extra in a fresh Python
 3.12 venv outside the checkout, checks the installed doctor, builds a small
-static ONNX, processes eight frames and probes the resulting MP4. The same
+static ONNX and runs the same processing check as the production image. Each
+wait policy runs in its own CLI process with the same engine and 17-frame
+limit, crossing two decoder batch boundaries. The default must report
+`auto`, the opt-in must report `blocking`, and both must use fused BT.709
+FP32. The test probes each MP4 and compares packet timestamps and decoded
+frame hashes. It is not a CPU or throughput benchmark. The same
 venv must compile both packaged sources with NVRTC: `p010.cu` for the expected
 HDR peak and average, and `sdr_bt709.cu` for neutral limited-range black.
 The gate then adds `[demo]` (which includes `[export]`) to that same venv,
 checks CPU torch/torchvision and dependency consistency, and repeats the
-eight-frame native GPU test. Set
+native CLI check. Set
 `RUNNER_TEMP` to a directory on disk if `/tmp` is a small tmpfs.
 To test a candidate wheel like an end user, start in an unrelated directory
 and point `wheel` at the built file. Do not rely on the checkout's uv sources:

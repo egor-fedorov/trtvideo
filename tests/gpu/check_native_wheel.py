@@ -1,4 +1,4 @@
-"""Exercise the installed native GPU wheel, including its ONNX builder and muxer."""
+"""Exercise the native GPU wheel and the processing CLI shared with production."""
 
 import json
 import subprocess
@@ -15,6 +15,8 @@ from cuda.bindings import driver, runtime
 
 from trtvideo.video.nvcodec.hdr_kernels import HdrKernels
 from trtvideo.video.nvcodec.kernel_module import KernelModule
+
+FRAME_COUNT = 17  # Two decoder batches and one frame from the next batch.
 
 
 class NativeWheelTest(unittest.TestCase):
@@ -72,58 +74,97 @@ class NativeWheelTest(unittest.TestCase):
             work = Path(directory)
             write_model(work / "model.onnx", dynamic=False)
             write_input(work / "input.mp4")
-            for command in (
-                [scripts / "trtvideo", "doctor"],
+            subprocess.run([scripts / "trtvideo", "doctor"], check=True, cwd=work)
+            subprocess.run(
                 [scripts / "build-engine", "model.onnx", "--output", "model.engine"],
-                [
-                    scripts / "trtvideo",
-                    "--engine",
-                    "model.engine",
-                    "--input",
-                    "input.mp4",
-                    "--output",
-                    "output.mp4",
-                    "--max-frames",
-                    "8",
-                ],
-            ):
-                subprocess.run(command, check=True, cwd=work)
+                check=True,
+                cwd=work,
+            )
             manifest = json.loads((work / "model.engine.json").read_text())
             self.assertEqual(
                 manifest["gpu_uuid"], f"GPU-{UUID(bytes=string_at(uuid.getPtr(), 16))}"
             )
             self.assertGreater(manifest["cuda_version"], 0)
             self.assertRegex(manifest["gpu_compute_capability"], r"^\d+\.\d+$")
-            data = json.loads(
-                subprocess.check_output(
-                    [
-                        "ffprobe",
-                        "-v",
-                        "error",
-                        "-select_streams",
-                        "v:0",
-                        "-show_streams",
-                        "-show_packets",
-                        "-of",
-                        "json",
-                        "output.mp4",
-                    ],
-                    cwd=work,
-                )
+            # Each policy needs a fresh CUDA primary context. Omit the flag for the default.
+            auto = self._process(work, scripts / "trtvideo", "auto")
+            blocking = self._process(work, scripts / "trtvideo", "blocking")
+            self.assertEqual(auto, blocking)
+
+    def _process(self, work, cli, policy):
+        output = work / f"{policy}.mp4"
+        result = work / f"{policy}.json"
+        lifecycle = work / f"{policy}.lifecycle.json"
+        subprocess.run(
+            [
+                cli,
+                "--engine",
+                "model.engine",
+                "--input",
+                "input.mp4",
+                "--output",
+                output,
+                "--max-frames",
+                str(FRAME_COUNT),
+                "--result-json",
+                result,
+                "--benchmark-lifecycle-json",
+                lifecycle,
+                *(["--cuda-wait", policy] if policy != "auto" else []),
+            ],
+            check=True,
+            cwd=work,
+        )
+        self.assertEqual(json.loads(result.read_text())["request"]["cuda_wait"], policy)
+        conversion = json.loads(lifecycle.read_text())["sdr_conversion"]
+        self.assertEqual(conversion["backend"], "fused-bt709-fp32")
+        data = json.loads(
+            subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_streams",
+                    "-show_packets",
+                    "-of",
+                    "json",
+                    output,
+                ]
             )
-            (stream,) = data["streams"]
-            self.assertEqual(
-                (stream["width"], stream["height"], stream["codec_name"]), (320, 192, "h264")
-            )
-            self.assertEqual(stream["pix_fmt"], "yuv420p")
-            self.assertEqual(stream["color_range"], "tv")
-            for key in ("color_space", "color_transfer", "color_primaries"):
-                self.assertEqual(stream[key], "bt709")
-            self.assertGreater(int(stream["bit_rate"]), 0)
-            self.assertAlmostEqual(float(stream["duration"]), 8 / 24, places=5)
-            pts = [int(packet["pts"]) for packet in data["packets"]]
-            self.assertEqual(len(pts), 8)
-            self.assertEqual(pts, sorted(set(pts)))
+        )
+        (stream,) = data["streams"]
+        self.assertEqual(
+            (stream["width"], stream["height"], stream["codec_name"]), (320, 192, "h264")
+        )
+        self.assertEqual(stream["pix_fmt"], "yuv420p")
+        self.assertEqual(stream["color_range"], "tv")
+        for key in ("color_space", "color_transfer", "color_primaries"):
+            self.assertEqual(stream[key], "bt709")
+        self.assertGreater(int(stream["bit_rate"]), 0)
+        self.assertAlmostEqual(float(stream["duration"]), FRAME_COUNT / 24, places=5)
+        pts = [int(packet["pts"]) for packet in data["packets"]]
+        self.assertEqual(len(pts), FRAME_COUNT)
+        self.assertEqual(pts, sorted(set(pts)))
+        hashes = subprocess.check_output(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-xerror",
+                "-i",
+                output,
+                "-map",
+                "0:v:0",
+                "-f",
+                "framehash",
+                "-",
+            ]
+        )
+        frames = [line for line in hashes.splitlines() if not line.startswith(b"#")]
+        self.assertEqual(len(frames), FRAME_COUNT)
+        return pts, frames
 
 
 if __name__ == "__main__":
