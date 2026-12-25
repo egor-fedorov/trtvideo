@@ -10,6 +10,11 @@ from pathlib import Path
 from trtvideo.cli.export_onnx import missing_export_modules
 from trtvideo.demo import DemoError
 
+_INSTALL_HINT = (
+    "Install trtvideo[demo] with CPU PyTorch or use the "
+    "ghcr.io/egor-fedorov/trtvideo-model-tools image."
+)
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -32,22 +37,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.gpu_id < 0:
         parser.error("--gpu-id must be non-negative")
-    if (
-        os.environ.get("TRTVIDEO_IMAGE_VARIANT") == "production"
-        or missing_export_modules()
-        or find_spec("onnxconverter_common") is None
-    ):
-        print(
-            "Install trtvideo[demo] with CPU PyTorch or use the "
-            "ghcr.io/egor-fedorov/trtvideo-model-tools image.",
-            file=sys.stderr,
-        )
+    if os.environ.get("TRTVIDEO_IMAGE_VARIANT") == "production":
+        print(_INSTALL_HINT, file=sys.stderr)
         return 2
-
-    from trtvideo.demo.workflow import run_demo
-
     try:
+        missing = missing_export_modules()
+        for module in (
+            "onnxconverter_common",
+            "tensorrt",
+            "PyNvVideoCodec",
+            "cvcuda",
+            "cuda.bindings",
+        ):
+            if find_spec(module) is None:
+                missing.append(module)
+        if missing:
+            print(
+                f"Missing demo dependencies: {', '.join(missing)}. {_INSTALL_HINT}", file=sys.stderr
+            )
+            return 2
+
+        from trtvideo.demo.workflow import run_demo
+
         paths = run_demo(args.root, gpu_id=args.gpu_id, force=args.force)
+    except ImportError as exc:
+        print(f"Cannot load a demo dependency: {exc}. {_INSTALL_HINT}", file=sys.stderr)
+        return 2
     except (DemoError, OSError, ValueError) as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
         return 1

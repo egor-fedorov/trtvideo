@@ -37,8 +37,31 @@ def test_corrupt_cached_onnx_is_a_cache_miss(tmp_path):
     assert not demo_workflow._valid_onnx(graph, fp16=False)
 
 
-@pytest.mark.parametrize("change", ["source", "receipt", "output", "converter"])
-def test_demo_converts_only_stale_fp16_without_force(tmp_path, monkeypatch, change):
+@pytest.mark.parametrize(
+    "module", ["tensorrt", "PyNvVideoCodec", "cuda.bindings", "cvcuda", "onnxconverter_common"]
+)
+def test_missing_demo_runtime_fails_before_download(tmp_path, monkeypatch, capsys, module):
+    from trtvideo.cli import demo
+
+    def find_spec(name):
+        if name == module == "cuda.bindings":
+            raise ModuleNotFoundError("No module named 'cuda'")
+        return None if name == module else object()
+
+    monkeypatch.delenv("TRTVIDEO_IMAGE_VARIANT", raising=False)
+    monkeypatch.setattr(demo, "missing_export_modules", lambda: [])
+    monkeypatch.setattr(demo, "find_spec", find_spec)
+    monkeypatch.setattr(demo_workflow, "run_demo", lambda *a, **k: pytest.fail("download"))
+    assert demo.main(["--root", str(tmp_path / "demo")]) == 2
+    error = capsys.readouterr().err
+    assert "trtvideo[demo]" in error and "Traceback" not in error
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "change", ["source", "receipt", "output", "converter", "scale", "truncated", "force", "failed"]
+)
+def test_demo_recovers_its_own_fp16_cache(tmp_path, monkeypatch, change):
     import onnx
     from onnx import TensorProto, helper
 
@@ -69,38 +92,59 @@ def test_demo_converts_only_stale_fp16_without_force(tmp_path, monkeypatch, chan
         onnx.save(model, path)
 
     graph(paths.fp32_onnx)
-    converter = dict(policy_version=1, onnx="1", onnxconverter_common="1", keep_io_types=True)
-    monkeypatch.setattr(onnx_preparation, "current_fp16_converter", lambda: converter)
+    monkeypatch.setattr(onnx_preparation, "version", lambda _: "1.0")
     monkeypatch.setattr(demo_workflow, "_valid_export_conformance", lambda _: True)
     conversions = []
 
     def convert(command):
+        if command[2] == "trtvideo.cli.export_onnx":
+            assert change == "force"
+            return
         assert command[2] == "trtvideo.cli.prepare_onnx"
+        out = Path(command[command.index("--output-dir") + 1])
+        assert out != paths.onnx_dir
         identity = inspect_onnx_bundle(paths.fp32_onnx).identity()
         conversions.append(identity)
         with onnx_preparation.record_preparation(
             paths.fp32_onnx,
             identity,
-            paths.fp16_onnx,
+            out / paths.fp16_onnx.name,
             width=1280,
             height=720,
             scale=2,
             precision="fp16",
         ) as staged:
             graph(staged, fp16=True)
+        if change == "failed" and len(conversions) == 2:
+            (out / paths.fp16_onnx.name).write_bytes(b"partial")
 
     monkeypatch.setattr(demo_workflow, "_run", convert)
     demo_workflow._prepare_model(paths, force=False)
     demo_workflow._prepare_model(paths, force=False)
     assert len(conversions) == 1
+    receipt = onnx_preparation.preparation_path(paths.fp16_onnx)
     if change == "source":
         graph(paths.fp32_onnx, value=0.25)
     elif change == "receipt":
-        onnx_preparation.preparation_path(paths.fp16_onnx).unlink()
+        receipt.unlink()
     elif change == "output":
         graph(paths.fp16_onnx, fp16=True, value=0.25)
+    elif change == "converter":
+        old = json.loads(receipt.read_text())
+        old["converter"]["policy_version"] = 2
+        receipt.write_text(json.dumps(old))
+    elif change == "scale":
+        receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "scale": 1}))
     else:
-        converter["policy_version"] = 2
+        paths.fp16_onnx.write_bytes(paths.fp16_onnx.read_bytes()[:7])
+    if change == "failed":
+        before = {p: p.read_bytes() for p in paths.onnx_dir.iterdir()}
+        with pytest.raises(DemoError, match="failed validation"):
+            demo_workflow._prepare_model(paths, force=False)
+        assert {p: p.read_bytes() for p in paths.onnx_dir.iterdir()} == before
+        return
+    demo_workflow._prepare_model(paths, force=change == "force")
+    assert demo_workflow._valid_fp16_cache(paths)
     demo_workflow._prepare_model(paths, force=False)
     assert len(conversions) == 2
     assert (conversions[0] != conversions[1]) is (change == "source")
@@ -306,7 +350,9 @@ def test_demo_builds_engine_on_selected_gpu(tmp_path, monkeypatch, mask) -> None
     assert "--fresh-timing-cache" in commands[0]
 
 
-@pytest.mark.parametrize("change", [None, "gpu_uuid", "cuda_version", "tensorrt_version", "legacy"])
+@pytest.mark.parametrize(
+    "change", [None, "gpu_uuid", "cuda_version", "tensorrt_version", "legacy", "graph"]
+)
 def test_engine_cache_bound_to_device_not_ordinal(tmp_path, change):
     paths = DemoPaths.under(tmp_path)
     device = BuildDevice("GPU-A", "RTX", "8.9", 13050, "test")
@@ -322,8 +368,12 @@ def test_engine_cache_bound_to_device_not_ordinal(tmp_path, change):
     )
     if change == "legacy":
         record.pop("gpu_uuid")
+    elif change == "graph":
+        paths.fp16_onnx.write_bytes(b"new model after reconversion")
     elif change:
         record[change] = "other"
+    # A new receipt alone does not affect what TensorRT compiled.
+    Path(f"{paths.fp16_onnx}.prepare.json").write_text('{"converter":{"policy_version":3}}')
     paths.engine_manifest.write_text(json.dumps(record))
     assert demo_workflow._valid_engine_cache(paths, device) is (change is None)
 
