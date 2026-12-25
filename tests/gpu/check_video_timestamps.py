@@ -191,6 +191,39 @@ class VideoTimestampsTest(unittest.TestCase):
                     make_trimmed_mp4(source, rate, start, *options, hevc=hevc)
                     self._check_display_order(source, engine)
 
+    def test_unavailable_gpu_is_a_cli_error(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, engine, output = root / "in.mp4", root / "id.engine", root / "out.mp4"
+            make_multigop_clip(source, 1)
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            output.write_bytes(b"previous")
+            result = subprocess.run(
+                [
+                    "trtvideo",
+                    "--engine",
+                    engine,
+                    "--input",
+                    source,
+                    "--output",
+                    output,
+                    "--max-frames",
+                    "3",
+                    "--gpu-id",
+                    "99",
+                    "--quiet",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("ERROR: Cannot initialize GPU 99: cudaSetDevice failed", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(output.read_bytes(), b"previous")
+            self.assertEqual(set(root.iterdir()), {source, engine, output})
+
     def test_native_encoder_failure_is_a_cli_error(self):
         import PyNvVideoCodec as nvc
 

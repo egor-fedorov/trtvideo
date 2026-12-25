@@ -65,13 +65,17 @@ class CvcudaTensorRTRuntime:
         *,
         expected_sha256: str | None = None,
     ) -> None:
-        set_device(gpu_id)
+        try:
+            set_device(gpu_id)
+            self.gpu_name = device_name(gpu_id)
+        except RuntimeError as exc:
+            raise EngineLoadError(f"Cannot initialize GPU {gpu_id}: {exc}") from exc
+
         import cvcuda
 
         self.quiet = quiet
         self.log_stream = log_stream if log_stream is not None else sys.stderr
         self.gpu_id = gpu_id
-        self.gpu_name = device_name(gpu_id)
         self._trt_runtime = trt.Runtime(TRT_LOGGER)
         load_hint = (
             f"Failed to load engine {engine_path} on GPU {gpu_id} with TensorRT {trt.__version__}. "

@@ -268,6 +268,8 @@ GOP, delayed frames, edit-list preroll, audio packet hashes and timestamps.
 Trimmed H.264 and HEVC clips with B-frames exercise fractional frame rates
 and cuts between frames. Run these through EOF as well as with a frame limit:
 only EOF compares the last displayed packet with the stream duration.
+An unavailable CUDA device must produce a CLI error without replacing an
+existing video.
 Where NVENC reports a minimum H.264 width above 128, the suite also checks
 that a 128-pixel input fails with a CLI diagnostic and no partial output.
 MP4 fixtures truncated at and inside a packet verify that premature EOF leaves
