@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import importlib
 import os
+import resource
 import select
 import signal
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from importlib.metadata import PackageNotFoundError, version
 from itertools import pairwise
 from pathlib import Path
@@ -39,15 +41,20 @@ THRESHOLDS = {
     "max_median_cold_delta_ms": 100,
     "max_gap_ms": MAX_GAP_INTERVALS * INTERVAL_MS,
 }
-CHILD = f"""
+CHILD_SETUP = """
 import sys
 from pathlib import Path
 from trtvideo.video.nvcodec import sdr_processor
 print(Path(sdr_processor.__file__).resolve().relative_to(Path.cwd()), flush=True)
+"""
+CHILD = (
+    CHILD_SETUP
+    + f"""
 sdr_processor.FUSED_SDR_DEFAULT = sys.argv.pop(1) == {FUSED!r}
 from trtvideo.cli.main import main
 raise SystemExit(main())
 """
+)
 
 
 def plan() -> list[tuple[str, int, int, tuple[str, str]]]:
@@ -138,6 +145,9 @@ def measure(nv: ModuleType, gpu: Any, argv: list[str], work: Path, cache: Path) 
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "CUDA_CACHE_PATH": str(cache)}
     samples = []
     with (work / "module.txt").open("wb") as out, (work / "stderr.log").open("wb") as err:
+        # This runner waits for exactly one child between readings. Probe and
+        # validation subprocesses run outside this interval.
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
         start = time.perf_counter_ns()
         process = subprocess.Popen(
             argv, cwd=ROOT, env=env, stdout=out, stderr=err, start_new_session=True
@@ -155,6 +165,7 @@ def measure(nv: ModuleType, gpu: Any, argv: list[str], work: Path, cache: Path) 
                         raise TimeoutError(work)
             code = process.wait()
             wall = time.perf_counter_ns() - start
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
         finally:
             if process.poll() is None:
                 with suppress(ProcessLookupError):
@@ -166,8 +177,11 @@ def measure(nv: ModuleType, gpu: Any, argv: list[str], work: Path, cache: Path) 
     loaded = (work / "module.txt").read_text().strip()
     if loaded != MODULE.relative_to(ROOT).as_posix():
         raise ValueError(f"Unexpected SDR module: {loaded}")
+    cpu_sec = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
     return {
         "wall_ns": wall,
+        "cpu_sec": cpu_sec,
+        "cpu_cores": cpu_sec * 1e9 / wall,
         "module_path": loaded,
         "processor_sha256": sha256_file(MODULE),
         **telemetry(nv, samples, wall),
@@ -175,7 +189,15 @@ def measure(nv: ModuleType, gpu: Any, argv: list[str], work: Path, cache: Path) 
 
 
 def trial(
-    nv: ModuleType, gpu: Any, engine: Path, work: Path, cache: Path, backend: str, frames: int
+    nv: ModuleType,
+    gpu: Any,
+    engine: Path,
+    work: Path,
+    cache: Path,
+    backend: str,
+    frames: int,
+    *,
+    child_args: list[str] | None = None,
 ) -> dict[str, Any]:
     work.mkdir()
     cache.mkdir(exist_ok=True)
@@ -185,8 +207,7 @@ def trial(
         sys.executable,
         "-B",
         "-c",
-        CHILD,
-        backend,
+        *(child_args or [CHILD, backend]),
         "--engine",
         str(engine),
         "--input",
@@ -258,12 +279,13 @@ def decision(
     }
 
 
-def run(nv: ModuleType, engine: Path, dest: Path) -> bool:
-    dest = dest.resolve()
+@contextmanager
+def dedicated_gpu(nv: ModuleType, dest: Path) -> Generator[tuple[Any, dict[str, Any]], None, None]:
     check_destination(dest)
     packages = {}
     for name in (
         "tensorrt-cu13",
+        "cuda-bindings",
         "cvcuda-cu13",
         "nvidia-cuda-nvrtc",
         "PyNvVideoCodec",
@@ -278,34 +300,49 @@ def run(nv: ModuleType, engine: Path, dest: Path) -> bool:
             ) from exc
     nv.nvmlInit()
     try:
-        return run_series(nv, engine, dest, packages)
+        if nv.nvmlDeviceGetCount() != 1:
+            raise ValueError("Expected a single dedicated GPU")
+        gpu = nv.nvmlDeviceGetHandleByIndex(0)
+        if nv.nvmlDeviceGetComputeRunningProcesses(gpu) or nv.nvmlDeviceGetGraphicsRunningProcesses(
+            gpu
+        ):
+            raise ValueError("GPU is not dedicated")
+        yield (
+            gpu,
+            {
+                "interval_ms": INTERVAL_MS,
+                "require_identical_mp4_per_length": True,
+                "require_continuous_process_memory": True,
+                "gpu": nv.nvmlDeviceGetName(gpu),
+                "power_limit_mw": nv.nvmlDeviceGetPowerManagementLimit(gpu),
+                "driver": nv.nvmlSystemGetDriverVersion(),
+                "python": sys.version,
+                "ffmpeg": subprocess.check_output(["ffmpeg", "-version"], text=True).splitlines()[
+                    0
+                ],
+                "packages": packages,
+            },
+        )
     finally:
         nv.nvmlShutdown()
 
 
-def run_series(nv: ModuleType, engine: Path, dest: Path, packages: dict[str, str]) -> bool:
-    if nv.nvmlDeviceGetCount() != 1:
-        raise ValueError("Expected a single dedicated GPU")
-    gpu = nv.nvmlDeviceGetHandleByIndex(0)
-    if nv.nvmlDeviceGetComputeRunningProcesses(gpu) or nv.nvmlDeviceGetGraphicsRunningProcesses(
-        gpu
-    ):
-        raise ValueError("GPU is not dedicated")
+def run(nv: ModuleType, engine: Path, dest: Path) -> bool:
+    dest = dest.resolve()
+    with dedicated_gpu(nv, dest) as (gpu, environment):
+        return run_series(nv, gpu, engine, dest, environment)
+
+
+def run_series(
+    nv: ModuleType, gpu: Any, engine: Path, dest: Path, environment: dict[str, Any]
+) -> bool:
     identity = sources(engine)
     protocol = {
         **identity,
+        **environment,
         "plan": plan(),
         "thresholds": THRESHOLDS,
-        "interval_ms": INTERVAL_MS,
-        "require_identical_mp4_per_length": True,
         "require_lower_median_peak_process_vram": True,
-        "require_continuous_process_memory": True,
-        "gpu": nv.nvmlDeviceGetName(gpu),
-        "power_limit_mw": nv.nvmlDeviceGetPowerManagementLimit(gpu),
-        "driver": nv.nvmlSystemGetDriverVersion(),
-        "python": sys.version,
-        "ffmpeg": subprocess.check_output(["ffmpeg", "-version"], text=True).splitlines()[0],
-        "packages": packages,
     }
     dest.mkdir(parents=True)
     write_json(dest / "protocol.json", protocol)

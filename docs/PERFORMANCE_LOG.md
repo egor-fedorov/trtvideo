@@ -15,6 +15,39 @@ privacy rewrite. They remain immutable labels from the original measurement
 records but are not expected to resolve in the rewritten history. Current
 publication evidence must come from one clean post-rewrite revision.
 
+## 2026-12-25 - CUDA wait policy with fused SDR
+
+**Blocking reduced CPU use in all eight measured pairs, but only SPAN met
+the CPU savings target.** Keep `auto` as the default. The opt-in
+`--cuda-wait blocking` is useful for background jobs, not a way to increase
+throughput or a guarantee of freeing a full CPU core.
+
+| Madrid 720p model | Frames | Logical CPU cores, auto / blocking | End-to-end FPS, auto / blocking | Paired cores saved | Paired FPS change |
+|---|---:|---:|---:|---:|---:|
+| LiveAction SPAN 2x | 1,000 | 0.500 / 0.079 | 32.190 / 32.160 | 0.421 | -0.12% |
+| RealESRGAN x2plus | 120 | 1.031 / 0.904 | 3.108 / 3.105 | 0.128 | -0.10% |
+
+The [predefined test](TESTING.md#within-host-cuda-wait-ab) required **each**
+model to save at least 0.2 logical cores, reduce CPU in at least three of
+four pairs and lose at most 3% FPS. The series was valid but **below target**:
+RealESRGAN saved 0.127 to 0.128 cores per pair. The two policy columns are
+independent medians. The last two columns are medians of the four paired
+differences, calculated before rounding.
+
+On a dedicated RTX 4060 Ti (165 W) and i5-12400F, both policies used the
+native CLI, direct TensorRT enqueue and fused BT.709 FP32 conversion to
+produce 1440p H.264 at 12 Mbps. Each run started a fresh process. CPU is
+process-tree CPU time divided by spawn-to-exit wall time. The four 17-frame
+checks primed the cache and were excluded from the comparison. The CUDA
+context flags matched the requested policies. No foreign GPU work or
+disqualifying slowdown flags were sampled. All files passed full decode and
+timing checks and matched byte-for-byte per model and length.
+
+The earlier wait experiments preceded fused SDR. This test did not vary
+the conversion path or isolate the source of the remaining CPU use. It
+does not replace the published comparative results.
+[Run times, CPU seconds, telemetry and hashes](measurements/2026-12-25-rtx4060ti-cuda-wait.json).
+
 ## 2026-12-12 - Verify the engine bytes passed to TensorRT
 
 **Keep the single read for correctness, not a claimed speedup.** With an

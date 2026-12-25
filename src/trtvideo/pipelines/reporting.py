@@ -224,6 +224,7 @@ def write_process_result(
             "codec": config.codec,
         },
         "request": {
+            "cuda_wait": config.cuda_wait,
             "max_frames": config.max_frames or None,
             "warmup_frames": config.warmup_frames,
             "log_interval": config.log_interval,
