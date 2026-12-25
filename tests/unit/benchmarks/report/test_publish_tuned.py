@@ -1262,6 +1262,20 @@ def test_preflight_requires_evidence_from_the_excluded_profile(tas_evidence, var
         row = report["comparisons"][1]
         if failure == "inference":
             errors = [fail_first_output(row)]
+            capture = (
+                tas_evidence.resolve(profile["result"]["path"]).parent
+                / "tensor-quality/inference/tas/manifest.json"
+            )
+            value = json.loads(capture.read_text())
+            first = next(
+                item
+                for item in value["artifacts"]
+                if item["stage"] == "output" and item["frame_index"] == 0
+            )
+            first["sha256"] = "b" * 64
+            row["capture_manifest_sha256"] = artifact(tas_evidence, write_json(capture, value))[
+                "sha256"
+            ]
             del profile["evidence"]["product_output"]
         else:
             if failure == "redirected":
@@ -1502,7 +1516,11 @@ def promoted_selection(tas_evidence, *, defect="output"):
         capture = failed / "inference/tas/manifest.json"
         value = json.loads(capture.read_text())
         for item in value["artifacts"]:
-            if item["frame_index"] == 0 and (item["stage"] == "output" or defect == "input"):
+            if item["frame_index"] != 0:
+                continue
+            if item["stage"] == "output" and defect not in {"equal-output", "false-error"}:
+                item["sha256"] = "b" * 64
+            if item["stage"] == "input" and defect == "input":
                 item["sha256"] = "b" * 64
         row["capture_manifest_sha256"] = artifact(tas_evidence, write_json(capture, value))[
             "sha256"
@@ -1513,6 +1531,8 @@ def promoted_selection(tas_evidence, *, defect="output"):
         report.update(status="invalid", publishable=False, errors=[f"TheAnimeScripter: {reason}"])
         if defect == "passing":
             tensor["metrics"].update(rmse=0.001, psnr_db=60.0)
+        elif defect in {"false-error", "false-match"}:
+            tensor["metrics"]["sha256_equal"] = True
         elif defect == "missing":
             row["tensors"].pop()
         elif defect == "duplicate":
@@ -1538,6 +1558,9 @@ def promoted_selection(tas_evidence, *, defect="output"):
     ("defect", "expected"),
     [
         ("input", "canonical input tensor differs"),
+        ("equal-output", "output.*digest"),
+        ("false-error", "output.*digest"),
+        ("false-match", "output.*digest"),
         ("passing", "contradict metrics"),
         ("missing", "Incomplete tensor evidence"),
         ("duplicate", "duplicate tensor"),
@@ -1552,7 +1575,9 @@ def test_export_cannot_promote_a_slower_winner_for_a_shared_defect(tas_evidence,
         publish(tas_evidence)
 
 
-@pytest.mark.parametrize("defect", ["output", "input", "passing"])
+@pytest.mark.parametrize(
+    "defect", ["output", "input", "passing", "equal-output", "false-error", "false-match"]
+)
 def test_live_exclusion_needs_same_input_and_failed_output(tas_evidence, defect):
     directory, path = promoted_selection(tas_evidence, defect=defect)
     selection = json.loads((directory / "selection.json").read_text())

@@ -31,6 +31,7 @@ from benchmarks.scripts.quality.model_space import (
     CaptureManifest,
     TensorThresholds,
     evaluate_metrics,
+    output_matches_digests,
 )
 from benchmarks.scripts.quality.product_output import OutputEvidence, ProductOutputThresholds
 from benchmarks.scripts.runtime.environment import probe_hardware_environment, sha256_file
@@ -371,6 +372,15 @@ def _tensor_gate(
                 expected_errors: list[str] = []
             else:
                 expected_errors = evaluate_metrics(tensor["metrics"], thresholds)
+                _require(
+                    output_matches_digests(
+                        tensor["metrics"],
+                        reference_tensors[tensor_key],
+                        candidate_tensors[tensor_key],
+                    ),
+                    f"{implementation} output frame {tensor_key[1]} "
+                    "metrics contradict capture digests",
+                )
             _require(
                 tensor.get("errors") == expected_errors,
                 "Inference tensor errors contradict metrics",

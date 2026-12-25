@@ -454,6 +454,21 @@ def summarize_float32_tensor(
     }
 
 
+def output_matches_digests(
+    metrics: dict[str, Any], reference: TensorArtifact, candidate: TensorArtifact
+) -> bool:
+    """Check a scored output against its captures, allowing signed zeros to differ in bytes."""
+    same = reference.sha256 == candidate.sha256
+    if metrics.get("sha256_equal") is not same:
+        return False
+    # Identical non-finite output would implicate the reference as well.
+    return not same or (
+        metrics.get("finite") is True
+        and metrics.get("exact") is True
+        and metrics.get("mae", 0) == metrics.get("max_abs", 0) == 0
+    )
+
+
 def evaluate_metrics(
     metrics: dict[str, Any],
     thresholds: TensorThresholds,

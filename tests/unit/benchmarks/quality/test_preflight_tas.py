@@ -129,6 +129,7 @@ def _gate_files(
     tensor_dir = directory / "tensor-quality"
     reference = (tensor_controls or tensor_dir) / "production/trtvideo/manifest.json"
     captures: dict[tuple[str, str], Path] = {}
+    failed_output = {"inference": "tas", "equal-output": "tas", "vs-failure": "vstrt"}.get(mode)
     for stage, implementations in (
         ("production", preflight.PRODUCTS),
         ("inference", ("vstrt", "tas")),
@@ -155,6 +156,12 @@ def _gate_files(
             ):
                 shape = (3, 2, 2) if tensor_stage == "input" else (3, 4, 4)
                 contents = struct.pack("<f", 0.5) * math.prod(shape)
+                if (
+                    tensor_stage == "output"
+                    and implementation == failed_output
+                    and mode != "equal-output"
+                ):
+                    contents = struct.pack("<f", 0.4) * math.prod(shape)
                 if (
                     mode == "canonical"
                     and implementation == "tas"
@@ -215,16 +222,22 @@ def _gate_files(
             errors = []
             tensors = []
             for tensor_stage in ("input", "output"):
-                metrics = {"finite": True, "exact": True, "p99_abs": 0, "rmse": 0, "psnr_db": None}
+                metrics = {
+                    "finite": True,
+                    "exact": True,
+                    "sha256_equal": True,
+                    "p99_abs": 0,
+                    "rmse": 0,
+                    "psnr_db": None,
+                }
                 if (
                     not preprocessing
                     and tensor_stage == "output"
-                    and (
-                        (implementation == "tas" and mode == "inference")
-                        or (implementation == "vstrt" and mode == "vs-failure")
-                    )
+                    and implementation == failed_output
                 ):
-                    metrics.update(exact=False, p99_abs=0.2, rmse=0.1, psnr_db=20)
+                    metrics.update(
+                        exact=False, sha256_equal=False, p99_abs=0.1, rmse=0.1, psnr_db=20
+                    )
                 tensor_errors = evaluate_metrics(metrics, thresholds)
                 errors.extend(f"{tensor_stage} frame 0: {error}" for error in tensor_errors)
                 tensors.append(
@@ -282,7 +295,7 @@ def _gate_files(
                 "thresholds": {"output": thresholds.as_dict()},
             },
         )
-    if mode in {"inference", "vs-failure", "canonical"}:
+    if mode in {"inference", "vs-failure", "canonical", "equal-output"}:
         return 2
     product_dir = directory / "product-output"
     comparisons = []
@@ -594,6 +607,7 @@ def test_legacy_self_contained_report_verifies_without_shared_controls(context):
     [
         ("thermal", "sw_thermal_slowdown"),
         ("canonical", "Shared-input tensor"),
+        ("equal-output", "output.*digest"),
         ("vs-failure", "vs-mlrt inference"),
     ],
 )
