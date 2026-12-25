@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Generator, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from fractions import Fraction
 from functools import partial
 from pathlib import Path
@@ -34,7 +34,7 @@ from trtvideo.video.hdr import HLG, HdrContract, hdr_contract
 from trtvideo.video.hevc_hdr import StaticHdr, inspect_hdr
 from trtvideo.video.metadata import VideoMetadata
 from trtvideo.video.nvcodec.bitrate import MAX_NVENC_BITRATE_BPS, auto_bitrate_from_source
-from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames
+from trtvideo.video.nvcodec.decoder import iter_locked_decode_frames, iter_sequential_frames
 from trtvideo.video.nvcodec.encoder import (
     NvencCbrContract,
     format_nvenc_fps,
@@ -56,6 +56,7 @@ from trtvideo.video.output.preservation import rotation_args
 from trtvideo.video.output.timed_track import TimedVideoTrack, remux_track
 from trtvideo.video.output.timeline import PacketTimeline
 from trtvideo.video.probe import (
+    SkippedVideoStart,
     VideoProbeError,
     last_frame_end,
     probe_video,
@@ -460,6 +461,39 @@ class NvcodecPipeline:
         )
 
     def _decode_frames(self) -> Generator[DecodedFrame, None, None]:
+        try:
+            yield from self._validated_frames(self._threaded_frames())
+            return
+        except SkippedVideoStart:
+            info = self._video_info()
+            if not (info.is_matroska and info.codec_name == "h264"):
+                raise
+
+        self._release_decoder()
+        self._log_verbose("NVDEC skipped the first Matroska GOP; retrying from packet zero")
+        runtime = self._runtime()
+        yield from self._validated_frames(
+            iter_sequential_frames(
+                self.config.input_path,
+                gpu_id=self.config.gpu_id,
+                stream=runtime.stream_handle,
+                synchronize=runtime.synchronize,
+            )
+        )
+
+    def _validated_frames(
+        self, frames: Generator[DecodedFrame, None, None]
+    ) -> Generator[DecodedFrame, None, None]:
+        with closing(frames):
+            first = next(frames, None)
+            if first is None:
+                return
+            validate_decoded_start(self.config.input_path, self._video_info(), first.getPTS())
+            yield first
+            del first
+            yield from frames
+
+    def _threaded_frames(self) -> Generator[DecodedFrame, None, None]:
         """Yield native surfaces while respecting ThreadedDecoder ownership."""
         runtime = self._runtime()
         decoder = self._decoder_instance()
@@ -499,8 +533,6 @@ class NvcodecPipeline:
                 timeline.set_end(pts)
                 break
             self._slot = timeline.submit(pts)
-            if frame_index == 0:
-                validate_decoded_start(self.config.input_path, self._video_info(), pts)
             started = time.perf_counter()
             self._process_frame(raw_frame)
             completed = time.perf_counter()
@@ -708,6 +740,9 @@ class NvcodecPipeline:
 
     def _release_codecs(self) -> None:
         self._encoder = None
+        self._release_decoder()
+
+    def _release_decoder(self) -> None:
         decoder, self._decoder = self._decoder, None
         if decoder is not None:
             decoder.end()

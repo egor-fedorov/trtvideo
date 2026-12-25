@@ -681,10 +681,13 @@ frame timestamps.
 
 Finite files need not declare a frame count or container duration. For example,
 a timestamped Matroska file can be decoded to EOF using the last video packet's
-duration, even when the audio continues longer. The CLI rejects a skipped
-start or a premature end when decoded timestamps or counts conflict with
-source packets. A frame limit with a known next timestamp checks the requested
-prefix, not the unread tail. If the source bitrate is also unknown, pass
+duration, even when the audio continues longer. If NVDEC starts at a later
+keyframe in H.264 Matroska, the CLI retries from the first packet before
+processing any frames. For MP4 trimmed without re-encoding, packets marked
+for discard can help decode the first visible frame but do not count as
+displayed frames. A skipped start or premature end that still conflicts with
+source packets is an error. A frame limit with a known next timestamp checks
+the requested prefix, not the unread tail. If the source bitrate is also unknown, pass
 `--bitrate-mbps`.
 
 Models see the coded width and height, even for portrait videos stored as a

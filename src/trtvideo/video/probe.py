@@ -21,6 +21,10 @@ class VideoProbeError(RuntimeError):
     """Raised when FFprobe cannot produce valid primary-stream metadata."""
 
 
+class SkippedVideoStart(VideoProbeError):
+    """The first decoded surface is later than the first visible packet."""
+
+
 _MP4_FORMAT_TAGS = {"major_brand", "minor_version", "compatible_brands", "encoder"}
 _MP4_VIDEO_TAGS = {"language", "handler_name", "vendor_id", "encoder"}
 
@@ -178,7 +182,7 @@ def probe_video(input_path: str | Path) -> VideoMetadata:
     formats = str(format_payload.get("format_name", "")).split(",")
     if "matroska" in formats or "webm" in formats:
         # FFprobe may infer this field from a longer audio track. Use video packets at EOF.
-        return replace(info, duration_ts=None)
+        return replace(info, duration_ts=None, is_matroska=True)
     if (
         Path(input_path).suffix.lower() == ".mp4"
         and "mp4" in formats
@@ -344,7 +348,8 @@ def validate_decoded_start(path: Path, info: VideoMetadata, pts: int) -> None:
     if info.start_pts != pts:
         first = _first_packet_pts(path)
         if first != pts:
-            raise VideoProbeError(f"Decoder started at PTS {pts}, expected first video PTS {first}")
+            error = SkippedVideoStart if pts > first else VideoProbeError
+            raise error(f"Decoder started at PTS {pts}, expected first video PTS {first}")
 
 
 def last_frame_end(

@@ -9,9 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import numpy as np
 from check_binding_strides import _build_identity, trt
 from matroska_fixture import make_matroska_pair
-from sdr_fixtures import make_timing_clip, make_truncated_clips
+from sdr_fixtures import make_multigop_clip, make_timing_clip, make_truncated_clips
 
 from trtvideo.pipelines.config import ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
@@ -41,12 +42,129 @@ def probe(path, stream, *, count_frames=False):
     info = data["streams"][0]
     base = Fraction(info["time_base"])
     packets = data["packets"]
+    if info["codec_type"] == "video":
+        packets = [packet for packet in packets if "D" not in packet["flags"]]
     last = max(packets, key=lambda p: int(p["pts"]))
     end = (int(last["pts"]) + int(last["duration"])) * base if "duration" in last else None
     return info, [(int(p["pts"]) * base, p["data_hash"]) for p in packets], end
 
 
+def _luma(path: Path) -> np.ndarray:
+    data = subprocess.check_output(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-xerror",
+            "-i",
+            path,
+            "-an",
+            "-vf",
+            "extractplanes=y,scale=80:48:flags=area",
+            "-fps_mode",
+            "passthrough",
+            "-enc_time_base:v",
+            "1/90000",
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+    )
+    return np.frombuffer(data, np.uint8).reshape(-1, 80 * 48).astype(np.int16)
+
+
 class VideoTimestampsTest(unittest.TestCase):
+    def _check_display_order(self, source, engine, expected, *, full=False):
+        _, video, end = probe(source, "v:0")
+        audio_info, audio, _ = probe(source, "a:0")
+        pts = sorted(t for t, _ in video)
+        reference = _luma(source)
+        self.assertEqual((len(pts), len(reference)), (expected, expected))
+        for limit in (3, 0):
+            with self.subTest(source=source.name, limit=limit):
+                output = source.with_name("processed.mp4")
+                config = ProcessConfig(
+                    engine, source, output, max_frames=limit, bitrate_mbps=6, quiet=True
+                )
+                NvcodecPipeline(config).run()
+                count = limit or expected
+                info, frames, _ = probe(output, "v:0", count_frames=True)
+                self.assertEqual(int(info["nb_read_frames"]), count)
+                self.assertEqual([t for t, _ in frames], pts[:count])
+                cutoff = pts[count] if limit else end
+                # With a leading empty MP4 edit, ffprobe can estimate the last
+                # packet duration from FPS. The track clock retains the exact cut.
+                base = Fraction(info["time_base"])
+                self.assertEqual(int(info["start_pts"]) * base, pts[0])
+                self.assertEqual(int(info["duration_ts"]) * base, cutoff - pts[0])
+                self.assertGreater(int(info["bit_rate"]), 0)
+                self.assertEqual(info["pix_fmt"], "yuvj420p" if full else "yuv420p")
+                self.assertEqual(info["color_range"], "pc" if full else "tv")
+                for tag in ("color_space", "color_transfer", "color_primaries"):
+                    self.assertEqual(info[tag], "bt709")
+                _, copied, _ = probe(output, "a:0")
+                expected_audio = [p for p in audio if not limit or p[0] < cutoff]
+                # Matroska rounds AAC timestamps to milliseconds. MP4 uses sample ticks.
+                tolerance = Fraction(audio_info["time_base"]) if source.suffix == ".mkv" else 0
+                self.assertEqual(copied[0], expected_audio[0])
+                for (ts, digest), (start, original) in zip(copied, expected_audio, strict=True):
+                    self.assertEqual(digest, original)
+                    self.assertLessEqual(abs(ts - start), tolerance)
+
+                # Counts alone cannot detect reused NVDEC surfaces. Each lossy identity
+                # frame must resemble its software decode more than either neighbour.
+                decoded = _luma(output)
+                self.assertEqual(len(decoded), count)
+                error = np.abs(decoded - reference[:count]).mean(axis=1)
+                self.assertLess(float(error.max()), 4)
+                for offset in (-1, 1):
+                    other = np.roll(reference[:count], offset, axis=0)
+                    self.assertTrue(np.all(error < np.abs(decoded - other).mean(axis=1)))
+
+    def test_matroska_first_gop_and_delayed_frames(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = root / "identity.engine"
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            for name, duration, full, options in (
+                ("short.mkv", 1, False, ("-bf", "3", "-g", "12")),
+                ("offset.mkv", 1, True, ("-bf", "3", "-g", "12", "-output_ts_offset", "0.125")),
+                ("default.mkv", 15, False, ()),
+                ("control.mkv", 1, False, ("-bf", "0", "-g", "12")),
+                ("control.mp4", 1, False, ("-bf", "3", "-g", "12")),
+            ):
+                source = root / name
+                make_multigop_clip(source, duration, *options, full=full)
+                self._check_display_order(source, engine, duration * 24, full=full)
+
+    def test_mp4_edit_list_preroll(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = root / "identity.engine"
+            _build_identity(engine, (1, 3, 192, 320), trt.float16)
+            for full in (False, True):
+                source = root / f"source-{full}.mp4"
+                make_multigop_clip(source, 2, "-bf", "0", "-g", "48", full=full)
+                self._check_display_order(source, engine, 48, full=full)
+                for skip in (6, 24):
+                    trimmed = root / f"trim-{full}-{skip}.mp4"
+                    subprocess.run(
+                        [
+                            "ffmpeg",
+                            "-v",
+                            "error",
+                            "-ss",
+                            str(skip / 24),
+                            "-i",
+                            source,
+                            "-c",
+                            "copy",
+                            trimmed,
+                        ],
+                        check=True,
+                    )
+                    self._check_display_order(trimmed, engine, 48 - skip, full=full)
+
     def test_native_encoder_failure_is_a_cli_error(self):
         import PyNvVideoCodec as nvc
 

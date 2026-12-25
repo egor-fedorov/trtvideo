@@ -176,7 +176,12 @@ Both paths keep frames in device memory through NVENC. Only compressed packets
 are written to the private track. The CV-CUDA conversion path works as follows:
 
 1. `PyNvVideoCodec.ThreadedDecoder` decodes the compressed stream through NVDEC
-   and returns an NV12 surface in device memory.
+   and returns an NV12 surface in device memory. If the first PTS is confirmed
+   to be late for H.264 Matroska, the pipeline closes that session before
+   opening a sequential demuxer and decoder on the processing stream. It
+   checks the start again before submitting any frames, synchronizes before
+   surfaces can be reused and drains delayed frames at EOF. Other probe and
+   decode errors do not trigger this retry.
 2. CV-CUDA wraps the decoded surface through its CUDA buffer interface. A
    zero-copy NHWC view crops any pitch padding without copying the frame.
 3. `CvcudaFrameBuffers` and `CvcudaTensorRTRuntime` reuse preallocated RGB,

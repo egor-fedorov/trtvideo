@@ -23,7 +23,7 @@ The baseline declarations were checked against the packages in
 | TensorRT | 11.5.0.61 | Installed Python API docstrings and [runtime API](https://docs.nvidia.com/deeplearning/tensorrt/latest/_static/python-api/infer/Core/Runtime.html) |
 | cuda-bindings | 13.5.0 | Installed runtime, driver and NVRTC signatures/docstrings; [runtime bindings](https://nvidia.github.io/cuda-python/cuda-bindings/latest/module/runtime.html) |
 | cvcuda-cu13 | 0.19.0 | Installed pybind signatures and [tensor API](https://cvcuda.github.io/CV-CUDA/_python_api/nvcv/tensor.html) |
-| PyNvVideoCodec | 2.2.4 | Installed `ThreadedDecoder.py`, `CreateEncoder`, and encoder pybind signatures |
+| PyNvVideoCodec | 2.2.4 | Installed `ThreadedDecoder.py`, demuxer, decoder, encoder and exception pybind types |
 
 TensorRT 11.5.0.61 is the Docker baseline, not the native install pin. A
 spot check against the locked 11.5.0.63 Linux wheel found matching Python
@@ -65,7 +65,7 @@ these stubs are not intended for use outside this checkout.
 - CV-CUDA declarations cover tensor allocation, CUDA-buffer export, streams, and
   the three conversion operators used in the pipeline. They omit image batches,
   unused dtypes, and overloads not exercised by this project.
-- Codec declarations cover the device-memory threaded decoder and GPU encoder
+- Codec declarations cover the threaded and sequential device-memory decoders and GPU encoder
   input used here. Encoder option dictionaries remain dynamically validated by
   the vendor API; static typing of `**kwargs` does not validate option names.
 - `make typecheck-runtime` also runs mypy's `stubtest` against the installed CUDA
