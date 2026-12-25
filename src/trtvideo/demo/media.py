@@ -31,6 +31,7 @@ from trtvideo.demo.config import (
     DemoPaths,
     DemoVideoContract,
 )
+from trtvideo.video.fps import parse_stream_fps
 from trtvideo.video.inspection import (
     counted_streams_command,
     first_invalid_timestamp,
@@ -307,12 +308,9 @@ def _validate_video_stream(
         if video.get(key) != expected_value:
             errors.append(f"{key}: expected {expected_value!r}, got {video.get(key)!r}")
 
-    try:
-        actual_fps = Fraction(str(video.get("avg_frame_rate") or video.get("r_frame_rate")))
-    except (TypeError, ValueError, ZeroDivisionError):
-        actual_fps = Fraction(0, 1)
+    actual_fps = parse_stream_fps(video)
     if actual_fps != Fraction(contract.fps):
-        errors.append(f"fps: expected {contract.fps}, got {actual_fps}")
+        errors.append(f"fps: expected {contract.fps}, got {actual_fps or 'unknown'}")
 
     frame_count = video.get("nb_read_frames") or video.get("nb_frames")
     if str(frame_count) != str(contract.frames):

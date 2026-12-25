@@ -13,6 +13,7 @@ from typing import Any
 
 from benchmarks.scripts.contracts.benchmark import BITRATE_TOLERANCE, INCOMPLETE_MP4
 from benchmarks.scripts.contracts.repeatability import valid_fingerprints
+from trtvideo.video.fps import parse_stream_fps
 from trtvideo.video.inspection import (
     first_invalid_timestamp,
     video_packets_command,
@@ -237,13 +238,11 @@ def validate_output_probe(
             contract.has_b_frames,
         )
 
-    actual_fps = stream.get("avg_frame_rate") or stream.get("r_frame_rate")
-    try:
-        fps_matches = Fraction(str(actual_fps)) == Fraction(contract.fps)
-    except (ValueError, ZeroDivisionError):
-        fps_matches = False
-    checks["fps"] = fps_matches
-    if not fps_matches:
+    expected_fps = Fraction(contract.fps)
+    rate = parse_stream_fps(stream)
+    actual_fps = f"{rate.numerator}/{rate.denominator}" if rate is not None else None
+    checks["fps"] = rate == expected_fps
+    if not checks["fps"]:
         errors.append(f"fps: expected {contract.fps!r}, got {actual_fps!r}")
 
     frame_count = probe.get("decoded_video_frames")
@@ -253,8 +252,8 @@ def validate_output_probe(
     duration = _parse_float(stream.get("duration"))
     if duration is None:
         duration = _parse_float(probe.get("format", {}).get("duration"))
-    expected_duration = contract.frames / float(Fraction(contract.fps))
-    duration_tolerance = 1.0 / float(Fraction(contract.fps)) + 1e-6
+    expected_duration = contract.frames / float(expected_fps)
+    duration_tolerance = 1.0 / float(expected_fps) + 1e-6
     duration_matches = (
         duration is not None and abs(duration - expected_duration) <= duration_tolerance
     )

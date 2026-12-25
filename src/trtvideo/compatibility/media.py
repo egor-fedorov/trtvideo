@@ -15,6 +15,7 @@ from typing import Any
 from trtvideo.compatibility.evidence import file_identity
 from trtvideo.models.manifest import ModelSpec
 from trtvideo.video.color import ColorContractError, SdrColorContract
+from trtvideo.video.fps import parse_stream_fps as _fps
 from trtvideo.video.geometry import DisplayGeometry
 from trtvideo.video.inspection import (
     counted_streams_command,
@@ -145,15 +146,6 @@ def _primary_video(inspection: MediaInspection, label: str) -> dict[str, Any]:
     return videos[0]
 
 
-def _fps(stream: dict[str, Any]) -> Fraction | None:
-    value = stream.get("avg_frame_rate") or stream.get("r_frame_rate")
-    try:
-        rate = Fraction(str(value))
-    except (ValueError, ZeroDivisionError):
-        return None
-    return rate if rate > 0 else None
-
-
 def _frame_count(stream: dict[str, Any]) -> int | None:
     return _parse_int(stream.get("nb_read_frames") or stream.get("nb_frames"))
 
@@ -187,8 +179,8 @@ def _format_bitrate(inspection: MediaInspection) -> int | None:
 def _video_observation(
     stream: dict[str, Any],
     inspection: MediaInspection,
+    rate: Fraction | None,
 ) -> dict[str, Any]:
-    rate = _fps(stream)
     return {
         "codec": stream.get("codec_name"),
         "width": _parse_int(stream.get("width")),
@@ -219,8 +211,10 @@ def validate_media(
         raise CompatibilityMediaError("expected_frames must be greater than zero")
     input_stream = _primary_video(input_inspection, "Input")
     output_stream = _primary_video(output_inspection, "Output")
-    input_observed = _video_observation(input_stream, input_inspection)
-    output_observed = _video_observation(output_stream, output_inspection)
+    input_rate = _fps(input_stream)
+    output_rate = _fps(output_stream)
+    input_observed = _video_observation(input_stream, input_inspection, input_rate)
+    output_observed = _video_observation(output_stream, output_inspection, output_rate)
     errors: list[str] = []
     try:
         for stream, observation in (
@@ -269,8 +263,6 @@ def validate_media(
     if not isinstance(output_bitrate, int) or output_bitrate <= 0:
         errors.append("output bitrate is missing or non-positive")
 
-    input_rate = _fps(input_stream)
-    output_rate = _fps(output_stream)
     if input_rate is None or output_rate != input_rate:
         errors.append(f"output FPS: expected {input_rate!s}, got {output_rate!s}")
     packets = output_inspection.packets

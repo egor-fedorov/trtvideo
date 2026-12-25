@@ -29,6 +29,7 @@ from trtvideo.demo.config import (
 )
 from trtvideo.demo.media import build_live_action_input_command
 from trtvideo.pinned_assets import download_verified, matches_pin
+from trtvideo.video.fps import parse_stream_fps
 from trtvideo.video.geometry import DEFAULT_GEOMETRY, DisplayGeometry
 from trtvideo.video.inspection import (
     counted_streams_command,
@@ -43,7 +44,7 @@ DEFAULT_INPUT_WIDTH = 1280
 DEFAULT_INPUT_HEIGHT = 720
 DEFAULT_INPUT_FRAMES = 120
 DEFAULT_INPUT_FPS = "24/1"
-_UNKNOWN_COLOR_VALUES = {None, "", "unknown", "reserved"}
+_UNKNOWN_COLOR_VALUES = {None, "", "unknown", "unspecified", "reserved"}
 
 
 class CompatibilityInputError(RuntimeError):
@@ -206,7 +207,6 @@ def _validate_prepared_video(
         "color_transfer": "bt709",
         "color_primaries": "bt709",
         "has_b_frames": 0,
-        "avg_frame_rate": DEFAULT_INPUT_FPS,
         "nb_read_frames": str(request.frames),
     }
     errors = [
@@ -214,6 +214,10 @@ def _validate_prepared_video(
         for field, wanted in expected.items()
         if video.get(field) != wanted
     ]
+    expected_fps = Fraction(DEFAULT_INPUT_FPS)
+    actual_fps = parse_stream_fps(video)
+    if actual_fps != expected_fps:
+        errors.append(f"fps: expected {DEFAULT_INPUT_FPS}, got {actual_fps or 'unknown'}")
     try:
         if DisplayGeometry.from_stream(video) != geometry:
             errors.append("source orientation or pixel aspect ratio was not preserved")
@@ -232,14 +236,18 @@ def _validate_prepared_video(
     for field in ("pts", "dts"):
         if len(packets) != request.frames or first_invalid_timestamp(packets, field) is not None:
             errors.append(f"video {field.upper()} are not strictly increasing")
-    expected_duration = request.frames / 24
+    expected_duration = request.frames / float(expected_fps)
+    duration_tolerance = 1 / float(expected_fps)
     try:
         observed_duration = float(probe.get("format", {}).get("duration"))
     except (AttributeError, TypeError, ValueError):
         observed_duration = math.nan
-    if not math.isfinite(observed_duration) or abs(observed_duration - expected_duration) > 1 / 24:
+    if (
+        not math.isfinite(observed_duration)
+        or abs(observed_duration - expected_duration) > duration_tolerance
+    ):
         errors.append(
-            f"duration: expected {expected_duration:.6f}s +/- {1 / 24:.6f}s, "
+            f"duration: expected {expected_duration:.6f}s +/- {duration_tolerance:.6f}s, "
             f"got {observed_duration!r}"
         )
     if request.uses_pinned_source:

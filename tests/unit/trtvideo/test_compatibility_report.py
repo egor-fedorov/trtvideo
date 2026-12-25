@@ -248,6 +248,32 @@ def test_media_validation_binds_video_to_engine_contract(tmp_path: Path) -> None
     assert result["output"]["video"]["video_bitrate_bps"] == 4_000_000
 
 
+@pytest.mark.parametrize(
+    "average,grid,observed",
+    [
+        ("0/0", "24/1", "24"),
+        ("24/1", "30/1", "24"),
+        ("24000/1001", "24/1", "24000/1001"),
+        ("0/0", "N/A", None),
+    ],
+)
+def test_media_validation_uses_the_reported_frame_rate(tmp_path, average, grid, observed):
+    engine, _ = _write_engine(tmp_path)
+    _, model = engine_evidence(engine)
+    source = _inspection(
+        name="in.mp4", width=1280, height=720, frames=4, codec="h264", packets=False
+    )
+    output = _inspection(
+        name="out.mp4", width=2560, height=1440, frames=4, codec="h264", packets=True
+    )
+    source.probe["streams"][0].update(avg_frame_rate="0/0", r_frame_rate="24/1")
+    output.probe["streams"][0].update(avg_frame_rate=average, r_frame_rate=grid)
+    result = validate_media(source, output, model=model, expected_frames=4)
+    assert result["input"]["video"]["fps"] == "24"
+    assert result["output"]["video"]["fps"] == observed
+    assert result["valid"] is (observed == "24")
+
+
 @pytest.mark.parametrize("tick", [True, 1.25])
 def test_report_marks_non_integer_tick_invalid(tmp_path: Path, tick: object) -> None:
     engine, _ = _write_engine(tmp_path)

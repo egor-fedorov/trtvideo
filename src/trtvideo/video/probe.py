@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any
 
+from trtvideo.video.fps import parse_stream_fps
 from trtvideo.video.geometry import DisplayGeometry
 from trtvideo.video.inspection import is_content_video
 from trtvideo.video.metadata import ContainerMetadata, VideoMetadata, VideoTrackProperties
@@ -53,20 +54,10 @@ def _parse_optional_int(value: Any) -> int | None:
     return parsed if parsed > 0 else None
 
 
-def _nominal_rate(stream: dict[str, Any]) -> Fraction:
-    # r_frame_rate can describe the timestamp grid rather than the VFR cadence.
-    for key in ("avg_frame_rate", "r_frame_rate"):
-        try:
-            rate = Fraction(str(stream.get(key)))
-        except (ValueError, ZeroDivisionError):
-            continue
-        if 0 < rate.numerator < 2**31 and rate.denominator < 2**31:
-            return rate
-    raise VideoProbeError("No valid video frame rate for encoder rate control")
-
-
 def _video_metadata(stream: dict[str, Any], container_bit_rate: int | None) -> VideoMetadata:
-    rate = _nominal_rate(stream)
+    rate = parse_stream_fps(stream)
+    if rate is None:
+        raise VideoProbeError("No valid video frame rate for encoder rate control")
     try:
         return VideoMetadata(
             width=int(stream["width"]),

@@ -121,6 +121,24 @@ def test_validate_output_probe_accepts_canonical_output() -> None:
 
 
 @pytest.mark.parametrize(
+    "average,grid,observed",
+    [
+        ("0/0", "24/1", "24/1"),
+        ("24/1", "30/1", "24/1"),
+        ("24000/1001", "24/1", "24000/1001"),
+        ("0/0", "N/A", None),
+    ],
+)
+def test_output_checks_and_reports_the_same_frame_rate(average, grid, observed):
+    probe, packets = canonical_probe()
+    probe["streams"][0].update(avg_frame_rate=average, r_frame_rate=grid)
+    result = validate_output_probe(probe, packets, contract=contract())
+    assert result["observed"]["fps"] == observed
+    assert result["checks"]["fps"] is (observed == "24/1")
+    assert result["valid"] is result["checks"]["fps"]
+
+
+@pytest.mark.parametrize(
     ("progress", "expected"),
     [
         ("frame=1\nprogress=continue\nframe=48\nprogress=end\n", 48),
