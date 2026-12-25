@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.gpu.sdr_fixtures import make_truncated_clips
+from tests.gpu.sdr_fixtures import make_multigop_clip, make_trimmed_mp4, make_truncated_clips
 from trtvideo.pipelines.config import PipelineError, ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
 from trtvideo.video.nvcodec.encoder import format_nvenc_fps, gop_size_for_one_second
@@ -199,44 +199,7 @@ def test_bad_header_count_alone_does_not_fail_intact_stream(tmp_path):
         last_frame_end(path, info, last, decoded_frames=24)
 
 
-@pytest.mark.parametrize("discarded,bframes", [(0, 0), (6, 0), (24, 0), (24, 3)])
-def test_mp4_edit_list_matches_displayed_frames(tmp_path, discarded, bframes):
-    source = tmp_path / "full.mp4"
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=s=320x192:r=24:d=2",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=sample_rate=48000:duration=2",
-            "-c:v",
-            "libx264",
-            "-g",
-            "48",
-            "-sc_threshold",
-            "0",
-            "-bf",
-            str(bframes),
-            "-c:a",
-            "aac",
-            source,
-        ],
-        check=True,
-    )
-    path = source
-    if discarded:
-        path = tmp_path / "trim.mp4"
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-ss", str(discarded / 24), "-i", source, "-c", "copy", path],
-            check=True,
-        )
-
+def _display_timing(path):
     raw = subprocess.check_output(
         [
             "ffprobe",
@@ -245,7 +208,7 @@ def test_mp4_edit_list_matches_displayed_frames(tmp_path, discarded, bframes):
             "-select_streams",
             "V:0",
             "-show_entries",
-            "packet=pts,flags:frame=pts",
+            "packet=pts,duration,flags:frame=pts",
             "-of",
             "json",
             path,
@@ -253,11 +216,28 @@ def test_mp4_edit_list_matches_displayed_frames(tmp_path, discarded, bframes):
     )
     rows = json.loads(raw)["packets_and_frames"]
     packets = [row for row in rows if row["type"] == "packet"]
-    visible = [packet["pts"] for packet in packets if "D" not in packet["flags"]]
+    visible = [packet for packet in packets if "D" not in packet["flags"]]
     pts = [row["pts"] for row in rows if row["type"] == "frame"]
+    assert sorted(packet["pts"] for packet in visible) == pts
+    last = max(visible, key=lambda packet: packet["pts"])
+    return pts, [packet["pts"] for packet in visible], len(packets), pts[-1] + last["duration"]
+
+
+@pytest.mark.parametrize("discarded,bframes", [(0, 0), (6, 0), (24, 0), (24, 3)])
+def test_mp4_edit_list_matches_displayed_frames(tmp_path, discarded, bframes):
+    source = tmp_path / "full.mp4"
+    make_multigop_clip(source, 2, "-g", "48", "-sc_threshold", "0", "-bf", str(bframes))
+    path = source
+    if discarded:
+        path = tmp_path / "trim.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", str(discarded / 24), "-i", source, "-c", "copy", path],
+            check=True,
+        )
+
+    pts, visible, packet_count, _ = _display_timing(path)
     info = probe_video(path)
-    assert info.nb_frames == len(packets) == 48
-    assert sorted(visible) == pts
+    assert info.nb_frames == packet_count == 48
     if bframes:
         assert visible != pts
     expected = [Fraction(i, 24) for i in range(48 - discarded)]
@@ -273,6 +253,28 @@ def test_mp4_edit_list_matches_displayed_frames(tmp_path, discarded, bframes):
         last_frame_end(path, info, pts[-1], decoded_frames=len(pts) - 1)
     with pytest.raises(VideoProbeError, match="EOF"):
         last_frame_end(path, info, pts[-2], decoded_frames=len(pts) - 1)
+
+
+@pytest.mark.parametrize(
+    "rate, start, options, hevc",
+    [
+        ("24000/1001", "1.0", (), False),
+        ("24000/1001", "1.0", (), True),
+        ("30000/1001", "0.25", (), False),
+        ("30", "0.25", (), False),
+        ("25", "0.10", (), False),
+        ("24", "0.375", (), False),
+        ("24", "0.3751", (), False),
+        ("24", "0.25", ("-t", "1.0"), False),
+    ],
+)
+def test_mp4_edit_list_ends_at_last_displayed_packet(tmp_path, rate, start, options, hevc):
+    path = tmp_path / "cut.mp4"
+    make_trimmed_mp4(path, rate, start, *options, hevc=hevc)
+    info = probe_video(path)
+    pts, _, packet_count, end = _display_timing(path)
+    assert len(pts) < packet_count == info.nb_frames
+    assert last_frame_end(path, info, pts[-1], decoded_frames=len(pts)) == end
 
 
 def test_detects_missing_leading_gop_with_b_frames(tmp_path):

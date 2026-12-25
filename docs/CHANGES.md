@@ -219,7 +219,9 @@ Before `1.0.0`, use pragmatic semantic versioning:
   inputs, including finite files without a declared frame count or duration
   and runs limited by `--max-frames`. H.264 Matroska retries a skipped first
   GOP before inference. MP4 edit-list preroll does not count towards displayed
-  frames. Final remux requires temporary disk space
+  frames. Stream-copy cuts of H.264 and HEVC MP4 files with B-frames no longer
+  fail at EOF when the edit list leaves a sub-frame remainder in the header.
+  Final remux requires temporary disk space
   for one additional compressed video track beside the output. If processing
   fails, the temporary track is closed without a trailer error masking the
   original failure or replacing an existing output. A limited run rejects
@@ -229,7 +231,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Atomically published videos respect normal file creation permissions and
   retain the permission bits of an existing regular output on replacement.
   The processing CLI cleans up on `SIGTERM` and reports native codec failures
-  with their processing stage instead of a traceback.
+  and CUDA device selection errors with their context instead of a traceback.
 - Stage profiling reuses five CUDA events instead of retaining five per frame.
   The profile table and JSON report keep their existing timing and warmup rules.
 - Video processing and user-supplied compatibility inputs preserve quarter-turn

@@ -25,6 +25,7 @@ def load_source(relative_path: str):
 
 class FakeCudaError(IntEnum):
     cudaSuccess = 0
+    cudaErrorInvalidDevice = 101
     cudaErrorUnknown = 999
 
 
@@ -115,7 +116,7 @@ def test_failed_event_creation_does_not_destroy_an_uninitialized_event(
 
 
 @pytest.fixture
-def runtime_loader(monkeypatch):
+def runtime_loader(monkeypatch, cuda_adapter):
     deserialize = Mock(return_value=None)
     fake_trt = SimpleNamespace(
         __version__="test",
@@ -125,16 +126,24 @@ def runtime_loader(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "tensorrt", fake_trt)
     monkeypatch.setitem(sys.modules, "cvcuda", SimpleNamespace())
-    monkeypatch.setitem(
-        sys.modules,
-        "trtvideo.runtime.cuda",
-        SimpleNamespace(
-            CudaEvent=object,
-            device_name=lambda device: "Mock GPU",
-            set_device=lambda device: None,
-        ),
-    )
+    adapter, _ = cuda_adapter
+    monkeypatch.setitem(sys.modules, "trtvideo.runtime.cuda", adapter)
     return load_source("src/trtvideo/runtime/cvcuda_tensorrt.py"), deserialize
+
+
+@pytest.mark.parametrize("operation", ["cudaSetDevice", "cudaGetDeviceProperties"])
+def test_runtime_reports_device_initialization_failure(
+    runtime_loader, cuda_adapter, monkeypatch, operation
+):
+    module, deserialize = runtime_loader
+    _, native = cuda_adapter
+    failure = Mock(return_value=(FakeCudaError.cudaErrorInvalidDevice,))
+    monkeypatch.setattr(native, operation, failure)
+    with pytest.raises(module.EngineLoadError, match=f"GPU 99: {operation} failed") as raised:
+        module.CvcudaTensorRTRuntime("unused.engine", gpu_id=99)
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    failure.assert_called_once_with(99)
+    deserialize.assert_not_called()
 
 
 @pytest.mark.parametrize("missing", ["engine", "context"])

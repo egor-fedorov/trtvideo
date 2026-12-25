@@ -86,3 +86,4 @@ class VideoMetadata:
     mp4_copy_candidate: bool = False
     container: ContainerMetadata = ContainerMetadata()
     is_matroska: bool = False
+    is_mp4_family: bool = False

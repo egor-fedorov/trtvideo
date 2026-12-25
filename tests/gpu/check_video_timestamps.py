@@ -12,7 +12,12 @@ from unittest.mock import patch
 import numpy as np
 from check_binding_strides import _build_identity, trt
 from matroska_fixture import make_matroska_pair
-from sdr_fixtures import make_multigop_clip, make_timing_clip, make_truncated_clips
+from sdr_fixtures import (
+    make_multigop_clip,
+    make_timing_clip,
+    make_trimmed_mp4,
+    make_truncated_clips,
+)
 
 from trtvideo.pipelines.config import ProcessConfig
 from trtvideo.pipelines.nvcodec import NvcodecPipeline
@@ -74,11 +79,15 @@ def _luma(path: Path) -> np.ndarray:
 
 
 class VideoTimestampsTest(unittest.TestCase):
-    def _check_display_order(self, source, engine, expected, *, full=False):
+    def _check_display_order(self, source, engine, expected=None, *, full=False):
         _, video, end = probe(source, "v:0")
         audio_info, audio, _ = probe(source, "a:0")
         pts = sorted(t for t, _ in video)
         reference = _luma(source)
+        if expected is None:
+            # A stream-copy cut with B-frames can retain frames past the requested duration.
+            expected = len(reference)
+            self.assertGreater(expected, 3)
         self.assertEqual((len(pts), len(reference)), (expected, expected))
         for limit in (3, 0):
             with self.subTest(source=source.name, limit=limit):
@@ -164,6 +173,56 @@ class VideoTimestampsTest(unittest.TestCase):
                         check=True,
                     )
                     self._check_display_order(trimmed, engine, 48 - skip, full=full)
+
+    def test_trimmed_mp4_with_reordered_frames(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = root / "identity.engine"
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            for rate, start, options, hevc in (
+                ("24000/1001", "1.0", (), False),
+                ("24000/1001", "1.0", (), True),
+                ("30000/1001", "0.25", (), False),
+                ("30", "0.25", (), False),
+                ("24", "0.25", ("-t", "1.0"), False),
+            ):
+                with self.subTest(rate=rate, start=start, hevc=hevc):
+                    source = root / f"cut-{rate.replace('/', '-')}-{hevc}.mp4"
+                    make_trimmed_mp4(source, rate, start, *options, hevc=hevc)
+                    self._check_display_order(source, engine)
+
+    def test_unavailable_gpu_is_a_cli_error(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, engine, output = root / "in.mp4", root / "id.engine", root / "out.mp4"
+            make_multigop_clip(source, 1)
+            _build_identity(engine, (1, 3, 192, 320), trt.float32)
+            output.write_bytes(b"previous")
+            result = subprocess.run(
+                [
+                    "trtvideo",
+                    "--engine",
+                    engine,
+                    "--input",
+                    source,
+                    "--output",
+                    output,
+                    "--max-frames",
+                    "3",
+                    "--gpu-id",
+                    "99",
+                    "--quiet",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("ERROR: Cannot initialize GPU 99: cudaSetDevice failed", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(output.read_bytes(), b"previous")
+            self.assertEqual(set(root.iterdir()), {source, engine, output})
 
     def test_native_encoder_failure_is_a_cli_error(self):
         import PyNvVideoCodec as nvc
