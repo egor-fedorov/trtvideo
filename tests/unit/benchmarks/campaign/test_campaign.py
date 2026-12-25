@@ -636,6 +636,7 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
         ("warmup.validation.observed.duration_sec", 1.0),
         ("measured.validation.observed.keyframe_count", 1),
         ("measured.validation.observed.keyframe_gaps_frames", [2] * 41),
+        ("measured.validation.observed.keyframe_gaps_frames", [23] * 41),
         ("measured.metrics.nvml.temperature.peak_c", 999),
         ("measured.metrics.nvml.power.limit_w", 275),
         ("measured.metrics.nvml.power.power_cap_observed", True),

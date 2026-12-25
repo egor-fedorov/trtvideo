@@ -5,7 +5,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4
+from benchmarks.scripts.contracts.benchmark import INCOMPLETE_MP4, video_timing_errors
 from benchmarks.scripts.runtime.validation import (
     OutputContract,
     _final_frame_count,
@@ -177,6 +177,32 @@ def test_invalid_timestamp_reports_exact_packet_index(tick: object) -> None:
     result = validate_output_probe(probe, packets, contract=contract())
     assert result["checks"]["dts_monotonic"]
     assert result["errors"] == ["pts_monotonic: invalid packet at index 1"]
+
+
+@pytest.mark.parametrize("tail", [0, 1, 16, 25, 26, 57])
+def test_final_gop_may_be_short_but_must_end_within_one_interval(tail):
+    # 42 keyframes, all interior intervals within 24 +/- 1, last key at 1000 - tail.
+    delta = 16 - tail
+    gaps = [25 if delta > 0 else 23] * abs(delta) + [24] * (41 - abs(delta))
+    observed = {
+        "fps": "24/1",
+        "duration_sec": 1000 / 24,
+        "keyframe_count": 42,
+        "keyframe_gaps_frames": gaps,
+    }
+    errors = video_timing_errors(observed, frames=1000, fps="24/1", gop_frames=24)
+    assert ("keyframe_interval" not in errors) == (tail in {1, 16, 25})
+    assert not video_timing_errors(observed, frames=1000, fps="24/1", gop_frames=None)
+
+
+def test_validate_output_probe_checks_last_gop_after_valid_keyframe_gaps():
+    probe, packets = canonical_probe(1000)
+    for index, packet in enumerate(packets):
+        packet["flags"] = "K__" if index <= 943 and index % 23 == 0 else "___"
+    result = validate_output_probe(probe, packets, contract=contract(1000))
+    assert result["checks"]["keyframe_interval"] is False
+    probe, packets = canonical_probe(5)
+    assert validate_output_probe(probe, packets, contract=contract(5))["valid"]
 
 
 def test_validate_output_probe_rejects_missing_keyframes() -> None:

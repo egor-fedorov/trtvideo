@@ -2050,6 +2050,7 @@ def test_publisher_replays_campaign_execution_with_fresh_hashes(tas_evidence, ch
         ("cadence", "media timing"),
         ("duration", "media timing"),
         ("gop", "keyframe_interval"),
+        ("last_gop", "keyframe_interval"),
         ("vram", "peak_delta_mib"),
         ("interval", "NVML sampling"),
         ("temperature", "GPU temperature"),
@@ -2078,6 +2079,8 @@ def test_publisher_recomputes_complete_campaign_even_with_fresh_digests(
             run["measured"]["validation"]["observed"].update(
                 keyframe_count=1, keyframe_gaps_frames=[]
             )
+        elif field == "last_gop":
+            run["measured"]["validation"]["observed"]["keyframe_gaps_frames"] = [23] * 41
         elif field == "vram":
             metrics["nvml"]["memory"]["peak_delta_mib"] = 9000
         elif field == "interval":

@@ -394,6 +394,8 @@ codec, pixel format, color tags, FPS, duration, frame count, B-frames, keyframe
 interval, actual bitrate, and monotonic PTS/DTS. The full FFmpeg decode reports
 the frame count with timestamp passthrough; the container's declared count
 cannot substitute for it. Packet count and timestamps are checked separately.
+The last GOP runs from the final keyframe through the end of the clip. It may
+be shorter than a full GOP but cannot exceed the target by more than one frame.
 These checks are outside the timed process. The trtvideo suite probes the input
 once in the parent and checks each warmup and measured output independently.
 The timed product process still opens and probes its own input.
