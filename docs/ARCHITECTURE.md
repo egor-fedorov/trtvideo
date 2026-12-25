@@ -74,8 +74,8 @@ creates the only production orchestrator, `NvcodecPipeline`:
    then close the track. HDR light measurement, when required, opens a decoder
    for that finished track rather than keeping two decoder sessions alive.
    FFmpeg stream-copies the track with the source's non-video streams into the staged container.
-10. Probe the staged output and verify track properties and any applicable
-    geometry or HDR contract. After cleanup, atomically replace the destination.
+10. Probe the staged output and verify track properties, geometry and the
+    SDR or HDR contract. After cleanup, atomically replace the destination.
 11. Emit the final summary and any requested profile or completion report.
     These run after publication, not as prerequisites for it.
 
@@ -360,8 +360,10 @@ HD/UHD and BT.601-compatible metadata for SD. On the CV-CUDA path, `AdvCvtColor`
 selected YUV matrix to full-range code values, so the pipeline explicitly
 expands limited-range NV12 before RGB conversion and compresses the generated
 NV12 before NVENC. Full-range input bypasses those range transforms. The output
-receives populated `color_range`, `color_space`, `color_transfer`, and
-`color_primaries` fields.
+must carry the expected `color_range`, `color_space`, `color_transfer`, and
+`color_primaries` fields. The final probe does not substitute input defaults
+for missing tags. Both `yuv420p` and `yuvj420p` can signal full-range output
+with explicit `pc` range.
 
 The two SDR paths use the same chroma filter. For left-sited input a luma
 pixel equidistant from two chroma samples uses the left one. This produces

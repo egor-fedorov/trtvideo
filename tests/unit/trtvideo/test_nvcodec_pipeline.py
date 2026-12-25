@@ -239,6 +239,71 @@ def test_run_preserves_processing_error_and_existing_output_if_cleanup_fails(tmp
     assert set(tmp_path.iterdir()) == {config.engine_path, config.input_path, config.output_path}
 
 
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("pix_fmt", "yuvj420p"),
+        ("codec_name", "hevc"),
+        ("color_range", "pc"),
+        ("color_space", "bt709"),
+        ("color_transfer", None),
+        ("color_primaries", "bt470bg"),
+    ],
+)
+def test_sdr_mux_mismatch_prevents_publication(tmp_path, monkeypatch, field, value):
+    config = ProcessConfig(
+        tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4", quiet=True
+    )
+    config.engine_path.touch()
+    config.input_path.touch()
+    config.output_path.write_bytes(b"previous")
+    pipeline = nvcodec.NvcodecPipeline(config)
+    tagged = replace(
+        INFO,
+        codec_name="h264",
+        start_pts=0,
+        chroma_location="center",
+        color_range="tv",
+        color_space="smpte170m",
+        color_primaries="smpte170m",
+        color_transfer="smpte170m",
+    )
+
+    def finalize(frame_times, engine_digest):
+        pipeline._runtime_engine = Mock(output_w=320, output_h=192)
+        pipeline._timeline = Mock(first=0, end=10)
+        pipeline._encoder = Mock()
+        pipeline._track = Mock()
+        pipeline._working_output().write_bytes(b"wrong tags")
+        pipeline._finalize()
+
+    monkeypatch.setattr(nvcodec, "probe_video", lambda path: tagged)
+    monkeypatch.setattr(nvcodec, "check_sequence", Mock())
+    monkeypatch.setattr("trtvideo.video.output.transaction.preflight_output_container", Mock())
+    monkeypatch.setattr(
+        nvcodec, "remux_track", Mock(return_value=replace(tagged, **{field: value}))
+    )
+    monkeypatch.setattr(pipeline, "_execute_pipeline", finalize)
+    with pytest.raises(PipelineError, match=f"Final mux reported {field}="):
+        pipeline.run()
+    assert config.output_path.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {config.engine_path, config.input_path, config.output_path}
+
+
+@pytest.mark.parametrize("fmt", ["yuv420p", "yuvj420p"])
+def test_sdr_mux_accepts_full_range_and_equivalent_primaries(fmt):
+    output = replace(
+        INFO,
+        codec_name="hevc",
+        pix_fmt=fmt,
+        color_range="pc",
+        color_space="bt709",
+        color_transfer="bt709",
+        color_primaries="ebu3213",
+    )
+    ColorTags("pc", "bt709", "bt709", "jedec-p22").verify_sdr_output(output, "hevc")
+
+
 @pytest.mark.parametrize("with_light", [False, True])
 def test_finalize_releases_drained_codecs_before_postprocessing(tmp_path, monkeypatch, with_light):
     pipeline = nvcodec.NvcodecPipeline(

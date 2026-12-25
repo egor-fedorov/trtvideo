@@ -77,6 +77,28 @@ class ColorTags:
     def cvcuda_spec_name(self) -> str:
         return _MATRICES[self.color_space][0]
 
+    def verify_sdr_output(self, info: VideoMetadata, codec: str) -> None:
+        """Check the final mux without applying the defaults allowed on input."""
+        formats = ("yuv420p",) if self.limited_range else ("yuv420p", "yuvj420p")
+        # FFmpeg uses both names for H.273 primaries code 22.
+        primaries = tuple(
+            name for name, code in _PRIMARIES.items() if code == _PRIMARIES[self.color_primaries]
+        )
+        for field, actual, expected in (
+            ("codec_name", info.codec_name, (codec,)),
+            ("pix_fmt", info.pix_fmt, formats),
+            ("color_range", info.color_range, (self.color_range,)),
+            ("color_space", info.color_space, (self.color_space,)),
+            ("color_transfer", info.color_transfer, (self.color_transfer,)),
+            ("color_primaries", info.color_primaries, primaries),
+        ):
+            if actual not in expected:
+                level = "limited" if self.limited_range else "full"
+                raise ColorContractError(
+                    f"Final mux reported {field}={actual!r}, expected {' or '.join(expected)} "
+                    f"for {level}-range 8-bit SDR"
+                )
+
     def ffmpeg_args(self) -> list[str]:
         """Return explicit FFmpeg output color tags."""
         return [

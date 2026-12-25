@@ -714,23 +714,14 @@ class NvcodecPipeline:
                     raise PipelineError(
                         "Final mux did not preserve Main10 color or static HDR metadata"
                     )
-            elif self._hdr and (
-                observed.codec_name != self.config.codec
-                or observed.pix_fmt != "yuv420p"
-                or (
-                    observed.color_range,
-                    observed.color_space,
-                    observed.color_transfer,
-                    observed.color_primaries,
-                )
-                != ("tv", "bt709", "bt709", "bt709")
-                or any(
+            else:
+                self._color_contract().verify_sdr_output(observed, self.config.codec)
+                if self._hdr and any(
                     item.get("side_data_type")
                     in {"Content light level metadata", "Mastering display metadata"}
                     for item in observed.stream_side_data
-                )
-            ):
-                raise PipelineError("Final mux did not produce limited-range 8-bit SDR BT.709")
+                ):
+                    raise PipelineError("Final mux retained HDR metadata after tonemapping")
         self._lifecycle.mark_phase("mux_completed")
 
     def _close_track(self) -> None:
