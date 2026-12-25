@@ -306,7 +306,10 @@ def _gate_files(
         path = base / implementation / "run-01/manifest.json"
         output = path.parent / "output.mp4"
         if base == product_dir:
-            _file(output)
+            source = implementation
+            if implementation == "tas" and mode in {"copy-reference", "copy-peer"}:
+                source = "trtvideo" if mode == "copy-reference" else "vstrt"
+            _file(output, source.encode())
         engine_hash = identity["files"]["tas_engine" if implementation == "tas" else "engine"][
             "sha256"
         ]
@@ -368,7 +371,7 @@ def _gate_files(
             product_reference = entry
         else:
             metrics = {}
-            bad = mode == "product" and implementation == "tas"
+            bad = implementation == "tas" and mode in {"product", "copy-reference", "copy-peer"}
             for name in ("psnr", "ssim"):
                 stats = _file(product_dir / implementation / f"{name}.stats")
                 log = _file(product_dir / implementation / f"{name}.log")
@@ -608,6 +611,8 @@ def test_legacy_self_contained_report_verifies_without_shared_controls(context):
         ("thermal", "sw_thermal_slowdown"),
         ("canonical", "Shared-input tensor"),
         ("equal-output", "output.*digest"),
+        ("copy-reference", "identical to the reference"),
+        ("copy-peer", "different verdicts"),
         ("vs-failure", "vs-mlrt inference"),
     ],
 )

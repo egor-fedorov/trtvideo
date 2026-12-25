@@ -311,6 +311,14 @@ Every output error must be reproducible from the recorded metrics and workload
 thresholds. Retain the three manifests with the failed report; raw tensors
 are not needed for replay.
 
+For a product-output rejection, all three runs must match the selected
+profiles and assets. Selection, resume and export check both competitors'
+PSNR and SSIM against the workload thresholds and frame count, including
+the reported reasons for rejection. An output identical to the reference
+cannot fail, and identical MP4s cannot have different verdicts. Keep the run
+manifests, metric logs, statistics and crops with the report. Replay does not
+need the MP4s.
+
 The project is not silently tuned during this search. Its profile is fixed in
 the same contract to the best already verified production configuration:
 `nvcodec` with CUDA Graph disabled. Changing that profile creates a new tuning
