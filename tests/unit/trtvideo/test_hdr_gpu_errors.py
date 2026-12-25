@@ -12,12 +12,79 @@ from trtvideo.video.color import ColorContractError
 from trtvideo.video.nvcodec import hdr_kernels, hdr_processor, kernel_module
 
 
-def test_compile_failure_preserves_diagnostics_and_destroy_error(monkeypatch):
+@pytest.fixture
+def kernel_bindings(monkeypatch):
+    cuda = SimpleNamespace(driver=Mock(), runtime=Mock(), nvrtc=Mock())
+    cuda.runtime.cudaGetDeviceProperties.return_value = (0, SimpleNamespace(major=13, minor=0))
+    cuda.nvrtc.nvrtcGetSupportedArchs.return_value = (0, [75, 89, 121])
+    cuda.driver.cuModuleLoadData.return_value = (0, "module")
+    monkeypatch.setitem(sys.modules, "cuda.bindings", cuda)
+    return cuda
+
+
+@pytest.mark.parametrize(
+    "major,minor,expected", [(8, 9, "compute_89"), (9, 0, "compute_89"), (13, 0, "compute_121")]
+)
+def test_hdr_uses_highest_compatible_ptx_target(kernel_bindings, major, minor, expected):
+    props = SimpleNamespace(major=major, minor=minor)
+    kernel_bindings.runtime.cudaGetDeviceProperties.return_value = (0, props)
+    with patch.object(kernel_module, "compile_module", return_value=(b"ptx", "13.5")) as compile_:
+        hdr_kernels.HdrKernels(17, 3)
+    kernel_bindings.runtime.cudaGetDeviceProperties.assert_called_once_with(3)
+    kernel_bindings.nvrtc.nvrtcGetSupportedArchs.assert_called_once_with()
+    compile_.assert_called_once_with("p010.cu", expected, cubin=False)
+    kernel_bindings.driver.cuModuleLoadData.assert_called_once_with(b"ptx")
+
+
+def test_sdr_keeps_native_target_on_newer_gpu(kernel_bindings):
+    with patch.object(kernel_module, "compile_module", return_value=(b"cubin", "13.5")) as compile_:
+        kernel_module.KernelModule(17, 3, "sdr_bt709.cu", cubin=True)
+    kernel_bindings.nvrtc.nvrtcGetSupportedArchs.assert_not_called()
+    compile_.assert_called_once_with("sdr_bt709.cu", "sm_130", cubin=True)
+
+
+@pytest.mark.parametrize("supported", [[], [140, 141]])
+def test_hdr_rejects_missing_compatible_ptx_target(kernel_bindings, supported):
+    kernel_bindings.nvrtc.nvrtcGetSupportedArchs.return_value = (0, supported)
+    with (
+        patch.object(kernel_module, "compile_module") as compile_,
+        pytest.raises(kernel_module.CompilerUnavailable, match="PTX.*compute_130") as exc,
+    ):
+        hdr_kernels.HdrKernels(17, 3)
+    assert exc.value.reason == "unsupported-target"
+    compile_.assert_not_called()
+    kernel_bindings.driver.cuModuleLoadData.assert_not_called()
+
+
+def test_hdr_preserves_architecture_query_error(kernel_bindings):
+    kernel_bindings.nvrtc.nvrtcGetSupportedArchs.return_value = (3, [])
+    with pytest.raises(ColorContractError, match="nvrtcGetSupportedArchs.*status 3") as exc:
+        hdr_kernels.HdrKernels(17, 3)
+    assert type(exc.value) is ColorContractError
+    kernel_bindings.nvrtc.nvrtcCreateProgram.assert_not_called()
+
+
+def test_hdr_does_not_retry_or_hide_ptx_load_failure(kernel_bindings):
+    kernel_bindings.driver.CUresult.CUDA_ERROR_NO_BINARY_FOR_GPU = 209
+    kernel_bindings.driver.cuModuleLoadData.return_value = (209, None)
+    with (
+        patch.object(kernel_module, "compile_module", return_value=(b"ptx", "13.5")) as compile_,
+        pytest.raises(ColorContractError, match="cuModuleLoadData.*status 209") as exc,
+    ):
+        hdr_kernels.HdrKernels(17, 3)
+    assert type(exc.value) is ColorContractError
+    compile_.assert_called_once_with("p010.cu", "compute_121", cubin=False)
+    kernel_bindings.driver.cuModuleLoadData.assert_called_once_with(b"ptx")
+
+
+@pytest.mark.parametrize("status", [5, 6])
+def test_compile_failure_preserves_diagnostics_and_destroy_error(kernel_bindings, status):
     log = b"bad \xff token\0"
-    nv = Mock()
+    nv = kernel_bindings.nvrtc
+    nv.nvrtcResult.NVRTC_ERROR_INVALID_OPTION = 5
     nv.nvrtcVersion.return_value = (0, 14, 2)
     nv.nvrtcCreateProgram.return_value = (0, "prog")
-    nv.nvrtcCompileProgram.return_value = (6,)
+    nv.nvrtcCompileProgram.return_value = (status,)
     nv.nvrtcGetProgramLogSize.return_value = (0, len(log))
 
     def write_log(_, buffer):
@@ -26,19 +93,21 @@ def test_compile_failure_preserves_diagnostics_and_destroy_error(monkeypatch):
 
     nv.nvrtcGetProgramLog.side_effect = write_log
     nv.nvrtcDestroyProgram.return_value = (9,)
-    monkeypatch.setitem(sys.modules, "cuda.bindings", SimpleNamespace(nvrtc=nv))
     with pytest.raises(
-        ColorContractError, match=r"NVRTC 14.2.*compute_89.*status 6.*bad . token"
+        ColorContractError, match=rf"NVRTC 14.2.*compute_121.*status {status}.*bad . token"
     ) as exc:
-        kernel_module.compile_module("p010.cu", "compute_89", cubin=False)
+        hdr_kernels.HdrKernels(17, 3)
+    assert type(exc.value) is ColorContractError
     assert "\ufffd" in str(exc.value)
     assert "nvrtcDestroyProgram" in exc.value.__notes__[0]
+    nv.nvrtcCompileProgram.assert_called_once()
     nv.nvrtcDestroyProgram.assert_called_once_with("prog")
     nv.nvrtcGetPTX.assert_not_called()
+    kernel_bindings.driver.cuModuleLoadData.assert_not_called()
 
     nv.nvrtcGetProgramLogSize.return_value = (2, 0)
-    error = kernel_module._compile_error("prog", 6, "compute_89", "p010.cu")
-    assert "status 6" in str(error) and "compiler log unavailable" in str(error)
+    error = kernel_module._compile_error("prog", status, "compute_121", "p010.cu")
+    assert f"status {status}" in str(error) and "compiler log unavailable" in str(error)
 
 
 @pytest.mark.parametrize("fail_alloc,fail_reset", [(True, False), (False, True), (False, False)])
