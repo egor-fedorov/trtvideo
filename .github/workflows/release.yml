@@ -213,7 +213,7 @@ jobs:
         if: ${{ !github.event.release.prerelease }}
         env:
           DIST: ${{ runner.temp }}/python-dist-${{ needs.prepare.outputs.artifact-id }}
-        run: bash .github/scripts/test-native-dist.sh "$DIST"
+        run: bash .github/scripts/test-native-dist.sh "$DIST" "$RUNNER_TEMP"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -385,6 +385,9 @@ jobs:
             if [[ "$PRERELEASE" == false ]]; then
               echo "python_sha256:"
               printf '%s\n' "${CHECKSUMS:?Missing distribution checksums}"
+              echo "native_constraints_sha256:"
+              cd "$RUNNER_TEMP"
+              sha256sum -- trtvideo-{gpu,demo}-constraints.txt
             fi
           } > "$RUNNER_TEMP/trtvideo-release.txt"
 
@@ -401,19 +404,21 @@ jobs:
             "$PRODUCTION" "$MODEL_TOOLS" "$VERSION" "$REVISION" "$PRERELEASE"
 
       - name: Attach verified records to GitHub Release
+        id: attach
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_DIGEST: ${{ steps.production_image.outputs.digest }}
           MODEL_TOOLS_DIGEST: ${{ steps.model_tools_image.outputs.digest }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            trtvideo-release.txt \
-            trtvideo-image-digest.txt \
-            trtvideo-model-tools-image-digest.txt \
-            --clobber
+          records=(trtvideo-release.txt trtvideo-image-digest.txt trtvideo-model-tools-image-digest.txt)
+          if [[ "$PRERELEASE" == false ]]; then
+            records+=(trtvideo-{gpu,demo}-constraints.txt)
+          fi
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${records[@]}" --clobber
           {
             echo "### Published images"
             echo

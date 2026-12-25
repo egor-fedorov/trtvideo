@@ -59,7 +59,7 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 
 # Install just the project into a relocatable filesystem overlay, not another venv.
 FROM runtime-deps AS project
-COPY README.md LICENSE ./
+COPY README.md PYPI_README.md LICENSE ./
 COPY src/ src/
 COPY LICENSE THIRD_PARTY_NOTICES.md /project/usr/share/doc/trtvideo/
 COPY docs/LICENSING.md /project/usr/share/doc/trtvideo/LICENSING.md

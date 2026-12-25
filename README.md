@@ -416,6 +416,12 @@ video and machine-readable validation report are:
 .demo/demo-result.json
 ```
 
+If the GPU host cannot reach the sources, copy the two verified originals
+from another run of the same version into the chosen demo root:
+`models/RealESRGAN_x2plus.pth` and `sources/Jacqueville-beach-2026.webm`.
+The demo checks their size and SHA-256 before reuse. Do not copy the engine
+or timing cache from another machine.
+
 Use `trtvideo demo --root DIR` to keep the cache and output elsewhere,
 `--gpu-id N` to select a visible GPU, or `--force` to rebuild generated
 assets. Keep the root on a mounted host directory so it survives `--rm`;

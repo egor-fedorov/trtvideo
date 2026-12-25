@@ -2,7 +2,7 @@
 name = "trtvideo"
 version = "0.7.0"
 description = "GPU-resident TensorRT video upscaling from compressed input to muxed output"
-readme = "README.md"
+readme = "PYPI_README.md"
 requires-python = ">=3.12,<3.13"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
