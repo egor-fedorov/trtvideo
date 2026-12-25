@@ -231,6 +231,7 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - `make test` and the test stage of `make check` show GPU-free test progress
   by file and report one total duration for the pytest session. The lightweight
   gate also tests ONNX precision detection and lints shell scripts with ShellCheck.
+  CI runs the media tests on both FFmpeg 5.1 and 6.1.
 - Both release runners check the live Git tag against the event commit on
   every attempt, including retries. GHCR promotion rechecks it after GPU
   acceptance. Missing or moved tags and ambiguous registry lookups stop the

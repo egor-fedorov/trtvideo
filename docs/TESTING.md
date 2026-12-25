@@ -60,7 +60,11 @@ FP16 weights and non-tensor value info). To run only the FFmpeg tests:
 make test-media-integration
 ```
 
-It creates a synthetic MKV with two audio tracks, a subtitle, chapters, global
+CI runs the media cases on both Debian with FFmpeg 5.1 (the checks image)
+and Ubuntu 24.04 with FFmpeg 6.1 (the production version family). This exercises
+both the legacy rotation path and the `-display_rotation` option.
+
+The suite creates a synthetic MKV with two audio tracks, a subtitle, chapters, global
 metadata, and an attachment. The test applies the shared output mapping,
 validates every preserved stream with `ffprobe`, and fully decodes video plus
 both audio tracks. A separate case confirms that MP4 preflight rejects source
