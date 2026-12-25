@@ -121,12 +121,59 @@ def _name_unnamed_nodes(graph: GraphProto) -> None:
             node.name = f"{prefix}{index}"
 
 
+def _restore_binding(graph: GraphProto, *, is_input: bool, expected: int) -> None:
+    """Keep the original public name and cast only across a changed boundary."""
+    import onnx
+
+    binding = graph.input[0] if is_input else graph.output[0]
+    actual = binding.type.tensor_type.elem_type
+    if actual == expected:
+        return
+    if actual not in (onnx.TensorProto.FLOAT, onnx.TensorProto.FLOAT16):
+        raise OnnxBundleError(f"Cannot determine converted ONNX type for {binding.name}")
+
+    name = binding.name
+    nodes = list(_graph_nodes(graph))
+    if not is_input and not any(name in n.input for n in nodes):
+        # Resize can already end in a converter-inserted Cast to FP16. Retarget
+        # it instead of rounding to half and immediately converting back.
+        for node in graph.node:
+            if node.op_type == "Cast" and not node.domain and name in node.output:
+                for attr in node.attribute:
+                    if attr.name == "to":
+                        attr.i = expected
+                        binding.type.tensor_type.elem_type = expected
+                        return
+
+    names = {s for node in nodes for s in (node.name, *node.input, *node.output)}
+    names.update(t.name for t in (*graph.initializer, *graph.value_info))
+    inner = f"{name}_trtvideo_internal"
+    while inner in names:
+        inner += "_"
+    for node in graph.node:
+        for index, value in enumerate(node.input):
+            if value == name:
+                node.input[index] = inner
+        if not is_input:
+            for index, value in enumerate(node.output):
+                if value == name:
+                    node.output[index] = inner
+    binding.type.tensor_type.elem_type = expected
+    if is_input:
+        graph.node.insert(0, onnx.helper.make_node("Cast", [name], [inner], to=actual, name=inner))
+    else:
+        graph.node.append(onnx.helper.make_node("Cast", [inner], [name], to=expected, name=inner))
+
+
 def convert_to_mixed_precision(source_path: str, output_path: str) -> None:
     """Convert FP32 ONNX to mixed-precision FP16 without running inference."""
     import onnx
 
     float16 = _fp16_converter()
     model = onnx.load(source_path)
+    input_type = model.graph.input[0].type.tensor_type.elem_type
+    output_type = model.graph.output[0].type.tensor_type.elem_type
+    has_half_io = onnx.TensorProto.FLOAT16 in (input_type, output_type)
     _name_unnamed_nodes(model.graph)
     with warnings.catch_warnings():
         # These messages report the expected clamping of constants below FP16 range.
@@ -135,10 +182,25 @@ def convert_to_mixed_precision(source_path: str, output_path: str) -> None:
             message=FLOAT16_TRUNCATION_WARNING,
             category=UserWarning,
         )
-        converted_model = float16.convert_float_to_float16(
-            model,
-            keep_io_types=KEEP_IO_TYPES_FOR_FP16,
-        )
+        try:
+            converted_model = float16.convert_float_to_float16(
+                model,
+                keep_io_types=KEEP_IO_TYPES_FOR_FP16,
+                check_fp16_ready=not has_half_io,
+            )
+            graph = converted_model.graph
+            if has_half_io:
+                # The converter can retain stale FP16 annotations for operators
+                # that it actually runs in FP32. Infer their real output types.
+                del graph.value_info[:]
+                graph.output[0].type.tensor_type.ClearField("elem_type")
+                converted_model = onnx.shape_inference.infer_shapes(
+                    converted_model, check_type=True, strict_mode=True
+                )
+        except (ValueError, onnx.shape_inference.InferenceError) as exc:
+            raise OnnxBundleError(f"Cannot convert ONNX to mixed FP16: {exc}") from exc
+    _restore_binding(converted_model.graph, is_input=True, expected=input_type)
+    _restore_binding(converted_model.graph, is_input=False, expected=output_type)
     onnx.save(converted_model, output_path)
 
 
@@ -183,8 +245,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> No
         choices=["fp32", "fp16"],
         default="fp32",
         help=(
-            "Output ONNX precision. fp16 rewrites float tensors to FP16 and keeps "
-            "input/output tensors as FP32."
+            "Output ONNX precision. fp16 converts the graph to mixed FP16 while "
+            "preserving the original input and output types."
         ),
     )
     parser.add_argument(
@@ -206,7 +268,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "prepare-onnx") -> No
         sys.exit(f"ERROR: {exc}")
 
 
-def _check_graph(path: Path) -> None:
+def _check_graph(path: Path) -> tuple[tuple[str, bytes], ...]:
     import onnx
 
     try:
@@ -222,6 +284,12 @@ def _check_graph(path: Path) -> None:
             "build-engine will check the TensorRT dimensions.",
             file=sys.stderr,
         )
+    if len(model.graph.input) != 1 or len(model.graph.output) != 1:
+        raise OnnxBundleError("ONNX must contain exactly one input and one output")
+    return tuple(
+        (value.name, value.type.tensor_type.SerializeToString())
+        for value in (model.graph.input[0], model.graph.output[0])
+    )
 
 
 def _prepare(args: argparse.Namespace) -> None:
@@ -290,10 +358,13 @@ def _prepare(args: argparse.Namespace) -> None:
                     input_w=width,
                     scale=scale,
                 )
-            _check_graph(static)
+            bindings = _check_graph(static)
             if args.precision == "fp16":
                 convert_to_mixed_precision(str(static), str(staged))
-                _check_graph(staged)
+                if _check_graph(staged) != bindings:
+                    raise OnnxBundleError(
+                        "FP16 conversion changed ONNX input/output names, shapes or types"
+                    )
 
         size_mb = output.stat().st_size / (1024 * 1024)
         log(

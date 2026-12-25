@@ -1,5 +1,7 @@
 """Exercise prepared shapes with the real FP16 converter and CPU ONNX Runtime."""
 
+import json
+
 import numpy as np
 import onnx
 import onnxruntime as ort
@@ -45,7 +47,8 @@ def test_computed_size_matches_execution(tmp_path, op, precision):
 
 
 @pytest.mark.parametrize("precision", ["fp32", "fp16"])
-def test_computed_resize_preserves_executable_variant(tmp_path, precision):
+@pytest.mark.parametrize("receipt", ["valid", "tampered", "missing", "unreadable"])
+def test_computed_resize_preserves_executable_variant(tmp_path, precision, receipt):
     source = resize_to_input(tmp_path, round_down=True)
     out = tmp_path / "out"
     args = [
@@ -60,10 +63,17 @@ def test_computed_resize_preserves_executable_variant(tmp_path, precision):
     ]
     prepare_onnx.main([*args, "1"])
     (graph,) = out.glob("*.onnx")
-    before = graph.read_bytes(), preparation_path(graph).read_bytes()
+    path = preparation_path(graph)
+    if receipt == "tampered":
+        path.write_text(json.dumps({**json.loads(path.read_text()), "scale": 2}))
+    elif receipt == "missing":
+        path.unlink()
+    elif receipt == "unreadable":
+        path.write_text("{")
+    before = {p: p.read_bytes() for p in out.iterdir()}
     with pytest.raises(SystemExit, match="--output-dir"):
         prepare_onnx.main([*args, "2"])
-    assert (graph.read_bytes(), preparation_path(graph).read_bytes()) == before
+    assert {p: p.read_bytes() for p in out.iterdir()} == before
     inputs = np.ones((1, 3, 64, 64), np.float32)
     session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
     (output,) = session.run(None, {"x": inputs})
@@ -71,11 +81,20 @@ def test_computed_resize_preserves_executable_variant(tmp_path, precision):
 
 
 @pytest.mark.parametrize("existing_name", ["", "trtvideo_node_0"])
-def test_fp16_names_only_unnamed_nodes_before_inserting_casts(tmp_path, existing_name):
+@pytest.mark.parametrize("input_dtype", [np.float32, np.float16])
+@pytest.mark.parametrize("output_dtype", [np.float32, np.float16])
+def test_fp16_preserves_resize_bindings(tmp_path, existing_name, input_dtype, output_dtype):
     source = resize_to_input(tmp_path, round_down=False)
     model = onnx.load(source)
     model.graph.node[0].name = ""
     model.graph.node[1].name = existing_name
+    input_type = onnx.helper.np_dtype_to_tensor_dtype(np.dtype(input_dtype))
+    output_type = onnx.helper.np_dtype_to_tensor_dtype(np.dtype(output_dtype))
+    model.graph.input[0].type.tensor_type.elem_type = input_type
+    model.graph.output[0].type.tensor_type.elem_type = output_type
+    if input_type != output_type:
+        model.graph.node[1].output[0] = "resized"
+        model.graph.node.append(onnx.helper.make_node("Cast", ["resized"], ["y"], to=output_type))
     onnx.checker.check_model(model, full_check=True)
     onnx.save(model, source)
     original = source.read_bytes()
@@ -99,10 +118,13 @@ def test_fp16_names_only_unnamed_nodes_before_inserting_casts(tmp_path, existing
     assert names["Shape"] and names["Resize"] and names["Shape"] != names["Resize"]
     if existing_name:
         assert names["Resize"] == existing_name
-    data = np.ones((1, 3, 64, 64), np.float32)
+    data = np.linspace(0, 1, num=3 * 64 * 64, dtype=input_dtype).reshape(1, 3, 64, 64)
     session = ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
+    assert session.get_inputs()[0].name == "x"
+    assert session.get_outputs()[0].name == "y"
     (output,) = session.run(None, {"x": data})
-    np.testing.assert_array_equal(output, data)
+    assert output.dtype == output_dtype
+    np.testing.assert_allclose(output, data.astype(output_dtype), atol=5e-4)
     prepared = graph.read_bytes()
     prepare_onnx.main(args)
     assert graph.read_bytes() == prepared

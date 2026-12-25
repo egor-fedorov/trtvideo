@@ -32,8 +32,7 @@ def graph(path, width, *, fp16, weight=1.0):
 
 @pytest.fixture
 def cache(tmp_path, monkeypatch):
-    converter = dict(policy_version=1, onnx="1.23", onnxconverter_common="1.16", keep_io_types=True)
-    monkeypatch.setattr(onnx_preparation, "current_fp16_converter", lambda: converter)
+    monkeypatch.setattr(onnx_preparation, "version", lambda _: "1.16")
     variants = [
         dict(
             name=str(w),
@@ -109,7 +108,7 @@ def test_verify_rejects_unproven_cache_and_rebuilds_only_one_variant(cache, tmp_
         elif fault == "version":
             doc["converter"]["onnxconverter_common"] = "1.15"
         elif fault == "policy":
-            doc["converter"]["policy_version"] = 9
+            doc["converter"]["policy_version"] = 2
         elif fault == "io":
             doc["converter"]["keep_io_types"] = False
         elif fault == "width":
