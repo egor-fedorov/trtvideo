@@ -47,6 +47,57 @@ def probe(path, stream, *, count_frames=False):
 
 
 class VideoTimestampsTest(unittest.TestCase):
+    def test_native_encoder_failure_is_a_cli_error(self):
+        import PyNvVideoCodec as nvc
+
+        if nvc.GetEncoderCaps(gpuid=0, codec="h264").get("width_min", 0) <= 128:
+            self.skipTest("Device does not report a minimum H.264 width above 128")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, engine, output = root / "tiny.mp4", root / "tiny.engine", root / "out.mp4"
+            _build_identity(engine, (1, 3, 72, 128), trt.float32)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=128x72:r=24:d=0.25",
+                    "-c:v",
+                    "libx264",
+                    "-bf",
+                    "0",
+                    source,
+                ],
+                check=True,
+            )
+            result = subprocess.run(
+                [
+                    "trtvideo",
+                    "--engine",
+                    engine,
+                    "--input",
+                    source,
+                    "--output",
+                    output,
+                    "--bitrate-mbps",
+                    "2",
+                    "--max-frames",
+                    "3",
+                    "--quiet",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("ERROR: NVENC initialization (128x72) failed:", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse(output.exists())
+            self.assertFalse(list(root.glob(".*.partial.*")))
+
     def test_incomplete_mp4_never_replaces_previous_output(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

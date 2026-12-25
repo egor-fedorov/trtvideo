@@ -76,6 +76,57 @@ def test_pipeline_import_without_site_packages():
     )
 
 
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_native_encoder_error_preserves_cause_and_existing_output(
+    tmp_path, monkeypatch, unsupported
+):
+    class CodecError(Exception):
+        pass
+
+    class Unsupported(Exception):
+        pass
+
+    config = ProcessConfig(
+        tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4", bitrate_mbps=1, quiet=True
+    )
+    config.engine_path.touch()
+    config.input_path.touch()
+    config.output_path.write_bytes(b"previous")
+    pipeline = nvcodec.NvcodecPipeline(config)
+    runtime = SimpleNamespace(input_w=320, input_h=192, output_w=320, output_h=192)
+    decoder = Mock()
+    failure = (Unsupported if unsupported else CodecError)(
+        "CreateEncoder : \nError code : 8\nat /project/src/encoder.cpp:42"
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "PyNvVideoCodec",
+        SimpleNamespace(
+            PyNvVCException=CodecError,
+            PyNvVCExceptionUnsupported=Unsupported,
+            ThreadedDecoder=Mock(return_value=decoder),
+            OutputColorType=Mock(),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "trtvideo.runtime.cvcuda_tensorrt",
+        SimpleNamespace(CvcudaTensorRTRuntime=Mock(return_value=runtime)),
+    )
+    monkeypatch.setattr(nvcodec, "probe_video", lambda path: replace(INFO, start_pts=0))
+    monkeypatch.setattr("trtvideo.video.output.transaction.preflight_output_container", Mock())
+    monkeypatch.setattr(pipeline, "_setup_encoder", Mock(side_effect=failure))
+    with pytest.raises(
+        PipelineError,
+        match=r"NVENC initialization \(320x192\) failed: CreateEncoder : Error code : 8$",
+    ) as raised:
+        pipeline.run()
+    assert raised.value.__cause__ is failure
+    decoder.end.assert_called_once_with()
+    assert config.output_path.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {config.engine_path, config.input_path, config.output_path}
+
+
 @pytest.mark.parametrize("source", ["video_bit_rate", "container_bit_rate"])
 def test_auto_bitrate_rejects_vbv_overflow_before_opening_codecs(tmp_path, monkeypatch, source):
     config = ProcessConfig(tmp_path / "engine", tmp_path / "in.mp4", tmp_path / "out.mp4")

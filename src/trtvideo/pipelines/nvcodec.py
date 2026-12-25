@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Generator, Iterator
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from fractions import Fraction
 from functools import partial
 from pathlib import Path
@@ -69,6 +69,17 @@ if TYPE_CHECKING:
     from PyNvVideoCodec import DecodedFrame, PyNvEncoder, ThreadedDecoder
 
     from trtvideo.runtime.cvcuda_tensorrt import CvcudaTensorRTRuntime
+
+
+@contextmanager
+def _codec_errors(stage: str) -> Generator[None, None, None]:
+    import PyNvVideoCodec as nvc
+
+    try:
+        yield
+    except (nvc.PyNvVCException, nvc.PyNvVCExceptionUnsupported) as exc:
+        detail = " ".join(str(exc).partition("\nat /")[0].split()) or type(exc).__name__
+        raise PipelineError(f"{stage} failed: {detail}") from exc
 
 
 class NvcodecPipeline:
@@ -156,10 +167,11 @@ class NvcodecPipeline:
         if self._hdr:
             from trtvideo.video.nvcodec.capabilities import require_encoder, require_main10_decoder
 
-            require_main10_decoder(self.config.gpu_id, (info.width, info.height))
-            require_encoder(
-                self.config.gpu_id, self.config.codec, ten_bit=self._hdr.mode == "preserve"
-            )
+            with _codec_errors("HDR codec capability query"):
+                require_main10_decoder(self.config.gpu_id, (info.width, info.height))
+                require_encoder(
+                    self.config.gpu_id, self.config.codec, ten_bit=self._hdr.mode == "preserve"
+                )
             self._static_hdr = inspect_hdr(self.config.input_path, info.stream_side_data)
         else:
             check_sequence(self.config.input_path, info.codec_name)
@@ -252,9 +264,11 @@ class NvcodecPipeline:
                 )
 
             bitrate = self._resolve_bitrate(runtime)
-            self._setup_decoder()
+            with _codec_errors("NVDEC initialization"):
+                self._setup_decoder()
             self._lifecycle.mark_phase("decoder_initialized")
-            self._setup_encoder(bitrate)
+            with _codec_errors(f"NVENC initialization ({runtime.output_w}x{runtime.output_h})"):
+                self._setup_encoder(bitrate)
             self._lifecycle.mark_phase("encoder_initialized")
 
             if self._total_frames is None:
@@ -268,6 +282,7 @@ class NvcodecPipeline:
         wall_start = time.perf_counter()
         frames = self._decode_frames()
         with (
+            _codec_errors("NVDEC/NVENC frame processing"),
             self._nvtx.range("trtvideo.frame_loop"),
             self._profiler.capture(runtime.create_timing_event)
             if self._profiler
@@ -277,7 +292,7 @@ class NvcodecPipeline:
             self._run_frame_loop(frames, frame_times, frame_loop_started=wall_start)
         frame_loop_sec = time.perf_counter() - wall_start
         self._lifecycle.mark_phase("frame_loop_completed")
-        with self._nvtx.range("trtvideo.finalize"):
+        with _codec_errors("Video finalization"), self._nvtx.range("trtvideo.finalize"):
             self._finalize()
         self._lifecycle.mark_phase("pipeline_finalized")
         return frame_loop_sec, time.perf_counter() - wall_start

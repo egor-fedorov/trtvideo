@@ -4,6 +4,9 @@ from enum import Enum
 from trtvideo.runtime.buffers import CudaArray, CudaBufferProvider
 from trtvideo.video.nvcodec.encoder import NvencPacket
 
+class PyNvVCException(Exception): ...
+class PyNvVCExceptionUnsupported(Exception): ...
+
 class MEDIA_FORMAT(Enum):
     MP4 = ...
 
