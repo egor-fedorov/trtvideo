@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.diagnostics.nsight_evidence import NSIGHT_FRAMES
 from benchmarks.scripts.runtime import docker
 from benchmarks.scripts.runtime.io import write_json
 from benchmarks.scripts.workflow.matrix import Selection
@@ -158,7 +159,7 @@ def _suite(root: Path, op: str, job: Job) -> int:
     if who in {"tas", "vstrt"}:
         args += ["--execution-profile", job.profile]
     if who == "nsight":
-        args += ["--frames", "120"]
+        args += ["--frames", str(NSIGHT_FRAMES)]
     if planning:
         args += ["--dry-run"]
     command = module(

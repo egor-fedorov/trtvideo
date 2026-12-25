@@ -47,13 +47,15 @@ from benchmarks.scripts.tuning.contract import (
     TuningContractError,
     load_tuning_contract,
 )
+from benchmarks.scripts.tuning.evidence import RepositoryEvidence
 from benchmarks.scripts.tuning.rank import (
     PRODUCTS,
+    InferenceEvidence,
     TuningEvidenceError,
     candidate_directory,
-    candidate_failures,
     load_disqualifications,
     load_tas_preflight,
+    product_failures,
     rank_tuned_candidates,
     verify_unstable_confirmation,
 )
@@ -899,9 +901,16 @@ def _winner_signature(winners: dict[str, Candidate]) -> str:
     return "__".join(winners[implementation].candidate_id for implementation in sorted(winners))
 
 
-def _candidate_failures(report_path: Path, *, tensor: bool) -> dict[str, str]:
+def _candidate_failures(
+    report_path: Path, *, tensor: bool, evidence: InferenceEvidence | None = None
+) -> dict[str, str]:
     try:
-        return candidate_failures(_load_json(report_path), tensor=tensor)
+        report = _load_json(report_path)
+        if not tensor:
+            return product_failures(report)
+        if evidence is None:
+            raise TuningWorkflowError("Shared-input inference requires verified capture evidence")
+        return evidence.failures(report_path, report)
     except TuningEvidenceError as exc:
         raise TuningWorkflowError(str(exc)) from exc
 
@@ -1083,7 +1092,17 @@ def run_winner_quality(args: TuningOptions) -> dict[str, Any]:
             _record_disqualifications(
                 disqualifications_path,
                 winners=winners,
-                failures=_candidate_failures(report, tensor=tensor),
+                failures=_candidate_failures(
+                    report,
+                    tensor=tensor,
+                    evidence=InferenceEvidence(
+                        RepositoryEvidence(paths.root),
+                        workload,
+                        args.variant,
+                        selection["tas_preflight"],
+                        {c.candidate_id: c.execution_profile() for c in winners.values()},
+                    ),
+                ),
                 evidence=report,
                 paths=paths,
             )

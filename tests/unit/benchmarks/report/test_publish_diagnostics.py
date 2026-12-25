@@ -18,7 +18,7 @@ from benchmarks.scripts.report.publish_diagnostics import (
     analyze_nsight_sqlite,
 )
 from benchmarks.scripts.runtime.io import sha256_file, write_json
-from tests.unit.benchmarks.diagnostics.evidence import write_nsight_capture
+from tests.unit.benchmarks.diagnostics.evidence import shorten_capture, write_nsight_capture
 
 
 def _write_trace_database(path: Path) -> None:
@@ -270,6 +270,42 @@ def test_nsight_checks_the_frame_denominator_before_reading_sqlite(
     write_json(directory / "manifest.json", manifest)
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: pytest.fail("unchecked analysis"))
     with pytest.raises(DiagnosticPublicationError, match="Nsight frames"):
+        publish_diagnostics._compact_nsight(source, manifest["environment"], "a" * 40)
+
+
+@pytest.mark.parametrize(
+    ("fault", "error"),
+    [
+        ("counts", "video timing"),
+        ("short", "120-frame"),
+        ("duration", "duration"),
+        ("rate", "fps"),
+        ("gop", "keyframe_interval"),
+        ("contract", "workload cadence"),
+    ],
+)
+def test_nsight_requires_canonical_cadence_before_opening_sqlite(
+    nsight_archive, monkeypatch, fault, error
+):
+    source, directory, manifest = nsight_archive
+    validation = manifest["profile"]["output_validation"]
+    observed = validation["observed"]
+    if fault in {"counts", "short"}:
+        shorten_capture(manifest, adjust_timing=fault == "short")
+    elif fault == "duration":
+        observed["duration_sec"] = 1.0
+    elif fault == "rate":
+        observed["fps"] = "60/1"
+    elif fault == "gop":
+        observed["keyframe_gaps_frames"] = [23] * 4
+    else:
+        validation["contract"].update(fps="30/1", gop_frames=30)
+        observed.update(
+            fps="30/1", duration_sec=4.0, keyframe_count=4, keyframe_gaps_frames=[30] * 3
+        )
+    write_json(directory / "manifest.json", manifest)
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: pytest.fail("unchecked analysis"))
+    with pytest.raises(DiagnosticPublicationError, match=error):
         publish_diagnostics._compact_nsight(source, manifest["environment"], "a" * 40)
 
 

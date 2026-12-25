@@ -302,7 +302,11 @@ check for each I/O path. Numeric preprocessing differences are diagnostic and ne
 disqualify a candidate. Sweep FPS is never published as a final product
 comparison. Replay applies the same failure classification: a different
 canonical input or a shared product-path failure cannot justify promotion.
-The recorded reason must match the failed comparison for that candidate.
+For an inference rejection, selection, resume and export check the reference
+and both candidates' capture manifests for the selected profiles. Each input
+frame must have the same digest across all three. Every output error must be
+reproducible from the recorded metrics and workload thresholds. Retain the
+three manifests with the failed report; raw tensors are not needed for replay.
 
 The project is not silently tuned during this search. Its profile is fixed in
 the same contract to the best already verified production configuration:
@@ -390,6 +394,8 @@ codec, pixel format, color tags, FPS, duration, frame count, B-frames, keyframe
 interval, actual bitrate, and monotonic PTS/DTS. The full FFmpeg decode reports
 the frame count with timestamp passthrough; the container's declared count
 cannot substitute for it. Packet count and timestamps are checked separately.
+The last GOP runs from the final keyframe through the end of the clip. It may
+be shorter than a full GOP but cannot exceed the target by more than one frame.
 These checks are outside the timed process. The trtvideo suite probes the input
 once in the parent and checks each warmup and measured output independently.
 The timed product process still opens and probes its own input.
@@ -772,7 +778,10 @@ execution. Profiler-affected FPS is never published. Collection records SHA-256
 for both the trace and standalone SQLite database. Resume and export verify
 these digests. The profile command's `--max-frames`, requested count, output
 contract, decoded frames, packets and luma fingerprint count must all agree
-before the frame count can be used as a denominator.
+before the frame count can be used as a denominator. The workflow and
+publisher also require the canonical 120 frames at 24 FPS and check duration
+and GOP spacing before opening SQLite. Shorter standalone traces are useful
+for local analysis but cannot replace the workflow capture.
 
 ## Environment Contract
 

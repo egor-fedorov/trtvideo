@@ -24,7 +24,8 @@ from benchmarks.scripts.runtime.io import (
     sha256_file,
     verify_file,
 )
-from benchmarks.scripts.tuning.rank import TuningEvidenceError, candidate_failures
+from benchmarks.scripts.tuning.evidence import RepositoryEvidence
+from benchmarks.scripts.tuning.rank import InferenceEvidence, TuningEvidenceError, product_failures
 from benchmarks.scripts.workflow.operations import RUNNERS, Job
 
 
@@ -158,7 +159,9 @@ def _sweep_receipt(root: Path, directory: Path) -> dict[str, str]:
     return receipt
 
 
-def _exclusion_receipt(root: Path, directory: Path, selection: dict[str, Any]) -> dict[str, str]:
+def _exclusion_receipt(
+    root: Path, directory: Path, selection: dict[str, Any], job: Job
+) -> dict[str, str]:
     """Bind the final promotion to the rejection list and each failing report."""
     index = directory / "disqualifications.json"
     excluded = selection["disqualifications"]
@@ -172,10 +175,25 @@ def _exclusion_receipt(root: Path, directory: Path, selection: dict[str, Any]) -
     candidates = {c["candidate_id"]: c for c in selection["candidates"]}
     for key, rejection in excluded.items():
         name = rejection["evidence"]
-        report, receipt[name] = read_json_snapshot(_local(root, name), error=ValueError)
+        path = _local(root, name)
+        report, receipt[name] = read_json_snapshot(path, error=ValueError)
         tensor = report["document_type"] == "inference-parity"
         try:
-            failures = candidate_failures(report, tensor=tensor)
+            if tensor:
+                evidence = InferenceEvidence(
+                    RepositoryEvidence(root),
+                    read_json_object(root / job.manifest, error=ValueError),
+                    job.variant,
+                    selection["tas_preflight"],
+                    {k: c["execution_profile"] for k, c in candidates.items()},
+                )
+                failures = evidence.failures(path, report)
+                if key not in path.parent.parent.name.split("__"):
+                    raise ValueError(f"Disqualification changed candidate: {name}")
+            elif report["document_type"] == "product-output-parity":
+                failures = product_failures(report)
+            else:
+                raise ValueError(f"Unexpected disqualification report: {name}")
         except TuningEvidenceError as exc:
             raise ValueError(f"Invalid disqualification: {name}: {exc}") from exc
         if (
@@ -276,7 +294,7 @@ def step_receipt(
             _verify_preflight(root, report, need_video=need_preflight_video)
         elif op == "run-tuned-quality" and path.name == "selection.json":
             selection, receipt[name] = read_json_snapshot(path, error=ValueError)
-            receipt.update(_exclusion_receipt(root, path.parent, selection))
+            receipt.update(_exclusion_receipt(root, path.parent, selection, job))
         elif op == "run-tuned-quality" and path.name == "final-quality.json":
             report, receipt[name] = read_json_snapshot(path, error=ValueError)
             link = report["selection"]

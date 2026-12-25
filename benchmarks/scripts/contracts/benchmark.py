@@ -149,9 +149,12 @@ def video_timing_errors(
             and isinstance(gaps, list)
             and len(gaps) == count - 1
             and all(is_integer(gap) and gap > 0 and abs(gap - gop_frames) <= 1 for gap in gaps)
-            and sum(gaps) < frames
         ):
             errors["keyframe_interval"] = f"expected {gop_frames} +/- 1 frames, got {gaps!r}"
+        elif not 1 <= (tail := frames - sum(gaps)) <= gop_frames + 1:
+            errors["keyframe_interval"] = (
+                f"expected final GOP of 1..{gop_frames + 1} frames, got {tail}"
+            )
     return errors
 
 

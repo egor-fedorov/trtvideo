@@ -23,6 +23,7 @@ from benchmarks.scripts.contracts.engine import (
 )
 from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.diagnostics.nsight_evidence import (
+    NSIGHT_FRAMES,
     capture_frames,
     nsight_hashes,
     require_standalone_sqlite,
@@ -454,7 +455,7 @@ def _capture(
     hashes = {}
     if not errors:
         try:
-            capture_frames(args.frames, validation, profile_command)
+            capture_frames(args.frames, validation, profile_command, fps=manifest["clip"]["fps"])
             hashes = nsight_hashes(paths.trace, paths.sqlite)
         except (OSError, ValueError) as exc:
             errors.append(str(exc))
@@ -538,7 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--engine", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--gpu-id", type=int, default=0)
-    parser.add_argument("--frames", type=int, default=120)
+    parser.add_argument("--frames", type=int, default=NSIGHT_FRAMES)
     parser.add_argument("--nsys", default="nsys")
     parser.add_argument("--json", default=None)
     parser.add_argument("--dry-run", action="store_true")

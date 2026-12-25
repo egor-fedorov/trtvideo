@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from benchmarks.scripts.campaign.core import IMPLEMENTATIONS
 from benchmarks.scripts.contracts.manifest import ManifestContractError
 from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.quality.model_space import (
+    CaptureManifest,
     ModelSpaceError,
     TensorThresholds,
     evaluate_metrics,
 )
+from benchmarks.scripts.runtime.io import read_verified_json
+from benchmarks.scripts.tuning.evidence import EvidencePaths
 
 
 @dataclass(frozen=True)
@@ -47,17 +52,94 @@ class TensorReportExpectation:
     reference_execution_profile: dict[str, Any] | None = None
 
 
+def _check_capture(
+    source: EvidencePaths,
+    path: Path,
+    *,
+    entry: dict[str, Any],
+    contract: dict[str, Any],
+    scope: str,
+    canonical_input: str | None,
+) -> dict[int, str]:
+    """Bind the scored report to the recorded captures without reading tensor binaries."""
+    snapshot = read_verified_json(
+        source.resolve(source.canonical(path)),
+        sha256=entry.get("capture_manifest_sha256"),
+        label=f"Tensor {entry['implementation']} capture",
+        error=ManifestContractError,
+    )
+    try:
+        capture = CaptureManifest.from_dict(snapshot, path=path)
+    except ModelSpaceError as exc:
+        raise ManifestContractError(str(exc)) from exc
+    if (
+        capture.implementation != entry["implementation"]
+        or capture.capture_scope != scope
+        or capture.workload_id != contract["workload_id"]
+        or capture.variant != contract["variant"]
+        or capture.execution_profile != entry["execution_profile"]
+        or capture.image != entry["image"]
+        or capture.input_sha256 != contract["input_sha256"]
+        or capture.onnx_sha256 != contract["onnx_sha256"]
+        or capture.engine_sha256 != entry["engine_sha256"]
+        or capture.canonical_input_manifest_sha256 != canonical_input
+    ):
+        raise ManifestContractError(f"Tensor capture identity changed: {path}")
+    inputs = {}
+    for item in capture.artifacts:
+        if list(item.shape) != contract["tensor_shapes"][item.stage]:
+            raise ManifestContractError(f"Tensor capture shape changed: {path}")
+        if item.stage == "input":
+            inputs[item.frame_index] = item.sha256
+    if sorted(inputs) != contract["model_space_frame_indices"]:
+        raise ManifestContractError(f"Tensor capture frame indices changed: {path}")
+    return inputs
+
+
+def verify_tensor_captures(
+    source: EvidencePaths,
+    directory: Path,
+    *,
+    report: dict[str, Any],
+    contract: dict[str, Any],
+    controls: Path | None = None,
+) -> None:
+    """Prove per-frame input identity using only the archived capture manifests."""
+    reference = report["reference"]
+    if reference.get("implementation") != "trtvideo":
+        raise ManifestContractError("Tensor reference implementation changed")
+    entries = {row["implementation"]: row for row in report["comparisons"]}
+    entries["trtvideo"] = reference
+    inference = report["document_type"] == "inference-parity"
+    inputs = {}
+    for key, name in IMPLEMENTATIONS.items():
+        base = directory if key == "tas" else controls or directory
+        shared = inference and key != "trtvideo"
+        scope = "shared-input-inference" if shared else "production-preprocessing"
+        inputs[key] = _check_capture(
+            source,
+            base / ("inference" if shared else "production") / key / "manifest.json",
+            entry=entries[name],
+            contract=contract,
+            scope="production-reference" if key == "trtvideo" else scope,
+            canonical_input=reference["capture_manifest_sha256"] if shared else None,
+        )
+    if inference and any(item != inputs["trtvideo"] for item in inputs.values()):
+        raise ManifestContractError("Shared canonical input tensor differs")
+
+
 def validate_inference_report(
     report: dict[str, Any],
     *,
     expectation: TensorReportExpectation,
+    rejected: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Validate mandatory shared-input TensorRT parity evidence."""
     comparisons = _validate_report(
         report,
         expectation=expectation,
         document_type="inference-parity",
-        status="valid",
+        status="invalid" if rejected else "valid",
         acceptance_gate=True,
         label="Inference parity",
     )
@@ -73,8 +155,18 @@ def validate_inference_report(
         thresholds = TensorThresholds.from_dict(expectation.output_thresholds, stage="output")
         if report.get("thresholds") != {"output": thresholds.as_dict()}:
             raise ManifestContractError("Inference thresholds changed")
-        for comparison in comparisons.values():
-            _validate_tensors(comparison, expectation, thresholds)
+        errors: list[str] = []
+        for implementation, comparison in comparisons.items():
+            failures = _validate_tensors(comparison, expectation, thresholds)
+            if failures and not rejected:
+                raise ManifestContractError(f"Invalid {implementation} tensor: {failures}")
+            if comparison.get("errors", []) != failures or comparison.get("status") != (
+                "invalid" if failures else "valid"
+            ):
+                raise ManifestContractError("Inference comparison contradicts tensor metrics")
+            errors.extend(f"{implementation}: {error}" for error in failures)
+        if bool(errors) != rejected or report.get("errors", []) != errors:
+            raise ManifestContractError("Inference report contradicts tensor metrics")
     except ModelSpaceError as exc:
         raise ManifestContractError(str(exc)) from exc
     return comparisons
@@ -84,12 +176,13 @@ def _validate_tensors(
     comparison: dict[str, Any],
     expectation: TensorReportExpectation,
     thresholds: TensorThresholds | None,
-) -> None:
+) -> list[str]:
     stages = ("input", "output") if thresholds else ("input",)
     remaining = {(stage, index) for stage in stages for index in expectation.frame_indices}
     tensors = comparison.get("tensors")
-    if comparison.get("errors") or not isinstance(tensors, list) or len(tensors) != len(remaining):
+    if not isinstance(tensors, list) or len(tensors) != len(remaining):
         raise ManifestContractError("Incomplete tensor evidence")
+    failures: list[str] = []
     for tensor in tensors:
         if not isinstance(tensor, dict):
             raise ManifestContractError("Invalid tensor record")
@@ -110,15 +203,21 @@ def _validate_tensors(
             )
         if thresholds is None:
             continue  # Preprocessing is diagnostic, not an acceptance threshold.
-        if tensor.get("status") != "valid" or tensor.get("errors") != []:
-            raise ManifestContractError(f"Invalid {stage} tensor status")
         if stage == "input" and (
             metrics.get("sha256_equal") is not True or metrics.get("exact") is not True
         ):
             raise ManifestContractError("Canonical input tensor differs")
         errors = evaluate_metrics(metrics, thresholds)
-        if errors:
+        if stage == "input" and errors:
             raise ManifestContractError(f"Invalid {stage} frame {index}: {', '.join(errors)}")
+        if tensor.get("errors") != errors or tensor.get("status") != (
+            "invalid" if errors else "valid"
+        ):
+            raise ManifestContractError(
+                f"Invalid {stage} frame {index}: status or errors contradict metrics: {errors}"
+            )
+        failures.extend(f"{stage} frame {index}: {error}" for error in errors)
+    return failures
 
 
 def validate_preprocessing_report(
@@ -136,6 +235,8 @@ def validate_preprocessing_report(
         label="Preprocessing diagnostic",
     )
     for comparison in comparisons.values():
+        if comparison.get("errors"):
+            raise ManifestContractError("Incomplete tensor evidence")
         _validate_tensors(comparison, expectation, None)
     return comparisons
 
@@ -152,7 +253,7 @@ def _validate_report(
     checks = {
         "document type": (report.get("document_type"), document_type),
         "status": (report.get("status"), status),
-        "publishable": (report.get("publishable"), True),
+        "publishable": (report.get("publishable"), status != "invalid"),
         "acceptance role": (report.get("acceptance_gate"), acceptance_gate),
         "contract version": (report.get("contract_version"), expectation.contract_version),
         "workload": (report.get("workload_id"), expectation.workload_id),
@@ -212,7 +313,6 @@ def _validate_report(
     for candidate in expectation.comparisons:
         comparison = by_implementation[candidate.implementation]
         candidate_checks = {
-            "status": (comparison.get("status"), status),
             "engine": (comparison.get("engine_sha256"), candidate.engine_sha256),
             "execution profile": (
                 comparison.get("execution_profile"),
@@ -228,6 +328,9 @@ def _validate_report(
                 "0",
             ),
         }
+        # A rejected inference report can contain a mix of successful and failed comparisons.
+        if status != "invalid":
+            candidate_checks["status"] = (comparison.get("status"), status)
         for check_label, (actual, expected) in candidate_checks.items():
             if actual != expected:
                 raise ManifestContractError(

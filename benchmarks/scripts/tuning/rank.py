@@ -16,10 +16,19 @@ from benchmarks.scripts.contracts.manifest import (
     execution_profile,
     load_json,
     validate_run_manifest,
+    validate_sdr_conversion,
     validate_video_measurement,
+)
+from benchmarks.scripts.contracts.model_space import (
+    validate_inference_report,
+    verify_tensor_captures,
 )
 from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.contracts.repeatability import verify_repeats
+from benchmarks.scripts.contracts.winner_quality import (
+    quality_requirements,
+    tensor_report_expectation,
+)
 from benchmarks.scripts.quality.preflight_tas import PreflightError, load_preflight_report
 from benchmarks.scripts.runtime.io import read_json_snapshot, read_verified_json
 from benchmarks.scripts.runtime.suite import compute_suite_statistics, should_extend_suite
@@ -46,6 +55,7 @@ from benchmarks.scripts.tuning.resource_limit import (
     ResourceLimitError,
     validate_cuda_oom_record,
 )
+from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
 
 PRODUCTS = {
     "vstrt": "vs-mlrt",
@@ -508,8 +518,76 @@ def _enforce_tuning_session_contract(assessments: list[CandidateAssessment]) -> 
             )
 
 
-def candidate_failures(report: dict[str, Any], *, tensor: bool) -> dict[str, str]:
-    """Only independent output failures can disqualify scheduling candidates."""
+@dataclass(frozen=True)
+class InferenceEvidence:
+    """Expectations independent of the failed report, including both confirmed profiles."""
+
+    source: EvidencePaths
+    workload: dict[str, Any]
+    variant: str
+    preflight: dict[str, Any]
+    profiles: dict[str, dict[str, Any]]
+
+    def failures(self, path: Path, report: dict[str, Any]) -> dict[str, str]:
+        try:
+            preflight = self.source.resolve(self.preflight["path"])
+            identity = read_verified_json(
+                preflight,
+                sha256=self.preflight["sha256"],
+                label="TAS preflight",
+                error=TuningEvidenceError,
+            )["identity"]
+            pair = path.parent.parent.name
+            tas, vstrt = pair.split("__")
+            expected = (
+                preflight.parent.parent
+                / "winner-quality"
+                / pair
+                / "tensor-quality/inference-parity.json"
+            )
+            if (
+                path != expected
+                or identity["workload_id"] != self.workload["id"]
+                or identity["variant"] != self.variant
+            ):
+                raise TuningEvidenceError("Disqualification differs from the tuning session")
+            files = identity["files"]
+            contract = {
+                **quality_requirements(
+                    self.workload, find_clip_variant(self.workload, self.variant)
+                ),
+                "workload_id": self.workload["id"],
+                "variant": self.variant,
+                "input_sha256": files["input"]["sha256"],
+                "onnx_sha256": files["onnx"]["sha256"],
+                "engine_hashes": {
+                    "trtvideo": files["engine"]["sha256"],
+                    "vstrt": files["engine"]["sha256"],
+                    "tas": files["tas_engine"]["sha256"],
+                },
+                "image_ids": {key: image["id"] for key, image in identity["images"].items()},
+                "repository_revision": identity["repository_revision"],
+                "execution_profile": "tuned",
+                "execution_profiles": {"tas": self.profiles[tas], "vstrt": self.profiles[vstrt]},
+                "sdr_conversion": validate_sdr_conversion(
+                    report["reference"]["execution_profile"]["sdr_conversion"]
+                ),
+            }
+            comparisons = validate_inference_report(
+                report, expectation=tensor_report_expectation(contract), rejected=True
+            )
+            verify_tensor_captures(self.source, path.parent, report=report, contract=contract)
+        except (KeyError, TypeError, ValueError, ManifestContractError, WorkloadError) as exc:
+            raise TuningEvidenceError(f"Shared-input inference evidence failed: {exc}") from exc
+        return {
+            key: "; ".join(comparisons[name]["errors"])
+            for key, name in PRODUCTS.items()
+            if comparisons[name]["status"] == "invalid"
+        }
+
+
+def product_failures(report: dict[str, Any]) -> dict[str, str]:
+    """Both competitors producing the same invalid MP4 is a common failure."""
     comparisons = report.get("comparisons")
     if not isinstance(comparisons, list) or not all(isinstance(row, dict) for row in comparisons):
         raise TuningEvidenceError("Invalid quality comparisons")
@@ -532,25 +610,12 @@ def candidate_failures(report: dict[str, Any], *, tensor: bool) -> dict[str, str
             or not all(isinstance(error, str) and error for error in errors)
         ):
             raise TuningEvidenceError("Invalid candidate quality failure")
-        if tensor and (
-            any(not error.startswith("output frame ") for error in errors)
-            or not isinstance(row.get("tensors", []), list)
-            or any(
-                not isinstance(t, dict)
-                or (t.get("stage") == "input" and t.get("status") != "valid")
-                for t in row.get("tensors", [])
-            )
-        ):
-            raise TuningEvidenceError(
-                f"Shared-input inference evidence failed for {PRODUCTS[name]}: " + "; ".join(errors)
-            )
         failures[name] = "; ".join(errors)
     if not failures:
-        stage = "inference" if tensor else "product-output"
         raise TuningEvidenceError(
-            f"Winner {stage} gate failed without a candidate-specific failure"
+            "Winner product-output gate failed without a candidate-specific failure"
         )
-    if not tensor and failures.keys() == PRODUCTS.keys():
+    if failures.keys() == PRODUCTS.keys():
         hashes = [row.get("output_sha256") for row in comparisons]
         if not all(isinstance(digest, str) and digest for digest in hashes):
             raise TuningEvidenceError("Missing hashes for invalid product outputs")
@@ -567,11 +632,11 @@ def _validate_disqualification(
     assessment: CandidateAssessment,
     rejection: dict[str, str],
     *,
-    source: EvidencePaths,
-    workload_id: str,
-    variant: str,
-    contract_version: int,
+    evidence: InferenceEvidence,
 ) -> None:
+    source = evidence.source
+    workload_id = evidence.workload["id"]
+    variant = evidence.variant
     evidence_path = source.resolve(rejection["evidence"])
     if not evidence_path.is_file():
         raise TuningEvidenceError(f"Disqualification evidence is missing: {evidence_path}")
@@ -588,7 +653,11 @@ def _validate_disqualification(
     if report.get("workload_id") != workload_id or report.get("variant") != variant:
         raise TuningEvidenceError("Candidate disqualification changed workload or variant")
     implementation = assessment.candidate.implementation
-    failures = candidate_failures(report, tensor=report["document_type"] == "inference-parity")
+    failures = (
+        evidence.failures(evidence_path, report)
+        if report["document_type"] == "inference-parity"
+        else product_failures(report)
+    )
     if failures.get(implementation) != rejection["reason"]:
         raise TuningEvidenceError("Candidate disqualification does not match the recorded failure")
     product = PRODUCTS[implementation]
@@ -617,7 +686,7 @@ def _validate_disqualification(
                 product=PRODUCTS[assessment.candidate.implementation],
                 workload_id=workload_id,
                 variant=variant,
-                benchmark_contract_version=contract_version,
+                benchmark_contract_version=int(evidence.workload["benchmark"]["contract_version"]),
                 implementation=assessment.candidate.implementation,
                 execution_profile=assessment.candidate.execution_profile(),
                 require_media_validation=True,
@@ -1312,17 +1381,21 @@ def replay_tuned_search(
         raise TuningEvidenceError(
             "Disqualification references an ineligible or unconfirmed candidate"
         )
+    evidence = InferenceEvidence(
+        source,
+        workload,
+        variant,
+        search_state["tas_preflight"],
+        {
+            a.candidate.candidate_id: a.candidate.execution_profile()
+            for a in assessments
+            if a.eligible
+        },
+    )
     for assessment in assessments:
         rejection = disqualifications.get(assessment.candidate.candidate_id)
         if rejection is not None:
-            _validate_disqualification(
-                assessment,
-                rejection,
-                source=source,
-                workload_id=workload["id"],
-                variant=variant,
-                contract_version=contract_version,
-            )
+            _validate_disqualification(assessment, rejection, evidence=evidence)
 
     winners = {
         implementation: _winner(

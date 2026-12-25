@@ -30,7 +30,7 @@ from benchmarks.scripts.workflow.orchestrator import (
 )
 from benchmarks.scripts.workflow.receipts import _outputs
 from tests.unit.benchmarks.campaign.test_campaign import _product_output_report
-from tests.unit.benchmarks.diagnostics.evidence import write_nsight_capture
+from tests.unit.benchmarks.diagnostics.evidence import shorten_capture, write_nsight_capture
 from tests.unit.benchmarks.quality import test_preflight_tas as preflight_fixtures
 from tests.unit.benchmarks.report import test_publish_tuned as tuned_fixtures
 
@@ -855,7 +855,9 @@ def test_nested_evidence_is_verified_before_first_skip_or_archive(
     assert (partial / "log").read_text() == "interrupted"
 
 
-@pytest.mark.parametrize("fault", ["frames", "trace_sha256", "sqlite_sha256", "-wal", "-shm"])
+@pytest.mark.parametrize(
+    "fault", ["frames", "short", "duration", "trace_sha256", "sqlite_sha256", "-wal", "-shm"]
+)
 def test_incomplete_nsight_cannot_be_journaled(tmp_path, fault):
     job = Job("span.json", "1080p", "", "")
     step = Step("trace", "trace", "profile-nsight", job)
@@ -863,6 +865,10 @@ def test_incomplete_nsight_cannot_be_journaled(tmp_path, fault):
     report = write_nsight_capture(tmp_path, directory)
     if fault == "frames":
         report["parameters"]["frames"] = 1
+    elif fault == "short":
+        shorten_capture(report, adjust_timing=True)
+    elif fault == "duration":
+        report["profile"]["output_validation"]["observed"]["duration_sec"] = 1.0
     elif fault.endswith("_sha256"):
         del report["artifacts"][fault]
     else:
@@ -887,6 +893,9 @@ tas_evidence = tuned_fixtures.tas_evidence
 
 def test_resume_verifies_promoted_winner_before_any_skip(tmp_path, tas_evidence, capsys):
     job = Job("realesrgan_x2plus_madrid.json", "720p", "", "", profile="tuned")
+    (tmp_path / job.manifest).write_bytes(
+        (Path("benchmarks/workloads") / job.manifest).read_bytes()
+    )
     steps = [
         Step("sweep", "sweep", "run-tuned-sweep", job),
         Step("quality", "quality", "run-tuned-quality", job),
@@ -911,7 +920,8 @@ def test_resume_verifies_promoted_winner_before_any_skip(tmp_path, tas_evidence,
     suite = directory / "candidates/tas/tas-nvdec-nelux/confirmation/performance/suite.json"
     manifest = tmp_path / json.loads(suite.read_bytes())["runs"][0]["manifest"]
     steps.append(Step("next", "next", "run-tuned-campaign", job))
-    for target in (failure, directory / "disqualifications.json", suite, manifest):
+    capture = failure.parent / "inference/tas/manifest.json"
+    for target in (failure, capture, directory / "disqualifications.json", suite, manifest):
         original = target.read_bytes()
         target.unlink()
         for change in (None, original + b" "):
