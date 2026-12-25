@@ -99,7 +99,10 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Stable GitHub releases publish the GPU-tested wheel and source distribution
   to PyPI through Trusted Publishing. The `trtvideo-release.txt` attachment
   lists the verified commit, both image digests and, for stable releases,
-  the wheel and sdist checksums. Prereleases publish images only.
+  checksums for the wheel, sdist and two optional native dependency lists.
+  Use the [constraints files](TESTING.md#restore-a-tested-native-environment)
+  to reinstall the versions tested with `gpu` or `demo`. Prereleases publish
+  images only.
 - Added `trtvideo demo` to the model-tools image: run the sample upscale from
   a mounted directory without cloning the repository or preparing an engine.
   `make demo` calls the same command from a checkout. Interrupted downloads
@@ -108,7 +111,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   FP16 graphs from the verified FP32 export before replacing the cached pair.
   Cached engines must match the GPU and runtime; unrelated processing errors
   do not trigger an engine rebuild. A failed validation preserves the last
-  successful video and report together.
+  successful video and report together. A separate monthly check verifies
+  the two upstream downloads without adding a network dependency to PR tests.
 - Docker and CI require both mypy and ty for application and benchmark code.
   `make typecheck` also tests valid and invalid native API calls, including
   fused SDR, HDR, NVRTC and TensorRT. Run either checker separately with
@@ -266,11 +270,16 @@ Before `1.0.0`, use pragmatic semantic versioning:
   demo installation must use CPU-only PyTorch and torchvision.
   `make test-release-gpu` covers both HDR doctor modes and static ONNX with
   external weights in production, plus static and dynamic ONNX in model-tools.
+  Production and the native wheel must produce the same decoded frames and
+  timestamps under `auto` and `blocking` within each environment.
   PR checks rehearse promotion and retry against a disposable local registry.
 - Updated production and model-tools to digest-pinned TensorRT `26.11-py3`
   (TensorRT 11.5, CUDA 13.5), CV-CUDA 0.19 with true FP16 I/O, and
-  PyNvVideoCodec 2.2.4. Model-tools uses CPU-only PyTorch 2.15. Rebuild
-  engines and timing caches for the new runtime. The controlled benchmark
+  PyNvVideoCodec 2.2.4. Model-tools uses CPU-only PyTorch 2.15. **Upgrading
+  from v0.7.0:** rebuild engines from ONNX with a fresh timing cache, run
+  `trtvideo doctor` and try `--max-frames 30` before a full video. Keep separate
+  caches for Docker and native installs: their TensorRT builds differ.
+  The controlled benchmark
   keeps a separate `26.08-py3` pin (TensorRT `11.2.1.2`); its measurements
   do not describe the upgraded production image.
 - Replaced VSGAN-tensorrt-docker with pinned TheAnimeScripter in the active

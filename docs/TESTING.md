@@ -129,6 +129,22 @@ context-mismatch, and artifact-invalidation paths without importing GPU runtime
 libraries. The media integration layer exercises the shared FFmpeg fixture
 command, so changes cannot silently diverge from `make demo`.
 
+### Demo asset availability
+
+The **Demo assets** workflow runs monthly and on manual dispatch, not on
+pushes, PRs or releases. It tests both upstream downloads independently in
+a temporary directory using the demo's size and SHA-256 checks. No GPU,
+model execution, checkout cache or artifact upload is involved. To run it
+from the repository root with Python 3.12:
+
+```bash
+PYTHONPATH=src python3 -BS tests/release/check_demo_assets.py -v
+```
+
+Retry a network failure before changing a pin. For an unexpected digest,
+verify the upstream file and its provenance rather than accepting new bytes.
+An offline GPU host can [reuse verified originals](../README.md#demo-details).
+
 ### GPU Smoke
 
 #### Native package
@@ -192,6 +208,29 @@ On the dedicated GPU, run the full demo
 twice in the same clean workspace. Both reports must be valid; the second run
 must reuse the engine and work without downloads. Never reuse a Docker engine
 or timing cache for this check.
+
+##### Restore a tested native environment
+
+Stable [GitHub releases](https://github.com/egor-fedorov/trtvideo/releases)
+include two optional constraints files for Linux x86_64 and Python 3.12.
+Download the one matching your extra from the **same release** and check
+its SHA-256 against `trtvideo-release.txt`. In a new directory, choose one
+install command (example for 0.8.0):
+
+```bash
+uv venv --python 3.12
+# Processing and engine building:
+uv pip install --python .venv/bin/python -c trtvideo-gpu-constraints.txt 'trtvideo[gpu]==0.8.0'
+# Or processing, export and demo:
+uv pip install --python .venv/bin/python --torch-backend cpu -c trtvideo-demo-constraints.txt 'trtvideo[demo]==0.8.0'
+.venv/bin/trtvideo doctor
+```
+
+These are the installed dependency versions at each GPU test, not the
+checkout lock or a copy of the wheels. They do not pin the driver or FFmpeg,
+replace the CPU PyTorch index, or guarantee that upstream files stay available.
+To save both lists locally, pass a second directory to
+`bash .github/scripts/test-native-dist.sh /tmp/trtvideo-dist /tmp/trtvideo-records`.
 
 #### Runtime regression tests
 
@@ -720,12 +759,16 @@ again from `origin` and stops if it is missing or points to another commit.
 Only the current stable GitHub release updates
 `latest`, after both sets of immutable tags have been verified in the registry.
 
-Before tagging, the runner prepares three records for the GitHub release:
+Before image promotion, the runner prepares records for the GitHub release:
 
 - `trtvideo-release.txt` ties the tag and source commit to both image digests
-  and, for stable releases, the wheel and sdist SHA-256 checksums.
+  and, for stable releases, SHA-256 checksums for both distributions and
+  both native constraints files.
 - `trtvideo-image-digest.txt` and `trtvideo-model-tools-image-digest.txt` list
   the installed FFmpeg, x264 and x265 runtime package versions in each image.
+- Stable releases also attach `trtvideo-gpu-constraints.txt` and
+  `trtvideo-demo-constraints.txt` from the [native GPU tests](#restore-a-tested-native-environment).
+  They are not included in the distribution pair sent to PyPI.
 
 The records are attached after image promotion. They identify the tested
 artifacts, not the outcome of the subsequent PyPI job. See the Actions
