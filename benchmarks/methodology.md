@@ -278,9 +278,12 @@ its own captures, retained output (when inference passed), and comparisons.
 No controls are shared across workload variants, sessions, or the independent
 winner check. Completed schema-1 preflights remain readable as self-contained
 evidence; do not mix partially completed layouts.
-For each admitted TAS profile the exporter checks the controls, numerical
-thresholds and frame coverage again. A profile disqualified at inference
-does not need a product-output comparison.
+For both schemas the exporter checks the evidence for admitted and excluded
+profiles. When product output was captured, the requested decoder and writer
+must match the native TAS report. Warmup and measurement must use the recorded
+engine, model and runtime, and process the requested frames. Decoded frame,
+packet and comparison counts must cover the measured window. A profile
+disqualified at inference does not need a product-output comparison.
 
 During the 300-frame RealESRGAN reconnaissance pass, NVENC rate control does not
 reliably converge. The observed bitrate is recorded but not validated. The
@@ -297,7 +300,9 @@ product-path failure rather than attributing it to scheduling and exhausting
 the shortlist. This winner check does not replace TAS's pre-search quality
 check for each I/O path. Numeric preprocessing differences are diagnostic and never
 disqualify a candidate. Sweep FPS is never published as a final product
-comparison.
+comparison. Replay applies the same failure classification: a different
+canonical input or a shared product-path failure cannot justify promotion.
+The recorded reason must match the failed comparison for that candidate.
 
 The project is not silently tuned during this search. Its profile is fixed in
 the same contract to the best already verified production configuration:
@@ -737,11 +742,17 @@ output dimensions and FP32 bindings. Keep the suite's `engine.json` and
 against the workload and recorded hashes without requiring model binaries.
 For each suite the exporter checks consecutive, unique `run-NN/manifest.json`
 references, run indices and the positive, finite QPS recorded in both places.
-The recorded command must use the verified engine, device, timing output,
-warmup, flags and requested iteration count. When `trtexec` reports a timing
-trace, its measured query count must match the request. The command itself
-is not an observation. Each run must agree with the environment's power limit
-and have consistent temperature readings.
+The command and engine record use the same resolved checkout-relative path.
+The exporter checks the device, timing output, warmup, flags and requested
+iterations. It rechecks QPS and timing traces in retained logs, and counts
+entries in `trtexec.times.json` when available. Measured counts must agree
+with the request. Process time must cover warmup plus the measured queries
+divided by QPS. The printed trace duration must agree with that interval
+within 1 ms or 0.001%, whichever is larger, to allow for rounding.
+Without an observed count, only the warmup lower bound applies. Neither
+`--iterations` nor the legacy `processed_iterations` proves a measured count.
+Each run must agree with the environment's power limit and have consistent
+temperature readings.
 The initial spread determines whether two additional measurements are
 required. The final spread must satisfy the measured workload's limit.
 Values, median, extrema and relative spread are recalculated from the run
@@ -759,8 +770,9 @@ tracing plus the selected GPU's video accelerator trace. CPU IP sampling and
 scheduler context-switch tracing are disabled to avoid privileged container
 execution. Profiler-affected FPS is never published. Collection records SHA-256
 for both the trace and standalone SQLite database. Resume and export verify
-these digests and require the requested frame count to match both decoded
-frames and packets before using it as a denominator.
+these digests. The profile command's `--max-frames`, requested count, output
+contract, decoded frames, packets and luma fingerprint count must all agree
+before the frame count can be used as a denominator.
 
 ## Environment Contract
 
@@ -811,9 +823,14 @@ For saved measurements, the process duration in milliseconds cannot exceed
 `(sample_count - 1) * max_sample_gap_ms` apart from a 0.001 ms rounding
 allowance. This necessary condition does not replace checking the original
 timestamps. Recorded process counts must respect the run's isolation limits.
-Video evidence must also match both output dimensions during warmup and
-measurement, and resource values must be finite and within their physical
-ranges. A short CUDA OOM is never a successful measurement.
+For warmup and measurement, replay checks both dimensions, rational FPS,
+duration (one frame plus one microsecond tolerance), keyframe count and GOP
+spacing (one frame tolerance). First-keyframe, monotonic PTS/DTS and full
+decode checks must be present and pass. The sampling interval must match
+the workload, the power limit must match the session and the software cap
+flag must agree with the throttle reasons. Replay also checks the temperature
+range and recomputes peak VRAM increase from peak and baseline usage.
+A short CUDA OOM is never a successful measurement.
 
 Average and peak GPU utilization use only readings strictly between process
 start and exit. The time-weighted trapezoidal mean holds the nearest interior

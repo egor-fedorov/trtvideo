@@ -154,8 +154,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   Replace low-level `make -C benchmarks` recipes with `python3.12 -m benchmarks step --help`;
   the existing workflow launcher and root figure targets remain available.
   GPU-free plans work before asset preparation and print JSON on stdout.
-  Resume verifies completed outputs, linked quality evidence, Nsight trace
-  and database hashes, and image IDs under a single-writer lock
+  Resume verifies completed outputs, candidate runs and exclusions, required
+  preflight videos, Nsight trace and database hashes, and image IDs under a single-writer lock
   and archives unfinished project, diagnostic and comparative quality attempts.
   Start a fresh workflow for older journals without output hashes.
 - Benchmark output validation and lifecycle analysis now live in the repository
@@ -205,10 +205,12 @@ Before `1.0.0`, use pragmatic semantic versioning:
 - Tuned publication binds selection, search state, TAS preflight, quality
   reports and run manifests to the campaign. Matrix verification and export
   recheck winner quality against the workload. Export replays candidate
-  selection, TAS preflight gates and round order, then checks process timing,
-  video format, CPU and energy accounting before computing statistics.
-  Diagnostic export verifies the recorded `trtexec` command, GPU telemetry
-  and Nsight frame counts. Existing published snapshots remain readable,
+  selection, TAS execution profiles and exclusions, and round order. It
+  checks process timing, video cadence, GPU telemetry, CPU and energy
+  accounting before computing statistics. Shared input or output failures
+  cannot disqualify an individual winner. Diagnostic export checks the
+  `trtexec` command and timing against retained logs and verifies Nsight
+  frame counts against the capture. Existing published snapshots remain readable,
   but incomplete raw evidence cannot be republished.
 - Benchmark preparation verifies each cached FP16 model against its FP32
   export, conversion settings and tool versions. Rerun asset preparation once
