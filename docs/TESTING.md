@@ -477,8 +477,10 @@ uv run --locked --no-dev --extra gpu --group benchmark \
 ```
 
 The [wait protocol](../benchmarks/scripts/diagnostics/cuda_wait_ab.py) runs the
-processing CLI in fresh processes. It changes only `--cuda-wait`, not the
-SDR backend or the enqueue path. Leave `CUDA_LAUNCH_BLOCKING` unset. Both
+processing CLI in fresh processes. Only `--cuda-wait` varies: `blocking`
+uses the blocking context policy and waits on the processing stream before
+each fused SDR input. Both arms use direct TensorRT enqueue and the same
+decoder batch fence. Leave `CUDA_LAUNCH_BLOCKING` unset. Both
 models run 17-frame smoke checks in both modes to prime a shared CUDA cache.
 Then four pairs per model alternate auto/blocking and blocking/auto, with
 1,000 frames for SPAN and 120 for RealESRGAN. CPU cores are child-tree user
@@ -497,30 +499,11 @@ them. This evaluates the opt-in policy, not a change to the default or the
 published comparative results.
 These are engineering criteria for this workload, not significance tests.
 
-#### Per-frame wait experiment
-
-Append `--frame-wait` to the CUDA wait diagnostic above and use a new
-`--output-dir`. This is a diagnostic switch, not a third CLI policy.
-The two controls run unchanged. Only the `blocking-frame` child wraps
-fused SDR preprocessing: after the decoder event is queued, it waits on
-the processing stream before submitting each input kernel. It still uses
-`--cuda-wait blocking` and retains the decoder batch lifetime fence. Reject
-the series unless the extra wait count equals the frame count.
-
-Run all six 17-frame checks first. Then run all six orders of the three
-arms once per model, alternating models and keeping the frame counts,
-timing and validation above. Compare within each round using unrounded
-measurements. For **each** model, require the prototype to:
-
-- Save at least 0.2 logical cores versus `auto` by median paired difference,
-  with lower CPU use in at least five of six rounds.
-- Lose at most 3% median paired FPS versus **each** control.
-
-Against current `blocking`, require RealESRGAN to save at least another
-0.2 cores with five or more wins. SPAN already uses little CPU in that
-mode, so allow at most 0.05 cores of median paired increase instead.
-Both comparisons must pass on both models. This tests a prototype; it
-does not change the result of the original two-policy A/B.
+To reproduce the [three-arm experiment](PERFORMANCE_LOG.md#2026-12-25---per-frame-waits-on-fused-sdr),
+use the [protocol at `6960fc4`](https://github.com/egor-fedorov/trtvideo/blob/6960fc49c96068661deb12555f721f00a9dded14/docs/TESTING.md#per-frame-wait-experiment)
+in a clean checkout of that revision. Its diagnostic-only `--frame-wait`
+compared the prototype with `auto` and the earlier context-only `blocking`.
+The current CLI already includes the extra wait in `blocking`.
 
 ## Quality Gate
 

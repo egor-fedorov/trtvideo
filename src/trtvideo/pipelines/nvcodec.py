@@ -376,6 +376,7 @@ class NvcodecPipeline:
                 gpu=self.config.gpu_id,
                 color_spec_name=color.cvcuda_spec_name,
                 limited_range=color.limited_range,
+                wait_before_input=self.config.cuda_wait == "blocking",
             )
             if self._lifecycle.enabled:
                 self._lifecycle.sdr_conversion = sdr_conversion(self._frame_processor)

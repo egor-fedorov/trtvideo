@@ -165,12 +165,14 @@ def test_auto_bitrate_accepts_limit_and_respects_override(tmp_path, manual, expe
     "mode, surface, profile",
     [(None, "NV12", None), ("preserve", "P010", "main10"), ("tonemap", "NV12", None)],
 )
-def test_encoder_dispatch(tmp_path, monkeypatch, mode, surface, profile):
+@pytest.mark.parametrize("cuda_wait", ["auto", "blocking"])
+def test_encoder_dispatch(tmp_path, monkeypatch, mode, surface, profile, cuda_wait):
     config = ProcessConfig(
         tmp_path / "engine",
         tmp_path / "in.mp4",
         tmp_path / "out.mp4",
         hdr_mode=mode,
+        cuda_wait=cuda_wait,
         codec="hevc" if mode == "preserve" else "h264",
         bitrate_mbps=1,
         quiet=True,
@@ -199,7 +201,11 @@ def test_encoder_dispatch(tmp_path, monkeypatch, mode, surface, profile):
         assert pipeline._frame_processor is hdr_processor.return_value
     else:
         sdr_processor.assert_called_once_with(
-            runtime, gpu=config.gpu_id, color_spec_name=BT709.cvcuda_spec_name, limited_range=True
+            runtime,
+            gpu=config.gpu_id,
+            color_spec_name=BT709.cvcuda_spec_name,
+            limited_range=True,
+            wait_before_input=cuda_wait == "blocking",
         )
         hdr_processor.assert_not_called()
         assert pipeline._frame_processor is sdr_processor.return_value

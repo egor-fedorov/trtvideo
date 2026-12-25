@@ -257,19 +257,23 @@ The intermediate MP4 is placed next to the output and removed after remux or fai
 
 `GPU-resident` describes frame residency, not a CPU-free execution model.
 On the RTX 4060 Ti the host can occupy a core waiting for queued GPU work.
-Blocking that thread reduced CPU use without removing the synchronization
-that protects decoder surfaces. The [fused SDR wait-policy comparison](PERFORMANCE_LOG.md#2026-12-25---cuda-wait-policy-with-fused-sdr)
-uses direct TensorRT enqueue in both arms; it is separate from the CUDA Graph
-replay experiment in [issue #9](https://github.com/egor-fedorov/trtvideo/issues/9).
-
 The processing CLI leaves CUDA scheduling untouched by default
 (`--cuda-wait auto`). With `--cuda-wait blocking`, it sets only the scheduling
 bits of the selected device's primary context before HDR capability checks
 or TensorRT initialization. This policy is shared within the process, not
 scoped to one stream. An already active context with a different policy
-is an error; the pipeline never resets it. Neither mode changes enqueue
-order or decoder fences. The result JSON records the request, not a
-measurement of how long the thread slept.
+is an error; the pipeline never resets it. The result JSON records the
+request, not a measurement of how long the thread slept.
+
+With `blocking`, fused SDR also synchronizes the processing stream after
+queuing any decoder event and before launching each input kernel. This gives
+the host a place to sleep while the previous frame finishes instead of
+stalling inside TensorRT enqueue. It does not synchronize the whole device.
+The CV-CUDA fallback and HDR paths use the context policy without this extra
+wait. All paths retain the decoder batch fence described above.
+The [per-frame wait experiment](PERFORMANCE_LOG.md#2026-12-25---per-frame-waits-on-fused-sdr)
+used direct TensorRT enqueue throughout, not CUDA Graph replay
+([issue #9](https://github.com/egor-fedorov/trtvideo/issues/9)).
 
 NVENC uses no B-frames. Rate control and GOP/IDR spacing use the positive
 rational `avg_frame_rate`, falling back to `r_frame_rate` only if necessary:
