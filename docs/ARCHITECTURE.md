@@ -258,9 +258,10 @@ The intermediate MP4 is placed next to the output and removed after remux or fai
 `GPU-resident` describes frame residency, not a CPU-free execution model.
 On the RTX 4060 Ti the host can occupy a core waiting for queued GPU work.
 Blocking that thread reduced CPU use without removing the synchronization
-that protects decoder surfaces. The [wait-policy comparison](PERFORMANCE_LOG.md#2026-12-02---cuda-wait-policy-on-rtx-4060-ti)
+that protects decoder surfaces. The [fused SDR wait-policy comparison](PERFORMANCE_LOG.md#2026-12-25---cuda-wait-policy-with-fused-sdr)
 uses direct TensorRT enqueue in both arms; it is separate from the CUDA Graph
 replay experiment in [issue #9](https://github.com/egor-fedorov/trtvideo/issues/9).
+
 The processing CLI leaves CUDA scheduling untouched by default
 (`--cuda-wait auto`). With `--cuda-wait blocking`, it sets only the scheduling
 bits of the selected device's primary context before HDR capability checks

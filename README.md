@@ -709,10 +709,11 @@ Mirrored or arbitrary display transforms are rejected before GPU processing.
 With an older FFmpeg without `-display_rotation`, use MP4 or MOV for rotated clips.
 
 For background jobs, add `--cuda-wait blocking` to let the host thread sleep
-while waiting for the GPU. This can free CPU time at a small cost in FPS.
-Omit it or use `--cuda-wait auto` to leave CUDA scheduling unchanged.
-The option applies to video processing only, not engine building. Start a
-fresh process if another library has already activated the GPU context.
+while waiting for the GPU. In a [720p test on an RTX 4060 Ti](docs/PERFORMANCE_LOG.md#2026-12-25---cuda-wait-policy-with-fused-sdr),
+it saved 0.42 logical CPU cores on SPAN but only 0.13 on RealESRGAN.
+Median paired throughput fell by about 0.1% on both. Omit the option or use
+`--cuda-wait auto` (the default) to leave CUDA scheduling unchanged.
+This option applies only to video processing, not engine building.
 
 Human status, interval progress, and the final summary are written to `stderr`.
 Progress uses the observed wall time for the latest frame-loop window rather
