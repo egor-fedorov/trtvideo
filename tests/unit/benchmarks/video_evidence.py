@@ -27,6 +27,14 @@ def stage(frames: int, *, bitrate: bool = False, variant: str = "1080p") -> dict
             "full_decode": True,
             "frame_count": True,
             "packet_count": True,
+            "video_stream_count": True,
+            "other_stream_count": True,
+            "first_packet_keyframe": True,
+            "pts_monotonic": True,
+            "dts_monotonic": True,
+            "fps": True,
+            "duration": True,
+            "keyframe_interval": True,
             "width": True,
             "height": True,
             **({"bitrate": True} if bitrate else {}),
@@ -38,6 +46,10 @@ def stage(frames: int, *, bitrate: bool = False, variant: str = "1080p") -> dict
             "height": 1440 if variant == "720p" else 2160,
             "luma_murmur3": ["a" * 32] * frames,
             "packet_count": frames,
+            "fps": "24/1",
+            "duration_sec": frames / 24,
+            "keyframe_count": math.ceil(frames / 24),
+            "keyframe_gaps_frames": [24] * ((frames - 1) // 24),
             "video_bitrate_bps": 60_000_000,
         },
     }
@@ -49,6 +61,35 @@ def measured_stage(frames: int, *, bitrate: bool = True, variant: str = "1080p")
         **stage(frames, bitrate=bitrate, variant=variant),
         "output": {"kind": "output", "size_bytes": 300 * 1024 * 1024, "sha256": "f" * 64},
     }
+
+
+def add_tas_evidence(
+    run: dict[str, Any],
+    *,
+    revision: str = "a" * 40,
+    adapter: str = "c" * 64,
+    versions: dict[str, str] | None = None,
+) -> None:
+    params = run["parameters"]
+    if "warmup" not in run:
+        run["warmup"] = stage(params["warmup_frames"])
+    for name, count in (("warmup", "warmup_frames"), ("measured", "frames")):
+        run[name]["validation"]["runtime_evidence"] = {
+            "schema_version": 1,
+            "status": "valid",
+            "errors": [],
+            "source_revision": revision,
+            "adapter_sha256": adapter,
+            "decode_method": params["decode_method"],
+            "writer": params["writer"],
+            "processed_frames": params[count],
+            "cuda_graph": True,
+            "engine_reused": True,
+            "engine_sha256": run["assets"]["engine"]["sha256"],
+            "onnx_sha256": run["assets"]["onnx"]["sha256"],
+            "runtime": versions
+            or dict.fromkeys(("python", "torch", "tensorrt", "nelux", "ffmpeg"), "test"),
+        }
 
 
 def cpu_usage(wall_sec: float, *, cores: float = 1, count: int = 16) -> dict[str, Any]:
@@ -63,7 +104,9 @@ def cpu_usage(wall_sec: float, *, cores: float = 1, count: int = 16) -> dict[str
     ).as_dict()
 
 
-def telemetry(wall_sec: float = 1.0, *, frames: int = 1000) -> dict[str, Any]:
+def telemetry(
+    wall_sec: float = 1.0, *, frames: int = 1000, vram: float = 3000, limit: float = 350
+) -> dict[str, Any]:
     return {
         "valid": True,
         "errors": [],
@@ -77,8 +120,10 @@ def telemetry(wall_sec: float = 1.0, *, frames: int = 1000) -> dict[str, Any]:
             "graphics_count_limit": 0,
         },
         "utilization": {"average_gpu_percent": 90},
-        "memory": {"peak_delta_mib": 3000},
+        "temperature": {"start_c": 45, "peak_c": 50},
+        "memory": {"baseline_used_mib": 500, "peak_used_mib": 500 + vram, "peak_delta_mib": vram},
         "power": {
+            "limit_w": limit,
             "average_w": 240,
             "energy_j": 240 * wall_sec,
             "joules_per_frame": 240 * wall_sec / frames,

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import os
 import re
 import sys
@@ -26,6 +28,7 @@ from benchmarks.scripts.contracts.engine import (
     locked_onnx_sha256,
     validate_static_engine_contract,
 )
+from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.cpu import snapshot_child_cpu, summarize_child_cpu
 from benchmarks.scripts.runtime.environment import (
     collect_environment,
@@ -89,12 +92,74 @@ def parse_trtexec_output(output: str) -> dict[str, float]:
             raise CompetitorError(f"trtexec output has no {name}")
         metrics[name] = float(match.group(1))
     # "Iterations:" echoes the request. Only the timing trace counts measured queries.
-    traces = re.findall(r"\bTiming trace has\s+([0-9]+)\s+quer(?:y|ies)\b", output)
+    traces = re.findall(
+        rf"\bTiming trace has\s+([0-9]+)\s+quer(?:y|ies)\b(?:\s+over\s+{NUMBER}\s+s\b)?",
+        output,
+    )
     if len(traces) > 1:
         raise CompetitorError("trtexec output has multiple timing traces")
     if traces:
-        metrics["timing_trace_queries"] = int(traces[0])
+        count, duration = traces[0]
+        metrics["timing_trace_queries"] = int(count)
+        if duration:
+            metrics["timing_trace_sec"] = float(duration)
     return metrics
+
+
+def verify_trtexec_timing(
+    metrics: dict[str, Any],
+    parameters: dict[str, Any],
+    wall_time: object,
+    *,
+    times: Path,
+    output: str | None = None,
+) -> None:
+    """Check measured queries and elapsed times without inventing legacy observations."""
+    frames, warmup = parameters["frames"], parameters.get("warmup_ms")
+    qps = metrics.get("throughput_qps")
+    if not is_finite_number(qps) or qps <= 0:
+        raise CompetitorError("Invalid trtexec throughput")
+    if not is_integer(warmup) or warmup < 0 or not is_finite_number(wall_time) or wall_time <= 0:
+        raise CompetitorError("Invalid trtexec process or warmup time")
+    observed = parse_trtexec_output(output) if output is not None else {}
+    if observed and observed["throughput_qps"] != qps:
+        raise CompetitorError("trtexec throughput differs from the saved log")
+    # Old processed_iterations was copied from the command, not observed.
+    if "processed_iterations" in metrics and (
+        not is_integer(metrics["processed_iterations"]) or metrics["processed_iterations"] != frames
+    ):
+        raise CompetitorError("Inconsistent trtexec processed_iterations")
+    measured = False
+    for record in (metrics, observed):
+        if "timing_trace_queries" in record:
+            count = record["timing_trace_queries"]
+            if not is_integer(count) or count != frames:
+                raise CompetitorError(
+                    "trtexec timing trace count (timing_trace_queries) differs from request"
+                )
+            measured = True
+    if times.exists():
+        entries = json.loads(times.read_bytes())
+        if not isinstance(entries, list) or len(entries) != frames:
+            raise CompetitorError("trtexec exported timing count differs from request")
+        measured = True
+    # trtexec prints throughput and elapsed seconds independently to six significant digits.
+    seconds = frames / qps if measured else 0.0
+    if not math.isfinite(seconds):
+        raise CompetitorError("Invalid trtexec measurement duration")
+    tolerance = max(0.001, seconds * 1e-5)
+    for record in (metrics, observed):
+        if "timing_trace_sec" in record:
+            reported = record["timing_trace_sec"]
+            if (
+                not measured
+                or not is_finite_number(reported)
+                or reported <= 0
+                or not math.isclose(reported, seconds, rel_tol=0.0, abs_tol=tolerance)
+            ):
+                raise CompetitorError("trtexec timing trace duration differs from throughput")
+    if wall_time + tolerance < warmup / 1000 + seconds:
+        raise CompetitorError("trtexec process time is shorter than warmup and measurement")
 
 
 def _implementation_environment(
@@ -230,11 +295,9 @@ def _run_one(context: TrtexecRunContext, run_index: int) -> dict[str, Any]:
     else:
         try:
             parsed = parse_trtexec_output(combined_output)
-        except CompetitorError as exc:
+            verify_trtexec_timing(parsed, parameters, wall_time, times=times_path)
+        except (CompetitorError, OSError, ValueError) as exc:
             errors.append(str(exc))
-        queries = parsed.get("timing_trace_queries")
-        if queries is not None and queries != parameters["frames"]:
-            errors.append("trtexec timing trace query count differs from requested iterations")
     nvml = summarize_samples(
         samples,
         wall_time_sec=wall_time,
@@ -304,6 +367,8 @@ def _power_limit(manifest: dict[str, Any]) -> float | None:
 def _verified_assets(args: argparse.Namespace, manifest: dict[str, Any]) -> dict[str, Any]:
     root = Path.cwd()
     engine = Path(args.engine)
+    if not engine.resolve().is_relative_to(root):
+        raise EngineContractError("trtexec engine must be inside the checkout")
     onnx = Path(args.onnx)
     expected = find_model_variant(manifest, args.variant)["fp16_path"]
     if onnx.resolve() != (root / expected).resolve():
@@ -356,7 +421,8 @@ def _run_suite(
     environment = _implementation_environment(plan["implementation"], gpu)
     root = Path.cwd()
     context = TrtexecRunContext(
-        args=args,
+        # Replay must work without the original symlink or even the models directory.
+        args=argparse.Namespace(**(vars(args) | {"engine": assets["engine"]["path"]})),
         plan=plan,
         workload=manifest,
         parameters=parameters,

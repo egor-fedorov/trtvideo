@@ -24,6 +24,7 @@ from benchmarks.scripts.runtime.io import (
     sha256_file,
     verify_file,
 )
+from benchmarks.scripts.tuning.rank import TuningEvidenceError, candidate_failures
 from benchmarks.scripts.workflow.operations import RUNNERS, Job
 
 
@@ -93,7 +94,7 @@ def _verify_gate(root: Path, path: Path, report: dict[str, Any]) -> None:
         capture(f"{stage}/{name}", comparisons[IMPLEMENTATIONS[name]])
 
 
-def _verify_preflight(root: Path, report: dict[str, Any]) -> None:
+def _verify_preflight(root: Path, report: dict[str, Any], *, need_video: bool) -> None:
     try:
         validate_preflight_summary(report)
     except PreflightError as exc:
@@ -109,8 +110,82 @@ def _verify_preflight(root: Path, report: dict[str, Any]) -> None:
             raise ValueError(f"Incomplete preflight evidence: {result['path']}")
         for record in artifacts:
             path = _local(root, record["path"])
-            if path.suffix.lower() != ".mp4":
+            if need_video or path.suffix.lower() != ".mp4":
                 verify_file(path, record["sha256"])
+
+
+def _sweep_receipt(root: Path, directory: Path) -> dict[str, str]:
+    """Quality may replace winners, but never the underlying measurements."""
+    selection = read_json_object(directory / "selection.json", error=ValueError)
+    search = selection["search"]
+    path = _local(root, search["path"])
+    if path != directory / "search-state.json":
+        raise ValueError(f"Unexpected search state: {path}")
+    verify_file(path, search["sha256"])
+    receipt = {search["path"]: search["sha256"]}
+    for key, stage in (("reconnaissance", "reconnaissance"), ("candidates", "confirmation")):
+        if not selection[key]:
+            raise ValueError(f"Missing {stage} evidence: {directory}")
+        for candidate in selection[key]:
+            evidence = candidate["evidence"]
+            name = evidence["suite"]
+            suite_path = _local(root, name)
+            expected = (
+                directory / "candidates" / candidate["implementation"] / candidate["candidate_id"]
+            )
+            if suite_path != expected / stage / "performance/suite.json":
+                raise ValueError(f"Unexpected candidate suite: {suite_path}")
+            suite = read_verified_json(
+                suite_path, sha256=evidence["suite_sha256"], label=stage, error=ValueError
+            )
+            receipt[name] = evidence["suite_sha256"]
+            if not suite["runs"]:
+                raise ValueError(f"Empty candidate suite: {suite_path}")
+            for index, (run, digest) in enumerate(
+                zip(suite["runs"], evidence["run_sha256"], strict=True), 1
+            ):
+                manifest = _local(root, run["manifest"])
+                if manifest != suite_path.parent / f"run-{index:02d}/manifest.json":
+                    raise ValueError(f"Unexpected candidate run: {manifest}")
+                verify_file(manifest, digest)
+                receipt[run["manifest"]] = digest
+    limits = search["resource_limits"]
+    for limit in [limits["vstrt"], search.get("cuda_graph_resource_limit"), *limits["tas"]]:
+        if limit is not None:
+            for field in ("suite", "run_manifest"):
+                receipt[limit[field]] = sha256_file(_local(root, limit[field]))
+            verify_file(_local(root, limit["stderr"]), limit["stderr_sha256"])
+    return receipt
+
+
+def _exclusion_receipt(root: Path, directory: Path, selection: dict[str, Any]) -> dict[str, str]:
+    """Bind the final promotion to the rejection list and each failing report."""
+    index = directory / "disqualifications.json"
+    excluded = selection["disqualifications"]
+    if not excluded and not index.exists():
+        return {}
+    doc, digest = read_json_snapshot(index, error=ValueError)
+    expected = [{"candidate_id": key, **record} for key, record in sorted(excluded.items())]
+    if doc["schema_version"] != 1 or doc["entries"] != expected:
+        raise ValueError(f"Disqualifications differ from the final selection: {index}")
+    receipt = {index.relative_to(root).as_posix(): digest}
+    candidates = {c["candidate_id"]: c for c in selection["candidates"]}
+    for key, rejection in excluded.items():
+        name = rejection["evidence"]
+        report, receipt[name] = read_json_snapshot(_local(root, name), error=ValueError)
+        tensor = report["document_type"] == "inference-parity"
+        try:
+            failures = candidate_failures(report, tensor=tensor)
+        except TuningEvidenceError as exc:
+            raise ValueError(f"Invalid disqualification: {name}: {exc}") from exc
+        if (
+            report["status"] != "invalid"
+            or failures.get(candidates[key]["implementation"]) != rejection["reason"]
+        ):
+            raise ValueError(f"Disqualification changed: {name}")
+        if not tensor:
+            verify_product_output_files(report, resolve=lambda path: _local(root, path))
+    return receipt
 
 
 def _verify_campaign(root: Path, path: Path, report: dict[str, Any]) -> None:
@@ -167,7 +242,11 @@ def _verify_campaign(root: Path, path: Path, report: dict[str, Any]) -> None:
             verify_product_output_files(child, resolve=lambda name: _local(root, name))
 
 
-def step_receipt(root: Path, op: str, job: Job) -> dict[str, str]:
+def step_receipt(
+    root: Path, op: str, job: Job, *, need_preflight_video: bool = True
+) -> dict[str, str]:
+    if op == "run-tuned-sweep":
+        return _sweep_receipt(root, _local(root, job.directory("tuning")))
     if op in ("build", "build-vstrt", "build-tas"):
         image = docker.IMAGES["trtvideo" if op == "build" else op.removeprefix("build-")]
         try:
@@ -194,9 +273,18 @@ def step_receipt(root: Path, op: str, job: Job) -> dict[str, str]:
             _verify_gate(root, path, report)
         elif op == "preflight-tas-quality":
             report, receipt[name] = read_json_snapshot(path, error=ValueError)
-            _verify_preflight(root, report)
+            _verify_preflight(root, report, need_video=need_preflight_video)
+        elif op == "run-tuned-quality" and path.name == "selection.json":
+            selection, receipt[name] = read_json_snapshot(path, error=ValueError)
+            receipt.update(_exclusion_receipt(root, path.parent, selection))
         elif op == "run-tuned-quality" and path.name == "final-quality.json":
             report, receipt[name] = read_json_snapshot(path, error=ValueError)
+            link = report["selection"]
+            if (
+                _local(root, link["path"]) != path.parent / "selection.json"
+                or receipt[link["path"]] != link["sha256"]
+            ):
+                raise ValueError(f"Winner quality changed selection: {path}")
             for key in ("inference_parity", "preprocessing_diagnostic", "product_output"):
                 record = report["quality"][key]
                 child = _local(root, record["path"])

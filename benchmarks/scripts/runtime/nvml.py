@@ -90,6 +90,30 @@ def decode_throttle_reasons(nvml: ModuleType, mask: int | None) -> tuple[str, ..
 
 
 MAX_GAP_INTERVALS = 5
+MAX_TEMPERATURE_C = 125
+
+
+def sensor_error(nvml: dict[str, Any], power_limit: object) -> str | None:
+    """Check summaries against the session, not just the sampler's validity flag."""
+    power = nvml.get("power")
+    if not (
+        isinstance(power, dict)
+        and is_finite_number(power_limit)
+        and power_limit > 0
+        and is_finite_number(power.get("limit_w"))
+        and power["limit_w"] == power_limit
+        and power.get("power_cap_observed") is ("sw_power_cap" in nvml["throttle_reasons"])
+    ):
+        return "Inconsistent GPU power limit or cap"
+    temperature = nvml.get("temperature")
+    if not (
+        isinstance(temperature, dict)
+        and is_integer(temperature.get("peak_c"))
+        and is_integer(temperature.get("start_c"))
+        and 0 <= temperature["start_c"] <= temperature["peak_c"] <= MAX_TEMPERATURE_C
+    ):
+        return "Invalid GPU temperature"
+    return None
 
 
 def valid_sampling_window(
@@ -342,6 +366,8 @@ def summarize_samples(
     ]
     if not temperatures:
         errors.append("NVML temperature sampling is unavailable")
+    elif any(not is_integer(t) or not 0 <= t <= MAX_TEMPERATURE_C for t in temperatures):
+        errors.append("Invalid GPU temperature")
     if not gpu_utilizations:
         errors.append(_NO_UTILIZATION)
     if not graphics_clocks or not memory_clocks:

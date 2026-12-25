@@ -11,8 +11,8 @@ from benchmarks.scripts.contracts.manifest import (
     ManifestContractError,
     RunExpectation,
     RunIdentity,
+    VideoPolicy,
     artifact_path,
-    benchmark_output_size,
     execution_profile,
     load_json,
     validate_run_manifest,
@@ -281,9 +281,7 @@ def load_disqualifications(
     return result
 
 
-def _performance_run_fps(
-    manifest: dict[str, Any], *, policy: MeasurementPolicy, output_size: tuple[int, int]
-) -> float:
+def _check_stage_parameters(manifest: dict[str, Any], policy: MeasurementPolicy) -> None:
     parameters = manifest["parameters"]
     expected_parameters = {
         "frames": policy.measured_frames,
@@ -295,9 +293,6 @@ def _performance_run_fps(
     ]
     if changed:
         raise TuningEvidenceError("Performance run changed stage parameters: " + ", ".join(changed))
-    return validate_video_measurement(
-        manifest, bitrate_validation=policy.bitrate_validation, output_size=output_size
-    )
 
 
 def _validate_suite(
@@ -310,7 +305,7 @@ def _validate_suite(
     contract_version: int,
     max_relative_spread: float,
     policy: MeasurementPolicy,
-    output_size: tuple[int, int],
+    video_policy: VideoPolicy,
     allow_unstable: bool = False,
 ) -> None:
     assessment.suite_path = source.canonical(suite_path)
@@ -374,6 +369,7 @@ def _validate_suite(
                 nvml = manifest.get("measured", {}).get("metrics", {}).get("nvml", {})
                 if manifest.get("errors") or nvml.get("valid") is not True or nvml.get("errors"):
                     raise TuningEvidenceError("Unstable confirmation has invalid run telemetry")
+            _check_stage_parameters(manifest, policy)
             manifests.append(manifest)
             identities.append(
                 validate_run_manifest(
@@ -392,7 +388,9 @@ def _validate_suite(
                     checksum_length=64,
                 )
             )
-            fps = _performance_run_fps(manifest, policy=policy, output_size=output_size)
+            fps = validate_video_measurement(
+                manifest, bitrate_validation=policy.bitrate_validation, video_policy=video_policy
+            )
             if run.get("end_to_end_fps") != fps:
                 raise TuningEvidenceError("Performance suite run FPS differs from its raw manifest")
             values.append(fps)
@@ -510,6 +508,61 @@ def _enforce_tuning_session_contract(assessments: list[CandidateAssessment]) -> 
             )
 
 
+def candidate_failures(report: dict[str, Any], *, tensor: bool) -> dict[str, str]:
+    """Only independent output failures can disqualify scheduling candidates."""
+    comparisons = report.get("comparisons")
+    if not isinstance(comparisons, list) or not all(isinstance(row, dict) for row in comparisons):
+        raise TuningEvidenceError("Invalid quality comparisons")
+    failures: dict[str, str] = {}
+    seen: set[str] = set()
+    for row in comparisons:
+        name = next(
+            (k for k, product in PRODUCTS.items() if product == row.get("implementation")), None
+        )
+        if name is None or name in seen:
+            raise TuningEvidenceError("Unknown or duplicate quality comparison")
+        seen.add(name)
+        errors = row.get("errors", [])
+        if row.get("status") == "valid" and not errors:
+            continue
+        if (
+            row.get("status") != "invalid"
+            or not isinstance(errors, list)
+            or not errors
+            or not all(isinstance(error, str) and error for error in errors)
+        ):
+            raise TuningEvidenceError("Invalid candidate quality failure")
+        if tensor and (
+            any(not error.startswith("output frame ") for error in errors)
+            or not isinstance(row.get("tensors", []), list)
+            or any(
+                not isinstance(t, dict)
+                or (t.get("stage") == "input" and t.get("status") != "valid")
+                for t in row.get("tensors", [])
+            )
+        ):
+            raise TuningEvidenceError(
+                f"Shared-input inference evidence failed for {PRODUCTS[name]}: " + "; ".join(errors)
+            )
+        failures[name] = "; ".join(errors)
+    if not failures:
+        stage = "inference" if tensor else "product-output"
+        raise TuningEvidenceError(
+            f"Winner {stage} gate failed without a candidate-specific failure"
+        )
+    if not tensor and failures.keys() == PRODUCTS.keys():
+        hashes = [row.get("output_sha256") for row in comparisons]
+        if not all(isinstance(digest, str) and digest for digest in hashes):
+            raise TuningEvidenceError("Missing hashes for invalid product outputs")
+        if len(set(hashes)) == 1:
+            raise TuningEvidenceError(
+                f"Both competitors produced the same invalid MP4 ({str(hashes[0])[:12]}): "
+                + "; ".join(sorted(set(failures.values())))
+                + ". This is a common product-path failure, not evidence against either candidate"
+            )
+    return failures
+
+
 def _validate_disqualification(
     assessment: CandidateAssessment,
     rejection: dict[str, str],
@@ -534,22 +587,12 @@ def _validate_disqualification(
         )
     if report.get("workload_id") != workload_id or report.get("variant") != variant:
         raise TuningEvidenceError("Candidate disqualification changed workload or variant")
-    comparisons = report.get("comparisons")
-    if not isinstance(comparisons, list):
-        raise TuningEvidenceError("Candidate disqualification report has no comparisons")
-    product = PRODUCTS[assessment.candidate.implementation]
-    matching = [
-        comparison
-        for comparison in comparisons
-        if isinstance(comparison, dict)
-        and comparison.get("implementation") == product
-        and comparison.get("status") == "invalid"
-    ]
-    if len(matching) != 1:
-        raise TuningEvidenceError(
-            "Candidate disqualification does not prove one matching quality failure"
-        )
-    comparison = matching[0]
+    implementation = assessment.candidate.implementation
+    failures = candidate_failures(report, tensor=report["document_type"] == "inference-parity")
+    if failures.get(implementation) != rejection["reason"]:
+        raise TuningEvidenceError("Candidate disqualification does not match the recorded failure")
+    product = PRODUCTS[implementation]
+    comparison = next(row for row in report["comparisons"] if row["implementation"] == product)
     profile = comparison.get("execution_profile")
     if (
         report["document_type"] == "inference-parity" or profile is not None
@@ -560,13 +603,16 @@ def _validate_disqualification(
         raise TuningEvidenceError("Candidate disqualification has no product-output run")
     if run_manifest_value is not None:
         run_manifest_path = source.resolve(run_manifest_value)
+        run = read_verified_json(
+            run_manifest_path,
+            sha256=comparison.get("run_manifest_sha256"),
+            label="Disqualified product-output run",
+            error=TuningEvidenceError,
+        )
+        if run["measured"]["output"]["sha256"] != comparison.get("output_sha256"):
+            raise TuningEvidenceError("Disqualified product-output hash changed")
         identity = validate_run_manifest(
-            read_verified_json(
-                run_manifest_path,
-                sha256=comparison.get("run_manifest_sha256"),
-                label="Disqualified product-output run",
-                error=TuningEvidenceError,
-            ),
+            run,
             expectation=RunExpectation(
                 product=PRODUCTS[assessment.candidate.implementation],
                 workload_id=workload_id,
@@ -637,7 +683,7 @@ def verify_unstable_confirmation(
         contract_version=workload["benchmark"]["contract_version"],
         variant=variant,
         max_relative_spread=policy.max_relative_spread,
-        output_size=benchmark_output_size(workload, variant),
+        video_policy=VideoPolicy.from_workload(workload, variant),
         allow_unstable=True,
     )
     if assessment.errors or not assessment.spread_exclusion:
@@ -659,7 +705,7 @@ def _validate_state_stage(
     sweep_dir: Path,
     source: EvidencePaths,
     policy: MeasurementPolicy,
-    output_size: tuple[int, int],
+    video_policy: VideoPolicy,
 ) -> list[CandidateAssessment]:
     assessments = []
     seen = set()
@@ -691,7 +737,7 @@ def _validate_state_stage(
             contract_version=contract_version,
             max_relative_spread=policy.max_relative_spread,
             policy=policy,
-            output_size=output_size,
+            video_policy=video_policy,
             allow_unstable=stage == "confirmation",
         )
         if assessment.median_fps != entry.get("median_fps"):
@@ -1110,7 +1156,7 @@ def _load_adaptive_assessments(
             contract_version=contract_version,
             sweep_dir=sweep_dir,
             source=source,
-            output_size=benchmark_output_size(workload, variant),
+            video_policy=VideoPolicy.from_workload(workload, variant),
             policy=contract.search.reconnaissance,
         )
         confirmation = _validate_state_stage(
@@ -1126,7 +1172,7 @@ def _load_adaptive_assessments(
             contract_version=contract_version,
             sweep_dir=sweep_dir,
             source=source,
-            output_size=benchmark_output_size(workload, variant),
+            video_policy=VideoPolicy.from_workload(workload, variant),
             policy=contract.search.confirmation,
         )
         _validate_completion(

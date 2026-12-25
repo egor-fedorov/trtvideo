@@ -23,9 +23,9 @@ from benchmarks.scripts.contracts.engine import (
 )
 from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.diagnostics.nsight_evidence import (
+    capture_frames,
     nsight_hashes,
     require_standalone_sqlite,
-    validated_frames,
 )
 from benchmarks.scripts.runners.trtvideo_suite import (
     BenchmarkConfig,
@@ -454,7 +454,7 @@ def _capture(
     hashes = {}
     if not errors:
         try:
-            validated_frames(args.frames, validation)
+            capture_frames(args.frames, validation, profile_command)
             hashes = nsight_hashes(paths.trace, paths.sqlite)
         except (OSError, ValueError) as exc:
             errors.append(str(exc))

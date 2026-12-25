@@ -34,6 +34,7 @@ from benchmarks.scripts.campaign.run import CampaignRunError, run_campaign
 from benchmarks.scripts.runtime.environment import sha256_file
 from tests.unit.benchmarks.video_evidence import (
     SDR_CONVERSION,
+    add_tas_evidence,
     cpu_usage,
     measured_stage,
     monotonic_events,
@@ -75,6 +76,7 @@ def _campaign(
         workload_path,
         {
             "benchmark": {
+                "nvml_sample_interval_ms": 100,
                 "contract_version": contract_version,
                 "warmup_frames": warmup_frames,
                 "measured_frames": measured_frames,
@@ -99,6 +101,7 @@ def _campaign(
                 },
             },
             "clip": {
+                "fps": "24/1",
                 "frames": 1000,
                 "variants": [
                     {
@@ -184,10 +187,9 @@ def _campaign(
                             "processed_frames": measured_frames,
                             "steady_state_frames": measured_frames - 1,
                         },
-                        "nvml": {
-                            **telemetry(wall_time_sec, frames=measured_frames),
-                            "memory": {"peak_delta_mib": 4000.0},
-                        },
+                        "nvml": telemetry(
+                            wall_time_sec, frames=measured_frames, vram=4000, limit=250
+                        ),
                     },
                 },
             }
@@ -212,6 +214,7 @@ def _campaign(
                         "cuda_graph": True,
                     }
                 )
+                add_tas_evidence(manifest)
             _write_json(
                 campaign_dir / implementation / f"round-{round_index:02d}" / "run-01/manifest.json",
                 manifest,
@@ -374,11 +377,12 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                 "engine": {"sha256": engine_sha256},
             },
             "environment": {
+                "gpu": {"power_limit_w": 250},
                 "image": {
                     "id": f"{implementation}-image",
                     "repository_revision": "revision-1",
                     "source_dirty": "0",
-                }
+                },
             },
             "reproducibility": {"publishable": True, "errors": []},
             "errors": [],
@@ -392,11 +396,13 @@ def _product_output_report(root: Path, *, contract_version: int = 1) -> Path:
                     "lifecycle": {"sdr_conversion": SDR_CONVERSION}
                     if implementation == "trtvideo"
                     else {},
-                    "nvml": telemetry(100),
+                    "nvml": telemetry(100, limit=250),
                     "cpu": cpu_usage(100),
                 },
             },
         }
+        if implementation == "tas":
+            add_tas_evidence(manifest)
         _write_json(
             path,
             manifest,
@@ -625,6 +631,15 @@ def test_aggregate_campaign_is_publishable_with_all_quality_reports(
     ("field", "value"),
     [
         ("parameters.bitrate_validation", False),
+        ("parameters.nvml_sample_interval_ms", 10000),
+        ("measured.validation.observed.fps", "60/1"),
+        ("warmup.validation.observed.duration_sec", 1.0),
+        ("measured.validation.observed.keyframe_count", 1),
+        ("measured.validation.observed.keyframe_gaps_frames", [2] * 41),
+        ("measured.metrics.nvml.temperature.peak_c", 999),
+        ("measured.metrics.nvml.power.limit_w", 275),
+        ("measured.metrics.nvml.power.power_cap_observed", True),
+        ("measured.metrics.nvml.memory.peak_delta_mib", 9000),
         ("errors", ["failure"]),
         ("warmup.returncode", 1),
         ("warmup.validation.valid", False),
@@ -696,6 +711,41 @@ def test_campaign_rechecks_each_measurement(tmp_path, field, value):
     _write_json(path, manifest)
     with pytest.raises(CampaignError):
         aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "fps",
+        "duration",
+        "keyframe_interval",
+        "first_packet_keyframe",
+        "pts_monotonic",
+        "dts_monotonic",
+    ],
+)
+def test_campaign_requires_retained_media_checks(tmp_path, flag):
+    campaign = _campaign(tmp_path, {name: [10] * 3 for name in IMPLEMENTATIONS})
+    path = campaign / "trtvideo/round-01/run-01/manifest.json"
+    manifest = json.loads(path.read_text())
+    del manifest["measured"]["validation"]["checks"][flag]
+    _write_json(path, manifest)
+    with pytest.raises(CampaignError, match="media checks"):
+        aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)
+
+
+def test_campaign_accepts_consistent_power_cap_and_rounding(tmp_path):
+    campaign = _campaign(tmp_path, {name: [10] * 3 for name in IMPLEMENTATIONS})
+    path = campaign / "trtvideo/round-01/run-01/manifest.json"
+    manifest = json.loads(path.read_text())
+    measured = manifest["measured"]
+    measured["validation"]["observed"]["duration_sec"] += 1 / 24
+    nvml = measured["metrics"]["nvml"]
+    nvml["throttle_reasons"] = ["sw_power_cap"]
+    nvml["power"]["power_cap_observed"] = True
+    nvml["memory"].update(peak_delta_mib=9000, peak_used_mib=9500)
+    _write_json(path, manifest)
+    assert aggregate_campaign(campaign, root=tmp_path, idle_seconds=10)["status"] == "valid"
 
 
 def test_campaign_rejects_negative_phase_even_when_durations_add_up(tmp_path):
@@ -1660,7 +1710,7 @@ def test_aggregate_campaign_rejects_tas_profile_drift_between_rounds(
     manifest["parameters"][field] = value
     _write_json(path, manifest)
 
-    with pytest.raises(CampaignError, match="tas execution profile changed"):
+    with pytest.raises(CampaignError, match="TAS upstream-default"):
         aggregate_campaign(campaign_dir, root=tmp_path, idle_seconds=10)
 
 
@@ -1693,6 +1743,8 @@ def test_aggregate_campaign_requires_shared_onnx(
     path = campaign_dir / f"{implementation}/round-01/run-01/manifest.json"
     manifest = json.loads(path.read_text())
     manifest["assets"]["onnx"]["sha256"] = "another-onnx"
+    if implementation == "tas":
+        add_tas_evidence(manifest)
     _write_json(path, manifest)
 
     with pytest.raises(CampaignError, match="ONNX SHA256"):

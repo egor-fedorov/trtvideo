@@ -261,8 +261,22 @@ quality reports and every round's run manifests against the campaign's hashes.
 For tuned winners it first checks the link from `final-campaign.json` to the
 selected `campaign.json`. Only one invocation can use a state file at a time.
 
+For each tuned workload and resolution:
+
+- Keep all reconnaissance and confirmation suites and run manifests, including
+  rejected candidates and the stderr proving a CUDA memory limit.
+- Keep `disqualifications.json` if a winner was replaced, and the failed
+  parity reports it references. Resume verifies these before the first skip.
+- Keep the TAS preflight MP4s, including shared controls, until winner quality
+  is recorded as complete for that resolution. They are not needed to resume
+  a later campaign or to export the results.
+
 Keep the files referenced by quality reports, including run manifests,
-metric logs, statistics and crops. Keep the Nsight `.nsys-rep` and its
+metric logs, statistics and crops. Archive `trtexec.stdout.log`,
+`trtexec.stderr.log` and `trtexec.times.json` with each diagnostic run so
+the exporter can cross-check measured queries, throughput and process time.
+Do not fill in missing measurements from the requested iteration count.
+Keep the Nsight `.nsys-rep` and its
 standalone `.sqlite` together. Resume checks both against the hashes recorded
 at capture time. Restoring the original files is sufficient if the journal
 and hashes match. Do not backfill missing hashes on an old trace: collect

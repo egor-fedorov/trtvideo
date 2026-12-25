@@ -25,7 +25,6 @@ from benchmarks.scripts.contracts.manifest import (
 )
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.contracts.preflight import (
-    validate_preflight_exclusion,
     validate_preflight_quality,
 )
 from benchmarks.scripts.contracts.winner_quality import (
@@ -368,16 +367,15 @@ def _compact_tas_preflight(
             quality[public_name] = evidence
             reports[public_name] = quality_report
         try:
-            if valid:
-                identities[candidate_id] = validate_preflight_quality(
-                    source,
-                    profile=profile,
-                    reports=reports,
-                    first=first,
-                    winner_contract=contract,
-                )
-            else:
-                validate_preflight_exclusion(reports, profile)
+            run_identity = validate_preflight_quality(
+                source,
+                profile=profile,
+                reports=reports,
+                first=first,
+                winner_contract=contract,
+            )
+            if run_identity is not None:
+                identities[candidate_id] = run_identity
         except (ManifestContractError, KeyError, TypeError, ValueError) as exc:
             raise PublicationError(f"TAS preflight {candidate_id}: {exc}") from exc
         candidates.append(
@@ -620,20 +618,7 @@ def _compact_result(
         "software": first_run["environment"]["software"],
     }
     if implementation == "tas":
-        native = first_run["measured"]["validation"].get("runtime_evidence", {})
-        if native.get("status") != "valid" or native.get("errors") != []:
-            raise PublicationError("TAS result lacks valid native runtime evidence")
-        profile = campaign["parameters"]["execution_profiles"][implementation]
-        expected = {
-            "decode_method": profile["decode_method"],
-            "writer": profile["writer"],
-            "cuda_graph": True,
-            "engine_reused": True,
-            "engine_sha256": value["engine_sha256"],
-            "onnx_sha256": campaign["assets"]["onnx_sha256"],
-        }
-        if any(native.get(key) != expected_value for key, expected_value in expected.items()):
-            raise PublicationError("TAS native execution differs from the selected campaign")
+        native = first_run["measured"]["validation"]["runtime_evidence"]
         if any(run["measured"]["validation"].get("runtime_evidence") != native for run in runs[1:]):
             raise PublicationError("TAS native runtime evidence changed between campaign rounds")
         if native.get("source_revision") != metadata["source_revision"]:
@@ -850,8 +835,10 @@ def _compact_workload(
     preprocessing_report = quality["preprocessing_diagnostic"]
     product_report = quality["product_output"]
     try:
-        verify_product_output_files(product_report, resolve=source.resolve)
-    except (OSError, KeyError, TypeError, ValueError) as exc:
+        verify_product_output_files(
+            product_report, resolve=source.resolve, contract=expected_quality
+        )
+    except (OSError, KeyError, TypeError, ValueError, ManifestContractError) as exc:
         raise PublicationError(f"Invalid winner product-output artifacts: {exc}") from exc
     matrix_environment = matrix.get("environment", {})
     campaign_environment = campaign["environment"]

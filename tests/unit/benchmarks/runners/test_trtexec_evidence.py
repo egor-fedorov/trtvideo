@@ -156,9 +156,7 @@ def test_publication_rechecks_archived_engine_without_weights(diagnostic, fault)
         _verify_trtexec_assets(directory, source, BASE, "720p", assets)
 
 
-def _run_archive(
-    diagnostic, monkeypatch, values, *, trace="Timing trace has 1000 queries over 100 s"
-):
+def _run_archive(diagnostic, monkeypatch, values, *, trace=None, wall=102):
     """Produce the runner's actual JSON without requiring CUDA or waiting between runs."""
     args, _, sidecar = diagnostic
     write_json(Path(args.engine + ".json"), sidecar)
@@ -183,21 +181,25 @@ def _run_archive(
     readings = iter(values)
 
     def run(command, *, stdout_path, stderr_path):
+        qps = next(readings)
+        timing = (
+            f"Timing trace has 1000 queries over {1000 / qps:.6g} s" if trace is None else trace
+        )
         stdout_path.write_text(
             "Iterations: 1000\n"
             "Warmup completed 16 queries over 1000 ms\n"
-            f"{trace}\n"
-            f"Throughput: {next(readings)} qps\n"
+            f"{timing}\n"
+            f"Throughput: {qps} qps\n"
             "Latency: median = 1 ms, percentile(95%) = 2 ms\n"
             "GPU Compute Time: median = 1 ms, percentile(95%) = 2 ms\n"
         )
         stderr_path.touch()
-        return ProcessResult(0, 0, 100_000_000_000)
+        return ProcessResult(0, 0, int(wall * 1e9))
 
     sampler = Mock()
     sampler.samples_relative_to.return_value = []
     image = {"id": "test", "repository_revision": "a" * 40, "source_dirty": "0"}
-    nvml = telemetry(100) | {
+    nvml = telemetry(wall) | {
         "temperature": {"start_c": 45, "peak_c": 65},
         "power": {"limit_w": 165, "power_cap_observed": False},
     }
@@ -252,6 +254,76 @@ def test_trtexec_distinguishes_timing_trace_from_request_and_warmup(
         assert "timing trace" in run["errors"][0]
     else:
         assert code == 0 and compact()["publishable"]
+
+
+def test_trtexec_resolves_engine_alias_before_running_and_archiving(diagnostic, monkeypatch):
+    args, _, _ = diagnostic
+    target = Path("models/version1/test.engine")
+    target.parent.mkdir()
+    Path(args.engine).rename(target)
+    Path("models/current").symlink_to("version1", target_is_directory=True)
+    args.engine = "models/current/test.engine"
+    _, suite, code = _run_archive(diagnostic, monkeypatch, [10] * 3)
+    assert code == 0
+    _, run = _read_run(suite["runs"][0])
+    assert run["assets"]["engine"]["path"] == str(target)
+    assert run["command"][1] == f"--loadEngine={target}"
+    Path("models").rename("not-archived")
+    copy = Path(CANONICAL_ROOT).rename("copied")
+    result, _ = _compact_trtexec(EvidenceSource(copy), *TRTEXEC_WORKLOADS[0])
+    assert result["statistics"] == suite["statistics"]
+
+
+@pytest.mark.parametrize("wall", [0.01, 100.9, 100.9999])
+def test_trtexec_capture_checks_elapsed_time_including_warmup(diagnostic, monkeypatch, wall):
+    _, suite, code = _run_archive(diagnostic, monkeypatch, [10] * 3, wall=wall)
+    _, run = _read_run(suite["runs"][0])
+    if wall < 100.99:
+        assert code == 2 and "shorter than warmup" in run["errors"][0]
+    else:
+        assert code == 0 and compact()["publishable"]
+
+
+@pytest.mark.parametrize("fault", ["wall", "duration", "log", "legacy-log", "times", "qps"])
+def test_trtexec_cross_checks_retained_timing_evidence(archive, fault):
+    _, suite = archive
+    child, run = _read_run(suite["runs"][0])
+    metrics = run["metrics"]
+    log = Path(run["artifacts"]["stdout"])
+    if fault == "wall":
+        metrics["process_wall_time_sec"] = 0.01
+    elif fault == "duration":
+        metrics["timing_trace_sec"] = 1
+    elif fault == "times":
+        Path(run["artifacts"]["times"]).write_text(json.dumps([{}] * 12))
+    elif fault == "qps":
+        log.write_text(log.read_text().replace("10 qps", "12 qps"))
+    else:
+        if fault == "legacy-log":
+            del metrics["timing_trace_queries"], metrics["timing_trace_sec"]
+            metrics["processed_iterations"] = 1000
+        log.write_text(log.read_text().replace("1000 queries", "12 queries"))
+    write_json(child, run)
+    with pytest.raises(
+        DiagnosticPublicationError, match="trtexec (process|timing|exported|throughput)"
+    ):
+        compact()
+
+
+def test_legacy_trtexec_without_observations_does_not_invent_queries(archive):
+    _, suite = archive
+    child, run = _read_run(suite["runs"][0])
+    for key in ("stdout", "stderr"):
+        Path(run["artifacts"][key]).unlink()
+    del run["metrics"]["timing_trace_queries"], run["metrics"]["timing_trace_sec"]
+    run["metrics"]["processed_iterations"] = 1000
+    write_json(child, run)
+    assert compact()["publishable"]
+    assert json.loads(child.read_bytes()) == run
+    run["metrics"]["process_wall_time_sec"] = 0.01
+    write_json(child, run)
+    with pytest.raises(DiagnosticPublicationError, match="shorter than warmup"):
+        compact()
 
 
 def test_trtexec_rejects_multiple_timing_traces(diagnostic, monkeypatch):
@@ -529,6 +601,8 @@ def test_trtexec_rejects_unjustified_or_still_unstable_extensions(archive, value
         child = Path(row["manifest"])
         manifest = json.loads(child.read_bytes())
         manifest["metrics"]["throughput_qps"] = row["throughput_qps"] = value
+        manifest["metrics"]["timing_trace_sec"] = 1000 / value
+        Path(manifest["artifacts"]["stdout"]).unlink()
         write_json(child, manifest)
     suite["statistics"] = compute_suite_statistics(values)
     write_json(path, suite)

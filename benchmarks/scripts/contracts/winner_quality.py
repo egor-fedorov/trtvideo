@@ -5,7 +5,12 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.campaign.core import IMPLEMENTATIONS, PARTICIPANTS
-from benchmarks.scripts.contracts.manifest import ManifestContractError, validate_sdr_conversion
+from benchmarks.scripts.contracts.manifest import (
+    ManifestContractError,
+    RunExpectation,
+    validate_run_manifest,
+    validate_sdr_conversion,
+)
 from benchmarks.scripts.contracts.model_space import (
     TensorComparisonExpectation,
     TensorReportExpectation,
@@ -14,7 +19,7 @@ from benchmarks.scripts.contracts.model_space import (
 )
 from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.quality.product_output import ProductOutputError, ProductOutputThresholds
-from benchmarks.scripts.runtime.io import verify_file
+from benchmarks.scripts.runtime.io import read_verified_json, verify_file
 from benchmarks.scripts.workloads.manifest import WorkloadError, find_clip_variant
 
 WINNER_QUALITY_TYPES = {
@@ -113,15 +118,15 @@ def tensor_report_expectation(contract: dict[str, Any]) -> TensorReportExpectati
 
 
 def validate_product_comparisons(
-    report: dict[str, Any], contract: dict[str, Any]
+    report: dict[str, Any], contract: dict[str, Any], *, tas_errors: list[str] | None = None
 ) -> dict[str, dict[str, Any]]:
     """Check all product scores independently of access to the original FFmpeg logs."""
     if not isinstance(report.get("assets"), dict) or not isinstance(report.get("reference"), dict):
         raise ManifestContractError("Product-output report has no assets or reference")
     checks = {
         "document type": (report.get("document_type"), "product-output-parity"),
-        "status": (report.get("status"), "valid"),
-        "publishable": (report.get("publishable"), True),
+        "status": (report.get("status"), "invalid" if tas_errors else "valid"),
+        "publishable": (report.get("publishable"), not tas_errors),
         "workload": (report.get("workload_id"), contract["workload_id"]),
         "variant": (report.get("variant"), contract["variant"]),
         "input SHA256": (
@@ -164,8 +169,11 @@ def validate_product_comparisons(
         raise ManifestContractError("Product-output report comparison set changed")
     for implementation, key in external.items():
         comparison = by_implementation[implementation]
-        if comparison.get("status") != "valid":
-            raise ManifestContractError(f"Product-output report marks {implementation} as invalid")
+        expected = tas_errors if key == "tas" and tas_errors else []
+        if comparison.get("status") != ("invalid" if expected else "valid"):
+            raise ManifestContractError(
+                f"Product-output report marks {implementation} as invalid or changed its status"
+            )
         if comparison.get("engine_sha256") != contract["engine_hashes"][key]:
             raise ManifestContractError(f"Product-output report changed {implementation} engine")
         metrics = comparison.get("metrics")
@@ -177,17 +185,58 @@ def validate_product_comparisons(
             ).evaluate(metrics, frames=contract["product_output_frames"])
         except ProductOutputError as exc:
             raise ManifestContractError(f"Product-output {implementation}: {exc}") from exc
-        if errors or comparison.get("errors") or report.get("errors"):
+        if errors != expected or comparison.get("errors", []) != expected:
             raise ManifestContractError(
                 f"Product-output {implementation} failed quality checks: {errors}"
             )
+    if report.get("errors", []) != [f"TheAnimeScripter: {e}" for e in tas_errors or []]:
+        raise ManifestContractError("Product-output report has unaccounted errors")
     return by_implementation
 
 
-def verify_product_output_files(report: dict[str, Any], *, resolve: Callable[[str], Path]) -> None:
+def verify_product_output_files(
+    report: dict[str, Any],
+    *,
+    resolve: Callable[[str], Path],
+    contract: dict[str, Any] | None = None,
+) -> None:
     """Follow the run, metric and crop references without reopening any MP4."""
-    reference = report["reference"]
-    verify_file(resolve(reference["run_manifest"]), reference["run_manifest_sha256"])
+
+    def verify_run(entry: dict[str, Any]) -> None:
+        path = resolve(entry["run_manifest"])
+        if contract is None:
+            verify_file(path, entry["run_manifest_sha256"])
+            return
+        run = read_verified_json(
+            path,
+            sha256=entry["run_manifest_sha256"],
+            label="Winner product-output",
+            error=ManifestContractError,
+        )
+        name = next(
+            key for key, product in IMPLEMENTATIONS.items() if product == entry["implementation"]
+        )
+        identity = validate_run_manifest(
+            run,
+            expectation=RunExpectation(
+                product=entry["implementation"],
+                workload_id=contract["workload_id"],
+                variant=contract["variant"],
+                implementation=name,
+                execution_profile=contract["execution_profiles"].get(name),
+                require_media_validation=True,
+            ),
+        )
+        if (
+            identity.frames != contract["product_output_frames"]
+            or identity.engine_sha256 != contract["engine_hashes"][name]
+            or identity.input_sha256 != contract["input_sha256"]
+            or identity.onnx_sha256 != contract["onnx_sha256"]
+            or run["measured"]["output"]["sha256"] != entry["output_sha256"]
+        ):
+            raise ManifestContractError(f"Winner {name} product-output identity changed")
+
+    verify_run(report["reference"])
     comparisons = report["comparisons"]
     expected = set(IMPLEMENTATIONS.values()) - {"trtvideo"}
     if (
@@ -197,7 +246,7 @@ def verify_product_output_files(report: dict[str, Any], *, resolve: Callable[[st
     ):
         raise ValueError("Incomplete product-output comparisons")
     for comparison in comparisons:
-        verify_file(resolve(comparison["run_manifest"]), comparison["run_manifest_sha256"])
+        verify_run(comparison)
         for key in ("psnr", "ssim"):
             metric = comparison["metrics"][key]
             verify_file(resolve(metric["stats_path"]), metric["stats_sha256"])

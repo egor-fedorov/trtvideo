@@ -22,7 +22,9 @@ from benchmarks.scripts.contracts.manifest import (
     hardware_environment,
     load_json,
     sdr_conversion,
+    validate_media_counts,
     validate_sdr_conversion,
+    validate_tas_execution,
 )
 from benchmarks.scripts.contracts.numbers import is_integer
 from benchmarks.scripts.quality.model_space import (
@@ -467,6 +469,15 @@ def _product_gate(
                 execution_profile(manifest["parameters"])
                 == _expected_profile(implementation, profile, vstrt_profile),
                 "Product-output execution profile changed",
+            )
+        validate_media_counts(manifest, frames=workload["clip"]["frames"])
+        if implementation == "tas":
+            validate_tas_execution(manifest)
+            native = manifest["measured"]["validation"]["runtime_evidence"]
+            _require(
+                native["source_revision"] == identity["tas_revision"]
+                and native["adapter_sha256"] == identity["adapter_sha256"],
+                "Product-output TAS runtime changed",
             )
         expected_engine = "tas_engine" if implementation == "tas" else "engine"
         _require(

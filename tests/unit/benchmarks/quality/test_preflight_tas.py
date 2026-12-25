@@ -24,7 +24,7 @@ from benchmarks.scripts.runtime.environment import sha256_file
 from benchmarks.scripts.tuning import workflow
 from benchmarks.scripts.tuning.contract import load_tuning_contract
 from benchmarks.scripts.tuning.rank import TuningEvidenceError, load_tas_preflight
-from tests.unit.benchmarks.video_evidence import SDR_CONVERSION
+from tests.unit.benchmarks.video_evidence import SDR_CONVERSION, add_tas_evidence
 from trtvideo.video.nvcodec.encoder import NvencCbrContract
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -326,13 +326,20 @@ def _gate_files(
             },
             "reproducibility": {"publishable": True},
             "measured": {
-                "validation": {"valid": True},
+                "validation": {
+                    "valid": True,
+                    "observed": {"frame_count": 1000, "packet_count": 1000},
+                },
                 "output": _record(output, root),
                 "metrics": {"nvml": {"valid": True, "errors": []}},
             },
         }
         if implementation == "trtvideo":
             manifest["measured"]["metrics"]["lifecycle"] = {"sdr_conversion": SDR_CONVERSION}
+        if implementation == "tas":
+            add_tas_evidence(
+                manifest, revision=identity["tas_revision"], adapter=identity["adapter_sha256"]
+            )
         if base == product_dir:
             _json(path, manifest)
         else:

@@ -19,6 +19,7 @@ from benchmarks.scripts.campaign.results import summarize_rounds
 from benchmarks.scripts.contracts.manifest import extract_run_identity
 from benchmarks.scripts.quality.model_space import TensorArtifact, write_capture_manifest
 from benchmarks.scripts.quality.preflight_tas import PROFILES, VSTRT_PROFILE
+from benchmarks.scripts.quality.product_output import ProductOutputThresholds
 from benchmarks.scripts.report.publish_tuned import (
     CANONICAL_WORKLOADS,
     EvidenceSource,
@@ -39,6 +40,7 @@ from benchmarks.scripts.tuning.matrix import verify_matrix
 from benchmarks.scripts.tuning.rank import replay_tuned_search
 from tests.unit.benchmarks.video_evidence import (
     SDR_CONVERSION,
+    add_tas_evidence,
     cpu_usage,
     measured_stage,
     monotonic_events,
@@ -230,12 +232,7 @@ def performance_run(params, fps, variant):
             "total_sec": wall,
         },
         "cpu": cpu_usage(wall, cores=1.5, count=12),
-        "nvml": {
-            **telemetry(wall, frames=frames),
-            "temperature": {"peak_c": 50},
-            "utilization": {"average_gpu_percent": 90},
-            "memory": {"peak_delta_mib": 3000, "peak_used_mib": 3500},
-        },
+        "nvml": telemetry(wall, frames=frames),
     }
     return {
         "status": "valid",
@@ -245,6 +242,24 @@ def performance_run(params, fps, variant):
         "warmup": video_stage(params["warmup_frames"], variant=variant),
         "measured": measured,
     }
+
+
+def _tas_runtime(run, identity):
+    implementation = json.loads(Path("benchmarks/implementations.json").read_text())[
+        "implementations"
+    ]["tas"]
+    add_tas_evidence(
+        run,
+        revision=identity["tas_revision"],
+        adapter=identity["adapter_sha256"],
+        versions={
+            **{
+                key: implementation[f"{key}_version"]
+                for key in ("python", "torch", "tensorrt", "nelux")
+            },
+            "ffmpeg": "8",
+        },
+    )
 
 
 def tuning_run(identity, implementation, profile, policy, fps, index=1):
@@ -276,6 +291,8 @@ def tuning_run(identity, implementation, profile, policy, fps, index=1):
     }
     if implementation == "trtvideo":
         run["measured"]["metrics"]["lifecycle"]["sdr_conversion"] = SDR_CONVERSION
+    if implementation == "tas":
+        _tas_runtime(run, identity)
     return run
 
 
@@ -704,25 +721,7 @@ def _build_session(tmp_path: Path) -> EvidenceSource:
             if name == "trtvideo":
                 run["measured"]["metrics"]["lifecycle"]["sdr_conversion"] = SDR_CONVERSION
             if name == "tas":
-                run["measured"]["validation"]["runtime_evidence"] = {
-                    "status": "valid",
-                    "errors": [],
-                    "source_revision": implementations["tas"]["source_revision"],
-                    "adapter_sha256": "c" * 64,
-                    "decode_method": "nvdec",
-                    "writer": "nelux",
-                    "cuda_graph": True,
-                    "engine_reused": True,
-                    "engine_sha256": "e" * 64,
-                    "onnx_sha256": "o" * 64,
-                    "runtime": {
-                        **{
-                            key: implementations["tas"][f"{key}_version"]
-                            for key in ("python", "torch", "tensorrt", "nelux")
-                        },
-                        "ffmpeg": "8",
-                    },
-                }
+                _tas_runtime(run, identity)
             runs[name] = run
         _, summary, _ = summarize_rounds(
             [runs] * 3, workload=workload, idle_seconds=10, execution_profile="tuned"
@@ -1009,12 +1008,36 @@ def test_active_publication_rejects_legacy_participants(tas_evidence: EvidenceSo
         publish(tas_evidence)
 
 
-def test_publication_rejects_tas_backend_fallback(tas_evidence: EvidenceSource) -> None:
-    path = next(tas_evidence.root.glob("*/winner-campaign/test/tas/round-01/run-01/manifest.json"))
-    run = json.loads(path.read_text())
-    run["measured"]["validation"]["runtime_evidence"]["writer"] = "ffmpeg"
-    write_json(path, run)
-    reseal_campaign(tas_evidence, path)
+@pytest.mark.parametrize("stage", ["preflight", "confirmation", "campaign"])
+@pytest.mark.parametrize(
+    ("key", "value"), [("writer", "ffmpeg"), ("decode_method", "cpu"), ("processed_frames", 1)]
+)
+def test_publication_rejects_tas_native_drift_after_rehash(tas_evidence, stage, key, value):
+    directory = tas_evidence.root / "realesrgan_x2plus_madrid-720p"
+
+    def change(path):
+        run = json.loads(path.read_text())
+        run["measured"]["validation"]["runtime_evidence"][key] = value
+        return artifact(tas_evidence, write_json(path, run))["sha256"]
+
+    if stage == "preflight":
+
+        def edit(report, profile):
+            entry = report["comparisons"][1]
+            entry["run_manifest_sha256"] = change(tas_evidence.resolve(entry["run_manifest"]))
+
+        edit_profile(tas_evidence, "720p", "tas-nvdec-nelux", "product_output", edit)
+    elif stage == "confirmation":
+        change(
+            directory
+            / "candidates/tas/tas-nvdec-nelux/confirmation/performance/run-01/manifest.json"
+        )
+        reseal_selection(tas_evidence, directory)
+    else:
+        paths = list(directory.glob("winner-campaign/test/tas/round-*/run-01/manifest.json"))
+        for path in paths:
+            change(path)
+        reseal_campaign(tas_evidence, paths[0])
     with pytest.raises(PublicationError, match="native execution differs"):
         publish(tas_evidence)
 
@@ -1136,6 +1159,8 @@ def edit_profile(source, variant, candidate_id, name, edit):
         ("1080p", "tas-nvdec-nelux", "product_output", "psnr", "PSNR must"),
         ("720p", "tas-cpu-nelux", "product_output", "ssim", "SSIM must"),
         ("720p", "tas-cpu-nelux", "product_output", "frames", "frame count"),
+        ("720p", "tas-cpu-nelux", "product_output", "frame_count", "frame count"),
+        ("1080p", "tas-cpu-nelux", "product_output", "packet_count", "packet count"),
         ("720p", "tas-cpu-nelux", "product_output", "threshold", "thresholds"),
         ("720p", "tas-cpu-nelux", "product_output", "owner", "references another run"),
         ("1080p", "tas-cpu-nelux", "product_output", "profile", "execution profile"),
@@ -1160,6 +1185,11 @@ def test_preflight_rechecks_every_eligible_profile(
             control["metrics"]["ssim"]["all"] = 0.1
         elif change == "frames":
             tas["metrics"]["ssim"]["frames"] = 1
+        elif change in ("frame_count", "packet_count"):
+            path = tas_evidence.resolve(tas["run_manifest"])
+            run = json.loads(path.read_text())
+            run["measured"]["validation"]["observed"][change] = 1
+            tas["run_manifest_sha256"] = artifact(tas_evidence, write_json(path, run))["sha256"]
         elif change == "threshold":
             report["thresholds"]["psnr_min_db"] = 1
         elif change == "owner" and name == "product_output":
@@ -1217,21 +1247,48 @@ def test_exact_preflight_and_diagnostic_preprocessing_remain_publishable(tas_evi
 
 
 @pytest.mark.parametrize("variant", ["720p", "1080p"])
-def test_preflight_inference_exclusion_does_not_need_product_output(tas_evidence, variant):
+@pytest.mark.parametrize("failure", ["inference", "product", "redirected"])
+def test_preflight_requires_evidence_from_the_excluded_profile(tas_evidence, variant, failure):
     def disqualify(report, profile):
-        report.update(status="invalid", publishable=False, errors=["output frame 0"])
-        report["comparisons"][1].update(status="invalid", errors=report["errors"])
-        profile.update(status="disqualified", returncode=2, errors=report["errors"])
-        del profile["evidence"]["product_output"]
+        row = report["comparisons"][1]
+        if failure == "inference":
+            errors = ["output frame 0"]
+            del profile["evidence"]["product_output"]
+        else:
+            if failure == "redirected":
+                other = (
+                    directory
+                    / "tas-preflight/tas-nvdec-nelux/product-output/product-output-parity.json"
+                )
+                foreign = json.loads(other.read_text())["comparisons"][1]
+                for key in ("run_manifest", "run_manifest_sha256", "output_sha256"):
+                    row[key] = foreign[key]
+            row["metrics"]["psnr"]["average_db"] = 30
+            errors = ProductOutputThresholds.from_dict(report["thresholds"]).evaluate(
+                row["metrics"], frames=1000
+            )
+        row.update(status="invalid", errors=errors)
+        report.update(
+            status="invalid", publishable=False, errors=[f"TheAnimeScripter: {e}" for e in errors]
+        )
+        profile.update(status="disqualified", returncode=2, errors=errors)
 
     candidate = "tas-cpu-ffmpeg"
-    edit_profile(tas_evidence, variant, candidate, "inference", disqualify)
     directory = tas_evidence.root / f"realesrgan_x2plus_madrid-{variant}"
+    edit_profile(
+        tas_evidence,
+        variant,
+        candidate,
+        "inference" if failure == "inference" else "product_output",
+        disqualify,
+    )
     path = directory / "tas-preflight/preflight.json"
     report = json.loads(path.read_text())
     if report["schema_version"] == 2:
-        # The first profile still owns the tensor captures. The second owns product controls.
+        # A tensor rejection stops before product capture. Otherwise both controls exist.
         controls = {"tensor-quality": report["profiles"][candidate]["result"]}
+        if failure != "inference":
+            controls["product-output"] = report["profiles"][candidate]["result"]
         workload = json.loads(
             Path("benchmarks/workloads/realesrgan_x2plus_madrid.json").read_text()
         )
@@ -1266,7 +1323,11 @@ def test_preflight_inference_exclusion_does_not_need_product_output(tas_evidence
     ]
     write_json(directory / "selection.json", selection)
     reseal_selection(tas_evidence, directory)
-    assert publish(tas_evidence)["publishable"]
+    if failure == "redirected":
+        with pytest.raises(PublicationError, match="references another run"):
+            publish(tas_evidence)
+    else:
+        assert publish(tas_evidence)["publishable"]
 
 
 @pytest.mark.parametrize(
@@ -1397,7 +1458,7 @@ def test_export_rechecks_disqualified_unstable_candidate(tas_evidence):
         publish(tas_evidence)
 
 
-def test_export_verifies_evidence_for_promoted_winner(tas_evidence):
+def promoted_selection(tas_evidence, *, defect="output"):
     directory = replace_tas_confirmation(tas_evidence, [11] * 3, index=1)
     path = directory / "selection.json"
     selection = json.loads(path.read_text())
@@ -1419,7 +1480,23 @@ def test_export_verifies_evidence_for_promoted_winner(tas_evidence):
             }
         ],
     }
-    evidence = write_json(failed / "inference-parity.json", report)
+    if defect == "input":
+        reason = "input frame 0: canonical input tensor differs"
+    elif defect == "shared":
+        reason = "PSNR below threshold"
+        report["document_type"] = "product-output-parity"
+        row = report["comparisons"][0]
+        row["output_sha256"] = "a" * 64
+        report["comparisons"].append(
+            dict(row, implementation=IMPLEMENTATIONS["vstrt"], errors=[reason])
+        )
+    report["comparisons"][0]["errors"] = [reason]
+    path_in_attempt = (
+        "product-output/product-output-parity.json"
+        if defect == "shared"
+        else "tensor-quality/inference-parity.json"
+    )
+    evidence = write_json(failed.parent / path_in_attempt, report)
     rejection = {"evidence": tas_evidence.canonical(evidence), "reason": reason}
     write_json(
         directory / "disqualifications.json",
@@ -1429,8 +1506,22 @@ def test_export_verifies_evidence_for_promoted_winner(tas_evidence):
     excluded.update(status="disqualified", errors=[f"Full winner quality gate failed: {reason}"])
     write_json(path, selection)
     reseal_selection(tas_evidence, directory)
-    assert publish(tas_evidence)["publishable"]
+    return directory, evidence
 
+
+@pytest.mark.parametrize(
+    ("defect", "expected"), [("input", "Shared-input inference"), ("shared", "same invalid MP4")]
+)
+def test_export_cannot_promote_a_slower_winner_for_a_shared_defect(tas_evidence, defect, expected):
+    promoted_selection(tas_evidence, defect=defect)
+    with pytest.raises(PublicationError, match=expected):
+        publish(tas_evidence)
+
+
+def test_export_verifies_evidence_for_promoted_winner(tas_evidence):
+    _, evidence = promoted_selection(tas_evidence)
+    assert publish(tas_evidence)["publishable"]
+    report = json.loads(evidence.read_text())
     report["comparisons"][0]["execution_profile"] = PROFILES["tas-cpu-ffmpeg"]
     write_json(evidence, report)
     with pytest.raises(PublicationError, match="disqualification execution profile"):
@@ -1614,7 +1705,8 @@ def test_publication_rejects_changed_tas_runtime_between_rounds(
     campaign = json.loads(path.read_text())
     run_path = tas_evidence.resolve(campaign["rounds"][0]["manifests"]["tas"])
     run = json.loads(run_path.read_text())
-    run["measured"]["validation"]["runtime_evidence"]["runtime"]["nelux"] = "different"
+    for stage in ("warmup", "measured"):
+        run[stage]["validation"]["runtime_evidence"]["runtime"]["nelux"] = "different"
     second = tas_evidence.resolve(campaign["rounds"][1]["manifests"]["tas"])
     reseal_campaign(tas_evidence, write_json(second, run))
     with pytest.raises(PublicationError, match="between campaign rounds"):
@@ -1744,6 +1836,8 @@ def test_publication_rejects_internally_consistent_matrix_from_another_host(
                 path = tas_evidence.resolve(run_record)
                 run = json.loads(path.read_text())
                 run["environment"][component][field] = value
+                if field == "power_limit_w":
+                    run["measured"]["metrics"]["nvml"]["power"]["limit_w"] = value
                 write_json(path, run)
                 round_value["manifest_sha256"][name] = artifact(tas_evidence, path)["sha256"]
         write_json(campaign_path, campaign)
@@ -1803,11 +1897,12 @@ def test_publication_rejects_metadata_different_from_native_runtime(
 ) -> None:
     path = next(tas_evidence.root.glob("*/winner-campaign/test/tas/round-01/run-01/manifest.json"))
     run = json.loads(path.read_text())
-    native = run["measured"]["validation"]["runtime_evidence"]
-    if field == "source_revision":
-        native[field] = "f" * 40
-    else:
-        native["runtime"][field] = "not-measured"
+    for stage in ("warmup", "measured"):
+        native = run[stage]["validation"]["runtime_evidence"]
+        if field == "source_revision":
+            native[field] = "f" * 40
+        else:
+            native["runtime"][field] = "not-measured"
     for target in path.parents[2].glob("round-*/run-01/manifest.json"):
         write_json(target, run)
     reseal_campaign(tas_evidence, path)
@@ -1898,6 +1993,13 @@ def test_publisher_replays_campaign_execution_with_fresh_hashes(tas_evidence, ch
         ("fps", "FPS does not match"),
         ("media", "media validation"),
         ("thermal", "invalid throttle"),
+        ("cadence", "media timing"),
+        ("duration", "media timing"),
+        ("gop", "keyframe_interval"),
+        ("vram", "peak_delta_mib"),
+        ("interval", "NVML sampling"),
+        ("temperature", "GPU temperature"),
+        ("power", "GPU power"),
         ("resources", "summary differs from verified runs"),
     ],
 )
@@ -1914,6 +2016,23 @@ def test_publisher_recomputes_complete_campaign_even_with_fresh_digests(
             run["measured"]["validation"]["valid"] = False
         elif field == "thermal":
             metrics["nvml"]["throttle_reasons"] = ["hw_thermal_slowdown"]
+        elif field == "cadence":
+            run["measured"]["validation"]["observed"]["fps"] = "60/1"
+        elif field == "duration":
+            run["measured"]["validation"]["observed"]["duration_sec"] = 1
+        elif field == "gop":
+            run["measured"]["validation"]["observed"].update(
+                keyframe_count=1, keyframe_gaps_frames=[]
+            )
+        elif field == "vram":
+            metrics["nvml"]["memory"]["peak_delta_mib"] = 9000
+        elif field == "interval":
+            run["parameters"]["nvml_sample_interval_ms"] = 10000
+            metrics["nvml"].update(max_sample_gap_ms=49000, sample_count=3)
+        elif field == "temperature":
+            metrics["nvml"]["temperature"]["peak_c"] = 999
+        elif field == "power":
+            metrics["nvml"]["power"]["limit_w"] = 275
         else:
             metrics["cpu"] = cpu_usage(metrics["wall_time_sec"], cores=2, count=12)
         write_json(path, run)

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import math
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from benchmarks.scripts.contracts.numbers import is_finite_number, is_integer
 from benchmarks.scripts.runtime.io import read_json_object
+from trtvideo.video.fps import parse_stream_fps
 
 BITRATE_TOLERANCE = 0.10
 INCOMPLETE_MP4 = "MP4 output was not completed"
@@ -111,7 +114,7 @@ def output_contract(
         "fps": manifest["clip"]["fps"],
         "frames": frames,
         **VIDEO_FORMAT,
-        "gop_frames": _fps_numerator(manifest["clip"]["fps"]),
+        "gop_frames": output_gop(manifest["clip"]["fps"]),
         "target_bitrate_mbps": output["bitrate_mbps"] if enforce_bitrate else None,
         "bitrate_tolerance": BITRATE_TOLERANCE,
         "require_monotonic_pts": True,
@@ -119,9 +122,37 @@ def output_contract(
     }
 
 
-def _fps_numerator(value: str) -> int:
-    numerator, denominator = (int(part) for part in value.split("/", 1))
-    return max(1, round(numerator / denominator))
+def output_gop(fps: str) -> int:
+    return max(1, round(Fraction(fps)))
+
+
+def video_timing_errors(
+    observed: dict[str, Any], *, frames: int, fps: str, gop_frames: int | None
+) -> dict[str, str]:
+    """Apply identical cadence tolerances to live probes and retained observations."""
+    errors = {}
+    rate = Fraction(fps)
+    actual = observed.get("fps")
+    if not isinstance(actual, str) or parse_stream_fps({"avg_frame_rate": actual}) != rate:
+        errors["fps"] = f"expected {fps!r}, got {actual!r}"
+    duration = observed.get("duration_sec")
+    expected = frames / float(rate)
+    tolerance = 1.0 / float(rate) + 1e-6
+    if not is_finite_number(duration) or abs(duration - expected) > tolerance:
+        errors["duration"] = f"expected {expected:.6f}s +/- {tolerance:.6f}s, got {duration!r}"
+    if gop_frames is not None:
+        count = observed.get("keyframe_count")
+        gaps = observed.get("keyframe_gaps_frames")
+        if not (
+            is_integer(count)
+            and math.ceil(frames / gop_frames) <= count <= frames
+            and isinstance(gaps, list)
+            and len(gaps) == count - 1
+            and all(is_integer(gap) and gap > 0 and abs(gap - gop_frames) <= 1 for gap in gaps)
+            and sum(gaps) < frames
+        ):
+            errors["keyframe_interval"] = f"expected {gop_frames} +/- 1 frames, got {gaps!r}"
+    return errors
 
 
 def asset_requirement(path: str, kind: str) -> dict[str, Any]:

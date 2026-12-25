@@ -27,6 +27,7 @@ from benchmarks.scripts.contracts.manifest import (
 )
 from benchmarks.scripts.contracts.manifest import (
     RunExpectation,
+    VideoPolicy,
     artifact_path,
     sdr_conversion,
     validate_run_manifest,
@@ -153,6 +154,7 @@ def _validate_quality_run_manifest(
     implementation: str,
     product: str,
     contract: dict[str, Any],
+    video_policy: VideoPolicy,
     first_run: dict[str, Any],
 ) -> None:
     label = f"Product-output {product}"
@@ -174,10 +176,7 @@ def _validate_quality_run_manifest(
             benchmark_contract_version=contract["benchmark_contract_version"],
             implementation=(implementation if expected_profile is not None else None),
             execution_profile=expected_profile,
-            canonical_output_size=(
-                contract["tensor_shapes"]["output"][2],
-                contract["tensor_shapes"]["output"][1],
-            ),
+            video_policy=video_policy,
             require_workload_identity=False,
         ),
     )
@@ -208,6 +207,7 @@ def _validate_quality_run_manifest(
 
 def _validate_product_output_report(
     path: Path,
+    video_policy: VideoPolicy,
     *,
     first_round: dict[str, dict[str, Any]],
     contract: dict[str, Any],
@@ -222,6 +222,7 @@ def _validate_product_output_report(
         implementation="trtvideo",
         product="trtvideo",
         contract=contract,
+        video_policy=video_policy,
         first_run=first_round["trtvideo"],
     )
 
@@ -235,6 +236,7 @@ def _validate_product_output_report(
             implementation=campaign_implementation,
             product=implementation,
             contract=contract,
+            video_policy=video_policy,
             first_run=first_round[campaign_implementation],
         )
         metrics = comparison["metrics"]
@@ -383,6 +385,7 @@ def aggregate_campaign(
         try:
             quality["product_output"] = _validate_product_output_report(
                 product_output_report,
+                VideoPolicy.from_workload(workload, contract["variant"]),
                 contract=contract,
                 first_round=rounds[0],
                 root=root,

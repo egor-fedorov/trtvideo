@@ -28,7 +28,12 @@ from benchmarks.scripts.tuning.rank import (
     rank_tuned_candidates,
 )
 from benchmarks.scripts.workloads.manifest import load_manifest
-from tests.unit.benchmarks.video_evidence import cpu_usage, measured_stage, telemetry
+from tests.unit.benchmarks.video_evidence import (
+    add_tas_evidence,
+    cpu_usage,
+    measured_stage,
+    telemetry,
+)
 from tests.unit.benchmarks.video_evidence import stage as video_stage
 
 SHA = {
@@ -89,62 +94,61 @@ def _candidate_evidence(
     runs = []
     for run_index, fps in enumerate(values_fps, start=1):
         run_path = candidate_root / stage / "performance" / f"run-{run_index:02d}" / "manifest.json"
-        _write_json(
-            run_path,
-            {
-                "status": "valid",
-                "run_index": run_index,
-                "product": PRODUCTS[candidate.implementation],
-                "workload_id": workload["id"],
-                "benchmark_contract_version": workload["benchmark"]["contract_version"],
-                "variant": "1080p",
-                "parameters": {
-                    **profile,
-                    "frames": policy.measured_frames,
-                    "nvml_sample_interval_ms": 100,
-                    "warmup_frames": policy.warmup_frames,
-                    "bitrate_validation": policy.bitrate_validation,
-                    "encoder": encoder,
+        manifest = {
+            "status": "valid",
+            "run_index": run_index,
+            "product": PRODUCTS[candidate.implementation],
+            "workload_id": workload["id"],
+            "benchmark_contract_version": workload["benchmark"]["contract_version"],
+            "variant": "1080p",
+            "parameters": {
+                **profile,
+                "frames": policy.measured_frames,
+                "nvml_sample_interval_ms": 100,
+                "warmup_frames": policy.warmup_frames,
+                "bitrate_validation": policy.bitrate_validation,
+                "encoder": encoder,
+            },
+            "assets": {
+                "input": {"sha256": SHA["input"]},
+                "onnx": {"sha256": SHA["onnx"]},
+                "engine": {"sha256": engine_sha},
+                "workload_manifest": {"sha256": SHA["workload_manifest"]},
+            },
+            "environment": {
+                "gpu": {
+                    "name": "NVIDIA GeForce RTX 3090",
+                    "driver_version": "595.84",
+                    "power_limit_w": 350.0,
                 },
-                "assets": {
-                    "input": {"sha256": SHA["input"]},
-                    "onnx": {"sha256": SHA["onnx"]},
-                    "engine": {"sha256": engine_sha},
-                    "workload_manifest": {"sha256": SHA["workload_manifest"]},
-                },
-                "environment": {
-                    "gpu": {
-                        "name": "NVIDIA GeForce RTX 3090",
-                        "driver_version": "595.84",
-                        "power_limit_w": 350.0,
-                    },
-                    "cpu": {"model": "Test CPU", "logical_cores": 12},
-                    "image": {
-                        "id": image_id,
-                        "repository_revision": "a" * 40,
-                        "source_dirty": "0",
-                    },
-                },
-                "reproducibility": {"publishable": True, "errors": []},
-                "errors": [],
-                "warmup": video_stage(policy.warmup_frames),
-                "measured": {
-                    **measured_stage(policy.measured_frames, bitrate=policy.bitrate_validation),
-                    "metrics": {
-                        "end_to_end_fps": fps,
-                        "processed_frames": policy.measured_frames,
-                        "wall_time_sec": policy.measured_frames / fps,
-                        "nvml": {
-                            **telemetry(
-                                policy.measured_frames / fps, frames=policy.measured_frames
-                            ),
-                            "memory": {"peak_delta_mib": peak_vram_mib},
-                        },
-                        "cpu": cpu_usage(policy.measured_frames / fps, cores=cpu_cores, count=12),
-                    },
+                "cpu": {"model": "Test CPU", "logical_cores": 12},
+                "image": {
+                    "id": image_id,
+                    "repository_revision": "a" * 40,
+                    "source_dirty": "0",
                 },
             },
-        )
+            "reproducibility": {"publishable": True, "errors": []},
+            "errors": [],
+            "warmup": video_stage(policy.warmup_frames),
+            "measured": {
+                **measured_stage(policy.measured_frames, bitrate=policy.bitrate_validation),
+                "metrics": {
+                    "end_to_end_fps": fps,
+                    "processed_frames": policy.measured_frames,
+                    "wall_time_sec": policy.measured_frames / fps,
+                    "nvml": telemetry(
+                        policy.measured_frames / fps,
+                        frames=policy.measured_frames,
+                        vram=peak_vram_mib,
+                    ),
+                    "cpu": cpu_usage(policy.measured_frames / fps, cores=cpu_cores, count=12),
+                },
+            },
+        }
+        if candidate.implementation == "tas":
+            add_tas_evidence(manifest)
+        _write_json(run_path, manifest)
         runs.append(
             {
                 "index": run_index,
@@ -505,7 +509,7 @@ def confirmation_evidence(tmp_path, request):
             {
                 "source": RepositoryEvidence(tmp_path),
                 "suite_path": suite_path,
-                "output_size": (3840, 2160),
+                "video_policy": rank.VideoPolicy.from_workload(workload, "1080p"),
                 "workload_id": workload["id"],
                 "variant": "1080p",
                 "contract_version": workload["benchmark"]["contract_version"],
@@ -750,13 +754,13 @@ def test_rank_promotes_only_if_another_confirmed_candidate_passes_quality(tmp_pa
                         "implementation": PRODUCTS["vstrt"],
                         "status": "invalid",
                         "execution_profile": contract.candidate(candidate_id).execution_profile(),
-                        "errors": ["inference parity failed"],
+                        "errors": ["output frame 1: inference parity failed"],
                     }
                 ],
             },
         )
         rejected[candidate_id] = {
-            "reason": "inference parity failed",
+            "reason": "output frame 1: inference parity failed",
             "evidence": evidence_path.relative_to(tmp_path).as_posix(),
         }
 
@@ -918,6 +922,7 @@ def test_rank_rejects_environment_drift_between_search_stages(tmp_path: Path) ->
     ):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["environment"]["gpu"]["power_limit_w"] = 320.0
+        manifest["measured"]["metrics"]["nvml"]["power"]["limit_w"] = 320.0
         _write_json(manifest_path, manifest)
 
     with pytest.raises(TuningEvidenceError, match="CPU/GPU environment contract"):

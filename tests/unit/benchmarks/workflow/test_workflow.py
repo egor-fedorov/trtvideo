@@ -32,6 +32,7 @@ from benchmarks.scripts.workflow.receipts import _outputs
 from tests.unit.benchmarks.campaign.test_campaign import _product_output_report
 from tests.unit.benchmarks.diagnostics.evidence import write_nsight_capture
 from tests.unit.benchmarks.quality import test_preflight_tas as preflight_fixtures
+from tests.unit.benchmarks.report import test_publish_tuned as tuned_fixtures
 
 ROOT = Path(__file__).resolve().parents[4]
 MATRIX_PATH = ROOT / "benchmarks/workflows/canonical.json"
@@ -255,12 +256,26 @@ def _produce(step, root):
         reports = _produce_quality(root, step.job)
         if step.operation == "run-tuned-quality":
             directory = root / step.job.directory("tuning")
-            write_json(directory / "selection.json", {"status": "valid"})
+            selection = directory / "selection.json"
+            if not selection.exists():
+                write_json(
+                    selection, {"status": "valid", "disqualifications": {}, "candidates": []}
+                )
             links = {
                 key: {"path": str(path.relative_to(root)), "sha256": sha256_file(path)}
                 for key, path in reports.items()
             }
-            write_json(directory / "final-quality.json", {"status": "valid", "quality": links})
+            write_json(
+                directory / "final-quality.json",
+                {
+                    "status": "valid",
+                    "quality": links,
+                    "selection": {
+                        "path": str(selection.relative_to(root)),
+                        "sha256": sha256_file(selection),
+                    },
+                },
+            )
         return
     for name in _outputs(root, step.operation, step.job):
         path = root / name
@@ -632,7 +647,7 @@ def test_legacy_workflow_resume_is_rejected_even_with_matching_context(
 
 
 def test_tas_preflight_failure_stops_sweep_and_can_resume(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(orchestrator, "step_receipt", lambda root, op, job: {"mock": op})
+    monkeypatch.setattr(orchestrator, "step_receipt", lambda root, op, job, **kwargs: {"mock": op})
     matrix = load_workflow_matrix(MATRIX_PATH)
     plan = build_plan(
         root=ROOT,
@@ -867,7 +882,98 @@ def test_incomplete_nsight_cannot_be_journaled(tmp_path, fault):
     assert before == {p: p.read_bytes() for p in directory.iterdir()}
 
 
+tas_evidence = tuned_fixtures.tas_evidence
+
+
+def test_resume_verifies_promoted_winner_before_any_skip(tmp_path, tas_evidence, capsys):
+    job = Job("realesrgan_x2plus_madrid.json", "720p", "", "", profile="tuned")
+    steps = [
+        Step("sweep", "sweep", "run-tuned-sweep", job),
+        Step("quality", "quality", "run-tuned-quality", job),
+    ]
+    directory = tmp_path / job.directory("tuning")
+    journal = tmp_path / "workflow.json"
+
+    def run(resume):
+        run_plan(
+            steps,
+            root=tmp_path,
+            state=WorkflowState.open(journal, context={}, resume=resume),
+            dry_run=False,
+            executor=lambda *_: pytest.fail("unexpected retry") if resume else None,
+        )
+
+    _, failure = tuned_fixtures.promoted_selection(tas_evidence)
+    _produce(steps[1], tmp_path)
+    run(False)
+    run(True)
+    assert capsys.readouterr().out.count("SKIP") == 2
+    suite = directory / "candidates/tas/tas-nvdec-nelux/confirmation/performance/suite.json"
+    manifest = tmp_path / json.loads(suite.read_bytes())["runs"][0]["manifest"]
+    steps.append(Step("next", "next", "run-tuned-campaign", job))
+    for target in (failure, directory / "disqualifications.json", suite, manifest):
+        original = target.read_bytes()
+        target.unlink()
+        for change in (None, original + b" "):
+            if change is not None:
+                target.write_bytes(change)
+            with pytest.raises(WorkflowError, match=target.name):
+                run(True)
+            assert "SKIP" not in capsys.readouterr().out
+        target.write_bytes(original)
+    steps.pop()
+    run(True)
+    assert capsys.readouterr().out.count("SKIP") == 2
+
+
 preflight_context = preflight_fixtures.context
+
+
+@pytest.mark.parametrize("consumer", [None, "run-tuned-sweep", "run-tuned-quality"])
+def test_resume_requires_preflight_video_until_last_consumer(
+    tmp_path, preflight_context, monkeypatch, capsys, consumer
+):
+    args, _ = preflight_context
+    preflight_fixtures._runner(monkeypatch, preflight_context)
+    preflight_fixtures.preflight.run_preflight(args)
+    job = Job("span.json", "720p", "", "")
+    steps = [Step("preflight", "preflight", "preflight-tas-quality", job)]
+    journal = tmp_path / "workflow.json"
+    state = WorkflowState(journal, {}, [])
+    run_plan(steps, root=tmp_path, state=state, dry_run=False, executor=lambda *_: None)
+    if consumer:
+        steps.append(Step("consumer", "consumer", consumer, job))
+    video = (
+        tmp_path
+        / job.directory("tuning")
+        / "tas-preflight/tas-cpu-ffmpeg/product-output/trtvideo/run-01/output.mp4"
+    )
+    raw = video.read_bytes()
+    video.unlink()
+    for change in (None, raw + b"oops"):
+        if change is not None:
+            video.write_bytes(change)
+        with pytest.raises(WorkflowError, match="preflight.*output.mp4"):
+            run_plan(
+                steps,
+                root=tmp_path,
+                state=state,
+                dry_run=False,
+                executor=lambda *_: pytest.fail("unexpected execution"),
+            )
+        assert "SKIP" not in capsys.readouterr().out
+    video.write_bytes(raw)
+
+    def reached_consumer(step, root):
+        assert step.operation == consumer
+        raise subprocess.CalledProcessError(2, consumer)
+
+    if consumer:
+        with pytest.raises(subprocess.CalledProcessError):
+            run_plan(steps, root=tmp_path, state=state, dry_run=False, executor=reached_consumer)
+    else:
+        run_plan(steps, root=tmp_path, state=state, dry_run=False, executor=reached_consumer)
+    assert "SKIP preflight" in capsys.readouterr().out
 
 
 def test_preflight_resume_checks_shared_controls_without_intermediate_mp4(
@@ -878,11 +984,13 @@ def test_preflight_resume_checks_shared_controls_without_intermediate_mp4(
     report = preflight_fixtures.preflight.run_preflight(args)
     job = Job("span.json", "720p", "", "")
     step = Step("preflight", "preflight", "preflight-tas-quality", job)
+    quality = Step("quality", "quality", "run-tuned-quality", job)
+    _produce(quality, tmp_path)
     journal = tmp_path / "workflow.json"
 
     def run(resume):
         run_plan(
-            [step],
+            [step, quality],
             root=tmp_path,
             state=WorkflowState.open(journal, context={}, resume=resume),
             dry_run=False,
