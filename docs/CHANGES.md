@@ -216,6 +216,8 @@ Before `1.0.0`, use pragmatic semantic versioning:
   comment are checked before publication; other global tags are best effort.
 - Atomically published videos respect normal file creation permissions and
   retain the permission bits of an existing regular output on replacement.
+  The processing CLI cleans up on `SIGTERM` and reports native codec failures
+  with their processing stage instead of a traceback.
 - Stage profiling reuses five CUDA events instead of retaining five per frame.
   The profile table and JSON report keep their existing timing and warmup rules.
 - Video processing and user-supplied compatibility inputs preserve quarter-turn

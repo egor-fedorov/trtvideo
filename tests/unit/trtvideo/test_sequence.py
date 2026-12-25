@@ -50,6 +50,17 @@ def test_metadata_failure_stops_reader_and_preserves_cause(scan):
     child.__exit__.assert_called_once()
 
 
+def test_termination_after_pipe_eof_stops_reader(scan):
+    child, _ = scan
+    child.stdout = io.BytesIO(START + b"\x67sps")
+    child.wait.side_effect = SystemExit(143)
+    with pytest.raises(SystemExit) as stopped:
+        sequence.check_sequence(Path("input"), "h264")
+    assert stopped.value.code == 143
+    child.kill.assert_called_once_with()
+    child.__exit__.assert_called_once()
+
+
 @pytest.mark.parametrize("data, status", [(b"", 0), (START + b"\x67sps", 1)])
 def test_normal_eof_still_checks_sps_and_ffmpeg_exit_status(scan, data, status):
     child, _ = scan

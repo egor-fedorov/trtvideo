@@ -662,6 +662,9 @@ inference. Use MKV in that case.
 FFmpeg writes the final container to a temporary file next to the destination.
 Only after the staged media passes its checks does it atomically replace the
 requested path. A failure before that point leaves an existing output untouched.
+The standalone processing CLI handles `SIGTERM` (including a normal Docker stop)
+by unwinding the job and removing its temporary files. Allow time for cleanup:
+forced termination with `SIGKILL` can leave temporary files behind.
 Optional completion and profile reports are written afterwards; a reporting
 error does not roll back a finished video. A new video gets normal file permissions
 under the process umask; replacing a regular file preserves its read, write

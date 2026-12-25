@@ -75,12 +75,13 @@ def check_sequence(
                     sps = nal
                 elif hdr_metadata is not None:
                     hdr_metadata(kind, nal)
+            returncode = process.wait()
         except BaseException:
             # Closing the pipe alone only stops FFmpeg at its next write. This
             # scan has no output file to finalize; Popen reaps the child on exit.
             process.kill()
             raise
-        if process.wait() or not sps:
+        if returncode or not sps:
             errors.seek(0)
             detail = errors.read(2048).decode(errors="replace").strip() or "missing SPS"
             raise ColorContractError(f"Cannot inspect {codec.upper()} headers: {detail}")

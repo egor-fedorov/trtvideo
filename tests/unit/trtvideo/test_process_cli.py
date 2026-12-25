@@ -1,9 +1,13 @@
 import json
+import signal
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, patch
 
 import pytest
 
+from trtvideo.cli.main import main
 from trtvideo.cli.process import build_parser, process_config_from_args
 
 
@@ -94,6 +98,82 @@ def test_machine_output_help_distinguishes_result_json_from_progress_jsonl() -> 
     assert "versioned completion document" in help_text
     assert "--progress-jsonl" in help_text
     assert "interval progress events as JSON Lines" in help_text
+
+
+def test_processing_respects_caller_signal_handling(monkeypatch):
+    args = ["--engine", "model.engine", "--input", "input.mp4"]
+    monkeypatch.setattr(sys, "argv", ["trtvideo", *args])
+    with (
+        patch("trtvideo.pipelines.nvcodec.NvcodecPipeline.run"),
+        patch("signal.getsignal", return_value=signal.SIG_DFL) as current,
+        patch("signal.signal") as install,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        main(args)
+        pool.submit(main).result()
+        current.return_value = signal.SIG_IGN
+        main()
+        current.return_value = Mock()
+        main()
+    install.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["processing", "committed"])
+def test_sigterm_cleans_up_without_reporting_success(tmp_path, stage):
+    # Deliver a real signal inside the child at a known point in the output transaction.
+    script = """
+import signal
+import sys
+from unittest.mock import Mock, patch
+from trtvideo.cli.main import main
+from trtvideo.pipelines import nvcodec
+from trtvideo.video.metadata import VideoMetadata
+from trtvideo.video.output import commit_atomic_output
+
+stage = sys.argv.pop(1)
+track = Mock()
+
+def execute(self, times, engine_digest):
+    self._track = track
+    self._track_path.write_bytes(b"track")
+    self._working_output().write_bytes(b"new")
+    if stage == "processing":
+        signal.raise_signal(signal.SIGTERM)
+    return 0.1, 0.2
+
+def commit(staged, output):
+    commit_atomic_output(staged, output)
+    signal.raise_signal(signal.SIGTERM)
+
+info = VideoMetadata(320, 192, 24, "24/1", 1, pix_fmt="yuv420p")
+previous = signal.getsignal(signal.SIGTERM)
+with (
+    patch.object(nvcodec, "probe_video", return_value=info),
+    patch.object(nvcodec, "validate_video_clock"),
+    patch("trtvideo.video.output.transaction.preflight_output_container"),
+    patch("trtvideo.video.output.transaction.commit_atomic_output", commit),
+    patch.object(nvcodec.NvcodecPipeline, "_execute_pipeline", execute),
+):
+    try:
+        main()
+    finally:
+        assert signal.getsignal(signal.SIGTERM) is previous
+        track.close.assert_called_once_with()
+"""
+    engine, source, output = tmp_path / "engine", tmp_path / "in.mkv", tmp_path / "out.mkv"
+    engine.touch()
+    source.touch()
+    output.write_bytes(b"previous")
+    args = ["--engine", engine, "--input", source, "--output", output]
+    result = subprocess.run(
+        [sys.executable, "-c", script, stage, *args, "--quiet", "--result-json", "-"],
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 128 + signal.SIGTERM, result.stderr
+    assert not result.stdout and b"Traceback" not in result.stderr
+    assert output.read_bytes() == (b"previous" if stage == "processing" else b"new")
+    assert set(tmp_path.iterdir()) == {engine, source, output}
 
 
 @pytest.mark.parametrize("flag", ["--result-json", "--progress-jsonl", "--quiet"])

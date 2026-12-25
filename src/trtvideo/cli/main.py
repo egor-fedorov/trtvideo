@@ -51,7 +51,8 @@ def main(argv: Sequence[str] | None = None) -> int | None:
 
     from trtvideo.cli.process import main as process_main
 
-    process_main(arguments)
+    # Preserve argv=None so only the standalone CLI takes ownership of SIGTERM.
+    process_main(argv)
     return None
 
 

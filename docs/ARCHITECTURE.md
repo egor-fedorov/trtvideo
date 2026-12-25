@@ -434,6 +434,9 @@ The final container is built at a same-directory temporary path. A successful
 FFmpeg exit alone does not publish it: verification and pipeline cleanup must
 also succeed before `os.replace` exposes it. An error inside this transaction
 removes the staging file and leaves any previous destination untouched.
+The standalone processing command handles a default `SIGTERM` by exiting with
+status 143 through the same cleanup path. It does not roll back an already
+published file or install a handler for embedded calls with explicit arguments.
 
 ## Profiling And Benchmarking
 

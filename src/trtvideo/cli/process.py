@@ -3,11 +3,13 @@
 import argparse
 import ctypes
 import os
+import signal
 import sys
+import threading
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal, TextIO, cast
+from typing import Literal, Never, TextIO, cast
 
 from trtvideo import package_version
 from trtvideo.pipelines.config import PipelineError, ProcessConfig, default_output_path
@@ -158,10 +160,23 @@ def _report_stdout() -> Generator[TextIO, None, None]:
                 os.dup2(reports.fileno(), 1)
 
 
+def _exit_on_sigterm(signum: int, _frame: object) -> Never:
+    # Let the pipeline unwind without a second SIGTERM interrupting cleanup.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
+    owns_sigterm = (
+        argv is None
+        and threading.current_thread() is threading.main_thread()
+        and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    )
     try:
+        if owns_sigterm:
+            signal.signal(signal.SIGTERM, _exit_on_sigterm)
         config = process_config_from_args(args)
         with _report_stdout() as stdout:
             from trtvideo.pipelines.nvcodec import NvcodecPipeline
@@ -169,6 +184,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             NvcodecPipeline(config, stdout=stdout).run()
     except PipelineError as exc:
         parser.exit(1, f"ERROR: {exc}\n")
+    finally:
+        if owns_sigterm:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 if __name__ == "__main__":
