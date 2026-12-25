@@ -929,7 +929,7 @@ def test_resume_verifies_promoted_winner_before_any_skip(tmp_path, tas_evidence,
 preflight_context = preflight_fixtures.context
 
 
-@pytest.mark.parametrize("consumer", ["run-tuned-sweep", "run-tuned-quality"])
+@pytest.mark.parametrize("consumer", [None, "run-tuned-sweep", "run-tuned-quality"])
 def test_resume_requires_preflight_video_until_last_consumer(
     tmp_path, preflight_context, monkeypatch, capsys, consumer
 ):
@@ -941,7 +941,8 @@ def test_resume_requires_preflight_video_until_last_consumer(
     journal = tmp_path / "workflow.json"
     state = WorkflowState(journal, {}, [])
     run_plan(steps, root=tmp_path, state=state, dry_run=False, executor=lambda *_: None)
-    steps.append(Step("consumer", "consumer", consumer, job))
+    if consumer:
+        steps.append(Step("consumer", "consumer", consumer, job))
     video = (
         tmp_path
         / job.directory("tuning")
@@ -967,7 +968,10 @@ def test_resume_requires_preflight_video_until_last_consumer(
         assert step.operation == consumer
         raise subprocess.CalledProcessError(2, consumer)
 
-    with pytest.raises(subprocess.CalledProcessError):
+    if consumer:
+        with pytest.raises(subprocess.CalledProcessError):
+            run_plan(steps, root=tmp_path, state=state, dry_run=False, executor=reached_consumer)
+    else:
         run_plan(steps, root=tmp_path, state=state, dry_run=False, executor=reached_consumer)
     assert "SKIP preflight" in capsys.readouterr().out
 
@@ -980,11 +984,13 @@ def test_preflight_resume_checks_shared_controls_without_intermediate_mp4(
     report = preflight_fixtures.preflight.run_preflight(args)
     job = Job("span.json", "720p", "", "")
     step = Step("preflight", "preflight", "preflight-tas-quality", job)
+    quality = Step("quality", "quality", "run-tuned-quality", job)
+    _produce(quality, tmp_path)
     journal = tmp_path / "workflow.json"
 
     def run(resume):
         run_plan(
-            [step],
+            [step, quality],
             root=tmp_path,
             state=WorkflowState.open(journal, context={}, resume=resume),
             dry_run=False,

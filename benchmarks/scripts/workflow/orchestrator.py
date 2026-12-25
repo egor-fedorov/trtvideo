@@ -247,14 +247,18 @@ class WorkflowState:
                 r["key"] for r in self.completed_steps
             ]:
                 raise WorkflowError("Completed steps do not match workflow plan")
-            video_consumers = {
+            # A partial plan may end at preflight. Only completed winner quality
+            # proves that no further selection will need the shared controls.
+            completed_quality = {
                 step.job.directory("tuning")
-                for step in plan[len(self.completed_steps) :]
-                if step.operation in ("run-tuned-sweep", "run-tuned-quality")
+                for step in plan[: len(self.completed_steps)]
+                if step.operation == "run-tuned-quality"
             }
             for step, record in zip(plan, self.completed_steps, strict=False):
                 actual = _receipt(
-                    step, root, need_preflight_video=step.job.directory("tuning") in video_consumers
+                    step,
+                    root,
+                    need_preflight_video=step.job.directory("tuning") not in completed_quality,
                 )
                 expected = record["receipt"]
                 for key in actual.keys() | expected.keys():
