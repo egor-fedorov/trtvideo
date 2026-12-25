@@ -1,8 +1,11 @@
 import json
+import signal
 from dataclasses import dataclass
 from fractions import Fraction
+from io import StringIO
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -21,7 +24,7 @@ class FakeCompletedProcess:
 @pytest.mark.parametrize("duration", [None, 0, -1])
 def test_clip_requires_verifiable_subtitle_duration(monkeypatch, duration):
     packet = {"stream_index": 1, "pts": 0, "duration": duration}
-    monkeypatch.setattr(video_probe, "_probe_timing", lambda *a, **kw: [packet])
+    monkeypatch.setattr(video_probe, "_subtitle_packets", lambda path: [packet])
     container = ContainerMetadata(subtitle_clocks=((1, Fraction(1, 1000)),))
     with pytest.raises(VideoProbeError, match="subtitle packet timing"):
         video_probe.last_subtitle_end(Path("clip.mkv"), container)
@@ -32,7 +35,7 @@ def test_subtitle_end_uses_each_tracks_own_clock(monkeypatch):
         {"stream_index": 2, "pts": 10, "duration": 8},
         {"stream_index": 4, "pts": 150, "duration": 1},
     ]
-    monkeypatch.setattr(video_probe, "_probe_timing", lambda *a, **kw: packets)
+    monkeypatch.setattr(video_probe, "_subtitle_packets", lambda path: packets)
     container = ContainerMetadata(subtitle_clocks=((2, Fraction(1, 100)), (4, Fraction(1, 1000))))
     assert video_probe.last_subtitle_end(Path("clip.mkv"), container) == Fraction(18, 100)
 
@@ -277,6 +280,7 @@ def test_trusted_clock_keeps_long_final_vfr_hold_without_scanning(monkeypatch):
         pytest.fail("matching header and decoder should not need a packet scan")
 
     monkeypatch.setattr(video_probe.subprocess, "run", unexpected_probe)
+    monkeypatch.setattr(video_probe.subprocess, "Popen", unexpected_probe)
     info = VideoMetadata(
         320, 192, 1, "1/1", 3, start_pts=50, duration_ts=3000, time_base=Fraction(1, 1000)
     )
@@ -285,43 +289,105 @@ def test_trusted_clock_keeps_long_final_vfr_hold_without_scanning(monkeypatch):
     assert video_probe.last_frame_end(path, info, 130, decoded_frames=3) == 3050
 
 
+def _mock_packet_probe(monkeypatch, rows, *, status=0, error=""):
+    process = MagicMock(stdout=StringIO(rows))
+    process.__enter__.return_value = process
+    process.wait.return_value = status
+
+    def run(command, *, stdout, stderr, text):
+        assert command[command.index("-select_streams") + 1] == "V:0"
+        assert command[command.index("-of") + 1] == "csv=p=0"
+        stderr.write(error.encode())
+        return process
+
+    probe = Mock(side_effect=run)
+    monkeypatch.setattr(video_probe.subprocess, "Popen", probe)
+    return probe, process
+
+
+def test_first_pts_uses_visible_reorder_window_from_start(monkeypatch):
+    rows = "-40,40,_D\n" * 24 + "120,40,K_\n80,40,__\n-80,40,_D\n40,40,__\n"
+    # A corrupt packet past the visible prefix must not trigger a scan to EOF.
+    rows += "160,40,__\n" * 13 + "200,40,__C\n"
+    probe, process = _mock_packet_probe(monkeypatch, rows, status=-signal.SIGKILL)
+    info = VideoMetadata(320, 192, 25, "25/1", 0, start_pts=0, time_base=Fraction(1, 1000))
+    with pytest.raises(VideoProbeError, match="expected first video PTS 40"):
+        video_probe.validate_decoded_start(Path("trim.mp4"), info, 120)
+    probe.assert_called_once()
+    assert "-read_intervals" not in probe.call_args.args[0]
+    process.kill.assert_called_once_with()
+    process.wait.assert_called_once_with()
+
+
+@pytest.mark.parametrize("phase", ["read", "wait"])
+def test_packet_probe_stops_child_on_interruption(monkeypatch, phase):
+    _, process = _mock_packet_probe(monkeypatch, "0,40,K_\n")
+    if phase == "read":
+        process.stdout = MagicMock()
+        process.stdout.__iter__.side_effect = SystemExit(143)
+    else:
+        process.wait.side_effect = SystemExit(143)
+    with pytest.raises(SystemExit, match="143"):
+        video_probe._first_packet_pts(Path("trim.mp4"))
+    process.kill.assert_called_once_with()
+    process.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("rows", ["", "-40,40,KD_\n" * 20, "N/A,40,__\n"])
+def test_first_pts_requires_a_visible_timestamp(monkeypatch, rows):
+    _mock_packet_probe(monkeypatch, rows)
+    with pytest.raises(VideoProbeError, match="no presentation timestamps"):
+        video_probe._first_packet_pts(Path("untimed.mp4"))
+
+
 def test_matroska_uses_last_display_packet_even_with_inferred_duration(monkeypatch):
     payload = json.loads(_ffprobe_payload(stream_bit_rate=None, format_bit_rate=None))
     payload["format"]["format_name"] = "matroska,webm"
     payload["streams"][0].update(start_pts=0, duration_ts=3023, nb_frames="3", time_base="1/1000")
-    packets = [
-        {"pts": 0, "duration": 40},
-        {"pts": 80, "duration": 40},
-        {"pts": 40, "duration": 40},
-        {"pts": 120, "flags": "__D"},
-    ]
-
-    def probe(command, **kwargs):
-        result = {"packets": packets} if "-read_intervals" in command else payload
-        return FakeCompletedProcess(0, json.dumps(result))
-
-    monkeypatch.setattr(video_probe.subprocess, "run", probe)
+    monkeypatch.setattr(
+        video_probe.subprocess, "run", lambda *a, **kw: FakeCompletedProcess(0, json.dumps(payload))
+    )
+    probe, _ = _mock_packet_probe(monkeypatch, "0,40,K_\n80,40,__\n40,20,__\n120,N/A,_D\n")
     path = Path("mislabeled.mp4")
     info = video_probe.probe_video(path)
     assert video_probe.last_frame_end(path, info, 80, decoded_frames=3) == 120
+    command = probe.call_args.args[0]
+    assert command[command.index("-read_intervals") + 1] == "0.080000%"
+
+
+def test_suspect_count_checks_visible_packets_and_end_in_one_scan(monkeypatch):
+    rows = "-40,40,KD_\n0,40,___,\n\n80,40,___\n40,20,___\n120,N/A,_D_\n"
+    probe, process = _mock_packet_probe(monkeypatch, rows)
+    info = VideoMetadata(
+        320, 192, 25, "25/1", 5, start_pts=0, duration_ts=120, time_base=Fraction(1, 1000)
+    )
+    assert video_probe.last_frame_end(Path("trim.mp4"), info, 80, decoded_frames=3) == 120
+    probe.assert_called_once()
+    assert "-read_intervals" not in probe.call_args.args[0]
+    process.kill.assert_not_called()
+    process.wait.assert_called_once_with()
 
 
 @pytest.mark.parametrize(
-    "packets, stderr, message",
+    "rows, status, error, message",
     [
-        ([{"pts": 80, "duration": 40}], "partial file", "partial file"),
-        ([{"pts": 80, "duration": 40, "flags": "_C_"}], "", "Corrupt"),
-        ([{"pts": 80, "duration": 40}, {"pts": 120, "duration": 40}], "", "EOF"),
-        ([{"pts": 80}], "", "duration"),
-        ([], "", "EOF"),
+        ("80,40,__\n", 0, "partial file", "partial file"),
+        ("80,40,__\n", 1, "", "Cannot verify"),
+        ("80,40,__\n", -signal.SIGKILL, "", "Cannot verify"),
+        ("80,40\n", 0, "", "Cannot verify"),
+        ("80,40,__C\n", 0, "", "Corrupt"),
+        ("-40,40,KDC\n80,40,___\n", 0, "", "Corrupt"),
+        ("80,40,__\n120,40,__\n", 0, "", "EOF"),
+        ("80,N/A,__\n", 0, "", "duration"),
+        ("80,20,__\n", 0, "", "Incomplete video"),
+        ("40,40,__\n80,40,__\n", 0, "", "frame count"),
+        ("", 0, "", "EOF"),
     ],
 )
-def test_rejects_unconfirmed_packet_tail(monkeypatch, packets, stderr, message):
-    monkeypatch.setattr(
-        video_probe.subprocess,
-        "run",
-        lambda *a, **kw: FakeCompletedProcess(0, json.dumps({"packets": packets}), stderr),
+def test_suspect_count_rejects_unconfirmed_video(monkeypatch, rows, status, error, message):
+    _mock_packet_probe(monkeypatch, rows, status=status, error=error)
+    info = VideoMetadata(
+        320, 192, 25, "25/1", 2, start_pts=80, duration_ts=40, time_base=Fraction(1, 1000)
     )
-    info = VideoMetadata(320, 192, 25, "25/1", 0, start_pts=0, time_base=Fraction(1, 1000))
     with pytest.raises(VideoProbeError, match=message):
-        video_probe.last_frame_end(Path("source.mkv"), info, 80, decoded_frames=3)
+        video_probe.last_frame_end(Path("source.mp4"), info, 80, decoded_frames=1)

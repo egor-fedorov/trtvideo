@@ -201,9 +201,11 @@ are written to the private track. The CV-CUDA conversion path works as follows:
    At EOF, a consistent count and video duration avoid another probe. Otherwise
    the last displayed packet is identified by PTS, not decode order. Matroska
    always uses the packet path because FFprobe may infer a video duration from
-   longer audio. A count mismatch requires corroborating packet count and timing;
-   conflicting evidence fails before publication. This is not a full integrity
-   scan of the input.
+   longer audio. A count mismatch triggers one streaming scan of the selected
+   video track to verify count and timing. Both the start and count checks
+   exclude discard packets, such as MP4 edit-list preroll, without removing
+   them from the decoder input. Conflicting evidence fails before publication.
+   This is not a full integrity scan of the input.
 9. Once the track is closed, FFmpeg aligns the enhanced video and the source
    non-video streams on the same timeline and stream-copies them into the
    staged container, with faststart for MP4/MOV.
