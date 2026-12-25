@@ -742,10 +742,15 @@ def test_rank_promotes_only_if_another_confirmed_candidate_passes_quality(tmp_pa
     candidates = ["vstrt-s2-g0", "vstrt-s3-g0", "vstrt-s4-g0", "vstrt-s2-g1"]
     for candidate_id in candidates if reject_all else candidates[:1]:
         evidence_path = tmp_path / "artefacts" / f"{candidate_id}-failure.json"
+        candidate = contract.candidate(candidate_id)
+        run = (
+            candidate_directory(sweep_dir, candidate)
+            / "confirmation/performance/run-01/manifest.json"
+        )
         _write_json(
             evidence_path,
             {
-                "document_type": "inference-parity",
+                "document_type": "product-output-parity",
                 "status": "invalid",
                 "workload_id": workload["id"],
                 "variant": "1080p",
@@ -753,14 +758,17 @@ def test_rank_promotes_only_if_another_confirmed_candidate_passes_quality(tmp_pa
                     {
                         "implementation": PRODUCTS["vstrt"],
                         "status": "invalid",
-                        "execution_profile": contract.candidate(candidate_id).execution_profile(),
-                        "errors": ["output frame 1: inference parity failed"],
+                        "execution_profile": candidate.execution_profile(),
+                        "run_manifest": run.relative_to(tmp_path).as_posix(),
+                        "run_manifest_sha256": hashlib.sha256(run.read_bytes()).hexdigest(),
+                        "output_sha256": "f" * 64,
+                        "errors": ["PSNR below threshold"],
                     }
                 ],
             },
         )
         rejected[candidate_id] = {
-            "reason": "output frame 1: inference parity failed",
+            "reason": "PSNR below threshold",
             "evidence": evidence_path.relative_to(tmp_path).as_posix(),
         }
 

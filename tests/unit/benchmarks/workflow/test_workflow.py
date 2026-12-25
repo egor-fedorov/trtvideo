@@ -887,6 +887,9 @@ tas_evidence = tuned_fixtures.tas_evidence
 
 def test_resume_verifies_promoted_winner_before_any_skip(tmp_path, tas_evidence, capsys):
     job = Job("realesrgan_x2plus_madrid.json", "720p", "", "", profile="tuned")
+    (tmp_path / job.manifest).write_bytes(
+        (Path("benchmarks/workloads") / job.manifest).read_bytes()
+    )
     steps = [
         Step("sweep", "sweep", "run-tuned-sweep", job),
         Step("quality", "quality", "run-tuned-quality", job),
@@ -911,7 +914,8 @@ def test_resume_verifies_promoted_winner_before_any_skip(tmp_path, tas_evidence,
     suite = directory / "candidates/tas/tas-nvdec-nelux/confirmation/performance/suite.json"
     manifest = tmp_path / json.loads(suite.read_bytes())["runs"][0]["manifest"]
     steps.append(Step("next", "next", "run-tuned-campaign", job))
-    for target in (failure, directory / "disqualifications.json", suite, manifest):
+    capture = failure.parent / "inference/tas/manifest.json"
+    for target in (failure, capture, directory / "disqualifications.json", suite, manifest):
         original = target.read_bytes()
         target.unlink()
         for change in (None, original + b" "):

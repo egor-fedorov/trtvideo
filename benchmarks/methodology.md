@@ -302,7 +302,11 @@ check for each I/O path. Numeric preprocessing differences are diagnostic and ne
 disqualify a candidate. Sweep FPS is never published as a final product
 comparison. Replay applies the same failure classification: a different
 canonical input or a shared product-path failure cannot justify promotion.
-The recorded reason must match the failed comparison for that candidate.
+For an inference rejection, selection, resume and export check the reference
+and both candidates' capture manifests for the selected profiles. Each input
+frame must have the same digest across all three. Every output error must be
+reproducible from the recorded metrics and workload thresholds. Retain the
+three manifests with the failed report; raw tensors are not needed for replay.
 
 The project is not silently tuned during this search. Its profile is fixed in
 the same contract to the best already verified production configuration:
