@@ -21,13 +21,19 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         const="preserve",
         choices=("preserve", "tonemap"),
-        help="Also check HDR bindings and codec profiles (default when specified: preserve)",
+        help=(
+            "Also check HDR bindings and codec profiles. Preserve (default with --hdr) "
+            "requires 10-bit libx265. SDR and tonemap require libx264."
+        ),
     )
     parser.add_argument(
         "--disk-path",
         type=Path,
         default=Path.cwd(),
-        help="Writable filesystem to inspect (default: current directory)",
+        help=(
+            "Output directory to inspect (default: current directory). "
+            "For a new path, check its nearest existing parent."
+        ),
     )
     return parser
 

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import onnx
 import pytest
 
+from trtvideo.artifacts import locked_directory
 from trtvideo.compatibility.evidence import command_evidence
 from trtvideo.compatibility.workflow import (
     CompatibilityOptions,
@@ -27,7 +28,7 @@ from trtvideo.compatibility.workflow import (
     run_workflow,
     workflow_context,
 )
-from trtvideo.diagnostics.doctor import CheckResult, DoctorReport
+from trtvideo.diagnostics.doctor import CheckResult, DoctorReport, check_disk
 from trtvideo.models.onnx_preparation import preparation_path
 from trtvideo.runtime.build_device import BuildDevice
 
@@ -407,8 +408,7 @@ def test_checkpoint_rejects_odd_custom_input_dimensions(tmp_path: Path) -> None:
 
 
 def test_dry_run_has_no_filesystem_or_gpu_side_effects(tmp_path: Path) -> None:
-    base = _options(tmp_path)
-    options = CompatibilityOptions(**{**base.__dict__, "dry_run": True})
+    options = replace(_options(tmp_path), output_dir=tmp_path / "a/b/report", dry_run=True)
     plan = build_plan(options)
 
     run_workflow(
@@ -417,7 +417,7 @@ def test_dry_run_has_no_filesystem_or_gpu_side_effects(tmp_path: Path) -> None:
         executor=lambda _command: pytest.fail("commands must not run"),
     )
 
-    assert not options.output_dir.exists()
+    assert not (tmp_path / "a").exists()
 
 
 def test_floating_image_rejected_before_doctor_or_build(tmp_path, monkeypatch):
@@ -469,6 +469,97 @@ def _artifact_executor(plan, executed: list[str]):
                 output.write_bytes(f"{step.key}:{output.name}".encode())
 
     return execute
+
+
+def _disk_doctor(*, gpu_id, disk_path):
+    return DoctorReport((check_disk(disk_path),))
+
+
+def test_nested_workspace_checks_existing_parent_then_resumes(tmp_path, capsys):
+    options = replace(_options(tmp_path), output_dir=tmp_path / "a/b/report")
+    plan = build_plan(options)
+    executed = []
+    run_workflow(plan, doctor_runner=_disk_doctor, executor=_artifact_executor(plan, executed))
+    assert executed == [step.key for step in plan.steps[1:]]
+    assert f" at {tmp_path}\n" in capsys.readouterr().err
+    before = plan.paths.state.read_bytes()
+    resumed = build_plan(replace(options, resume=True))
+    run_workflow(
+        resumed, doctor_runner=_disk_doctor, executor=lambda _: pytest.fail("must reuse artifacts")
+    )
+    assert f" at {options.output_dir}\n" in capsys.readouterr().err
+    assert plan.paths.state.read_bytes() == before
+
+
+@pytest.mark.parametrize("suffix", ["", "b/report"])
+def test_workspace_rejects_file_in_output_path(tmp_path, capsys, suffix):
+    file = tmp_path / "a"
+    file.write_bytes(b"keep")
+    plan = build_plan(replace(_options(tmp_path), output_dir=file / suffix))
+    with pytest.raises(CompatibilityWorkflowError, match="doctor did not pass"):
+        run_workflow(plan, doctor_runner=_disk_doctor, executor=lambda _: pytest.fail())
+    assert f"not a directory: {file}" in capsys.readouterr().err
+    assert file.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_nested_workspace_rejects_unrelated_contents(tmp_path, resume):
+    root = tmp_path / "a/b/report"
+    root.mkdir(parents=True)
+    existing = root / "commands.txt"
+    existing.write_bytes(b"keep")
+    plan = build_plan(replace(_options(tmp_path), output_dir=root, resume=resume))
+    error = "Resume state does not exist" if resume else "Output directory is not empty"
+    with pytest.raises(CompatibilityWorkflowError, match=error):
+        run_workflow(plan, doctor_runner=_disk_doctor, executor=lambda _: pytest.fail())
+    assert list(root.iterdir()) == [existing] and existing.read_bytes() == b"keep"
+
+
+def test_nested_workspace_reports_late_write_failure(tmp_path, monkeypatch):
+    root = tmp_path / "a/b/report"
+    plan = build_plan(replace(_options(tmp_path), output_dir=root))
+    mkdir = Path.mkdir
+
+    def deny(path, *args, **kwargs):
+        if path == root:
+            raise PermissionError(f"Permission denied: {path}")
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", deny)
+    with pytest.raises(CompatibilityWorkflowError, match="Permission denied"):
+        run_workflow(plan, doctor_runner=_disk_doctor, executor=lambda _: pytest.fail())
+    assert not (tmp_path / "a").exists()
+
+
+def test_resume_refuses_busy_workspace_and_leaves_report_lock_available(tmp_path):
+    options = replace(_options(tmp_path), output_dir=tmp_path / "a/b/report")
+    plan = build_plan(options)
+    resumed = build_plan(replace(options, resume=True))
+    write = _artifact_executor(plan, [])
+
+    def resume():
+        run_workflow(resumed, doctor_runner=_disk_doctor, executor=lambda _: pytest.fail())
+
+    def execute(command):
+        if command in (plan.steps[1].command, plan.steps[-1].command):
+            before = plan.paths.state.read_bytes()
+            with pytest.raises(CompatibilityWorkflowError, match="Another process"):
+                resume()
+            assert plan.paths.state.read_bytes() == before
+        if command == plan.steps[-1].command:
+            # The compatibility-report subprocess locks the root when publishing.
+            with locked_directory(plan.paths.root, wait=False):
+                write(command)
+        else:
+            write(command)
+
+    run_workflow(plan, doctor_runner=_disk_doctor, executor=execute)
+    with (
+        locked_directory(plan.paths.root),
+        pytest.raises(CompatibilityWorkflowError, match="Another process"),
+    ):
+        resume()
+    resume()
 
 
 @pytest.mark.parametrize(

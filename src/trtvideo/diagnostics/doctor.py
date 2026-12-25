@@ -67,18 +67,44 @@ def check_environment(*, marker: Path = Path("/.dockerenv")) -> CheckResult:
     return CheckResult(component, True, "container detected" if container else "linux x86_64")
 
 
-def check_media_tool(name: str) -> CheckResult:
+def _ffmpeg_encoder(executable: str, hdr_mode: HdrMode | None) -> str:
+    """Check the exact 4:2:0 format used for the container preflight."""
+    encoder, pixel_format = (
+        ("libx265", "yuv420p10le") if hdr_mode == "preserve" else ("libx264", "yuv420p")
+    )
+    completed = run(
+        [executable, "-hide_banner", "-h", f"encoder={encoder}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # FFmpeg can exit successfully with "Codec ... is not recognized".
+    if completed.returncode != 0 or not any(
+        line.lstrip().startswith("Supported pixel formats:") and pixel_format in line.split()
+        for line in completed.stdout.splitlines()
+    ):
+        depth = "10-bit" if hdr_mode == "preserve" else "8-bit"
+        raise RuntimeError(
+            f"Container preflight requires FFmpeg with {encoder} ({depth} {pixel_format})"
+        )
+    return f"{encoder} ({pixel_format})"
+
+
+def check_media_tool(name: str, *, hdr_mode: HdrMode | None = None) -> CheckResult:
     executable = which(name)
     if executable is None:
         return CheckResult(name, False, f"install FFmpeg and put {name} on PATH")
     try:
         completed = run([executable, "-version"], capture_output=True, text=True, check=False)
-    except OSError as exc:
+        lines = completed.stdout.splitlines()
+        if completed.returncode != 0 or not lines:
+            return CheckResult(name, False, completed.stderr.strip() or f"{name} -version failed")
+        version = lines[0]
+        if name == "ffmpeg":
+            version = f"{version}, {_ffmpeg_encoder(executable, hdr_mode)}"
+    except (OSError, RuntimeError) as exc:
         return _failed(name, exc)
-    lines = completed.stdout.splitlines()
-    if completed.returncode != 0 or not lines:
-        return CheckResult(name, False, completed.stderr.strip() or f"{name} -version failed")
-    return CheckResult(name, True, lines[0])
+    return CheckResult(name, True, version)
 
 
 def check_driver(gpu_id: int, *, command_runner: Any = run) -> CheckResult:
@@ -96,11 +122,14 @@ def check_driver(gpu_id: int, *, command_runner: Any = run) -> CheckResult:
             text=True,
             check=False,
         )
+    except FileNotFoundError:
+        return CheckResult("Driver", False, "nvidia-smi was not found on PATH")
     except OSError as exc:
         return _failed("Driver", exc)
     if completed.returncode != 0:
-        detail = completed.stderr.strip() or "nvidia-smi failed"
-        return CheckResult("Driver", False, detail)
+        message = completed.stderr.strip() or completed.stdout.strip()
+        detail = " ".join(message.split()) or f"exit {completed.returncode}"
+        return CheckResult("Driver", False, f"nvidia-smi cannot query GPU {gpu_id}: {detail}")
     versions = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
     if len(versions) != 1:
         return CheckResult("Driver", False, "nvidia-smi returned no unambiguous driver version")
@@ -163,10 +192,12 @@ def check_tensorrt(*, importer: Any = import_module) -> CheckResult:
     return CheckResult("TensorRT", True, version)
 
 
-def check_cvcuda(*, importer: Any = import_module) -> CheckResult:
-    """Create a minimal CV-CUDA stream and device tensor."""
+def check_cvcuda(gpu_id: int, *, importer: Any = import_module) -> CheckResult:
+    """Create a minimal CV-CUDA stream and tensor on the selected GPU."""
     try:
         cvcuda = importer("cvcuda")
+        cudart = importer("cuda.bindings.runtime")
+        checked_values(cudart.cudaSetDevice(gpu_id), "cudaSetDevice")
         stream = cvcuda.Stream()
         tensor = cvcuda.Tensor((1, 1, 1, 3), cvcuda.Type.U8, layout="NHWC")
         if stream is None or tensor is None:
@@ -197,9 +228,16 @@ def check_pynvvideocodec(*, importer: Any = import_module) -> CheckResult:
     """Verify the production Python NVDEC/NVENC binding surface."""
     try:
         module = importer("PyNvVideoCodec")
-        missing = [
-            name for name in ("ThreadedDecoder", "CreateEncoder") if not hasattr(module, name)
-        ]
+        required = (
+            "ThreadedDecoder",
+            "CreateDemuxer",
+            "CreateDecoder",
+            "PacketData",
+            "CreateEncoder",
+        )
+        missing = [name for name in required if not callable(getattr(module, name, None))]
+        if not hasattr(getattr(module, "OutputColorType", None), "NATIVE"):
+            missing.append("OutputColorType.NATIVE")
         if missing:
             raise RuntimeError(f"missing API: {', '.join(missing)}")
     except Exception as exc:
@@ -209,12 +247,15 @@ def check_pynvvideocodec(*, importer: Any = import_module) -> CheckResult:
 
 
 def check_disk(path: Path) -> CheckResult:
-    """Report usable disk capacity for the selected output filesystem."""
+    """Check the output directory or its nearest existing ancestor without creating it."""
     try:
-        resolved = path.expanduser().resolve()
-        if not resolved.is_dir():
-            raise RuntimeError(f"not a directory: {resolved}")
-        if not os.access(resolved, os.W_OK):
+        probe = path.expanduser().absolute()
+        while probe != probe.parent and not probe.exists(follow_symlinks=False):
+            probe = probe.parent
+        if not probe.is_dir():
+            raise RuntimeError(f"not a directory: {probe}")
+        resolved = probe.resolve(strict=True)
+        if not os.access(resolved, os.W_OK | os.X_OK):
             raise RuntimeError(f"directory is not writable: {resolved}")
         usage = disk_usage(resolved)
         if usage.free <= 0:
@@ -275,7 +316,7 @@ def run_doctor(*, gpu_id: int, disk_path: Path, hdr_mode: HdrMode | None = None)
     gpu, cuda, vram = check_cuda(gpu_id)
     checks = (
         check_environment(),
-        check_media_tool("ffmpeg"),
+        check_media_tool("ffmpeg", hdr_mode=hdr_mode),
         check_media_tool("ffprobe"),
         check_driver(gpu_id),
         gpu,
@@ -284,7 +325,7 @@ def run_doctor(*, gpu_id: int, disk_path: Path, hdr_mode: HdrMode | None = None)
         check_driver_library("NVDEC", "libnvcuvid.so.1", "cuvidCreateDecoder"),
         check_driver_library("NVENC", "libnvidia-encode.so.1", "NvEncodeAPICreateInstance"),
         check_pynvvideocodec(),
-        check_cvcuda(),
+        check_cvcuda(gpu_id) if gpu.passed else CheckResult("CV-CUDA", False, gpu.detail),
         *(check_hdr() if hdr_mode else ()),
         *(check_hdr_codecs(gpu_id, hdr_mode, gpu) if hdr_mode else ()),
         vram,
