@@ -4,11 +4,12 @@
 [![CodeQL](https://github.com/egor-fedorov/trtvideo/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/egor-fedorov/trtvideo/actions/workflows/codeql.yml)
 [![Dockerfile Validation](https://github.com/egor-fedorov/trtvideo/actions/workflows/docker-build.yml/badge.svg?branch=main)](https://github.com/egor-fedorov/trtvideo/actions/workflows/docker-build.yml)
 [![Release](https://img.shields.io/github/v/release/egor-fedorov/trtvideo?display_name=tag&sort=semver)](https://github.com/egor-fedorov/trtvideo/releases/latest)
+[![PyPI](https://img.shields.io/pypi/v/trtvideo?label=PyPI)](https://pypi.org/project/trtvideo/)
 [![License](https://img.shields.io/github/license/egor-fedorov/trtvideo)](LICENSE)
 
-GPU-resident TensorRT video upscaling from compressed input to muxed output in
-one Docker command. Raw video frames stay on the GPU from NVDEC through color
-conversion and TensorRT inference to NVENC.
+Upscale video with TensorRT on Linux. Run the [Docker demo](#quick-start)
+or [install from PyPI](#native-linux-with-uv). Raw video frames stay on the
+GPU from NVDEC through color conversion and TensorRT inference to NVENC.
 
 https://github.com/user-attachments/assets/826e16e7-754d-4e27-8094-cb86cbfaf0c6
 
@@ -25,7 +26,7 @@ also shows where throughput was at parity.
 
 ## Contents
 
-- **Run it:** [Docker Quick Start](#quick-start) · [Native Linux with uv](#native-linux-with-uv) · [Demo details](#demo-details)
+- **Run it:** [Docker Quick Start](#quick-start) · [Native Linux with PyPI and uv](#native-linux-with-uv) · [Demo details](#demo-details)
 - **Compare results:** [RTX 4090](#rtx-4090) · [RTX 3090](benchmarks/results/rtx-3090/README.md) · [Scope and alternatives](#scope-and-alternatives)
 - **Use your model:** [Compatibility matrix](#compatibility-matrix) · [Check another model](#check-another-model) · [Docker workflow](#docker-workflow)
 - **Process your video:** [CLI reference](#cli-reference) · [Encoding](#encoding) · [SDR and HDR media contract](#media-contract)
@@ -76,30 +77,57 @@ See the [Docker workflow](#docker-workflow) to prepare your own model.
 
 ## Native Linux With uv
 
-The native path targets **Linux x86_64, Python 3.12 and an NVIDIA GPU**.
-Install the NVIDIA driver with NVDEC/NVENC support (`nvidia-smi`,
-`libnvcuvid.so.1`, `libnvidia-encode.so.1`), FFmpeg including `ffprobe`
-and `libx264`, and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-HEVC output (including HDR preservation) also needs FFmpeg with `libx265`
-for the container preflight; video encoding itself uses NVENC.
-No system TensorRT, CUDA toolkit, Docker daemon or global Python packages are
-required. The TensorRT library download alone is about 3.84 GB; allow additional
-disk space for the unpacked environment and uv cache. Allow access to
-PyPI and NVIDIA's wheel server; the demo also uses the CPU PyTorch index and
-downloads the pinned assets.
+Run on **Linux x86_64 with Python 3.12** without Docker, a system TensorRT
+installation or the CUDA toolkit. For video processing you need:
 
-**Install from PyPI.** For engine building and video processing without
-PyTorch, create a virtual environment in a new directory:
+- An NVIDIA GPU and driver with NVDEC and NVENC support
+  (`nvidia-smi`, `libnvcuvid.so.1`, `libnvidia-encode.so.1`). For HDR, use a
+  driver that can [load PTX](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)
+  from CUDA 13.5.
+- FFmpeg with `ffprobe`, `libx264` and the MP4 muxer's `-movie_timescale`
+  option (tested with FFmpeg 5.1 and 6.1). HEVC output also needs `libx265`
+  for preflight. Video encoding itself uses NVENC.
+- Access to PyPI and NVIDIA's wheel server. The TensorRT download alone is
+  about 3.84 GB. Allow additional space for the environment and download cache.
+
+### Install From PyPI
+
+The base [`trtvideo` package](https://pypi.org/project/trtvideo/) installs
+the CLI without the GPU runtime. Choose an extra for your task:
+
+| Extra | Use it for | PyTorch |
+|---|---|---|
+| `trtvideo[gpu]` | Build TensorRT engines and process videos | Not installed |
+| `trtvideo[export]` | Export checkpoints and prepare ONNX models without installing TensorRT | CPU |
+| `trtvideo[demo]` | Run the demo or combine processing and export | CPU |
+
+In a new directory, use [uv](https://docs.astral.sh/uv/getting-started/installation/)
+to install the GPU runtime and check the host:
 
 ```bash
 uv venv --python 3.12
 uv pip install --python .venv/bin/python 'trtvideo[gpu]==0.8.0'
+.venv/bin/trtvideo --version
 .venv/bin/trtvideo doctor
 ```
 
-**Want to try the demo?** Install `demo` instead of `gpu` or add it to the
-same environment. It includes `gpu` and `export`. The CPU PyTorch builds are
-for model export only; video processing still runs on the GPU.
+**Process your own video.** Build an engine from a [static ONNX model](docs/MODEL_CONTRACT.md)
+matching the input resolution and try the first 30 frames. Skip the build
+if you already have a compatible native engine.
+
+```bash
+.venv/bin/trtvideo build-engine model.onnx --output model.engine
+.venv/bin/trtvideo --engine model.engine --input input.mp4 \
+  --output sample.mp4 --max-frames 30
+```
+
+Remove `--max-frames 30` to process the full video. Native installs use
+TensorRT 11.5.0.63, not the NGC build in Docker. When switching runtimes,
+rebuild from ONNX and keep engines, timing caches and demo directories separate.
+
+**No model yet?** Install `demo` instead of `gpu` or add it to the same
+environment. It includes both `gpu` and `export`. The demo downloads the
+sample clip and weights on first use. Only export uses CPU PyTorch.
 
 ```bash
 uv pip install --python .venv/bin/python --torch-backend cpu 'trtvideo[demo]==0.8.0'
@@ -107,13 +135,20 @@ uv pip install --python .venv/bin/python --torch-backend cpu 'trtvideo[demo]==0.
 ```
 
 The video and validation report are in `.demo-native/output/demo_1440p.mp4`
-and `.demo-native/demo-result.json`. Use `[export]` for conversion only or
-`[gpu,export]` for both. If you use pip instead of uv for `demo` or `export`, first
+and `.demo-native/demo-result.json`. For export only, replace `[demo]` with
+`[export]` in the install command and keep `--torch-backend cpu`.
+
+**Using pip?** In an activated Python 3.12 virtual environment, run
+`python -m pip install 'trtvideo[gpu]==0.8.0'`. For `demo` or `export`, first
 [install the pinned CPU builds of torch and torchvision](docs/TESTING.md#native-package)
 from the PyTorch CPU index, then install the desired extra from PyPI.
 
-**Install from source.** A checkout uses the repository lock and already
-selects the CPU PyTorch index:
+To match the dependency versions tested for a release, use its
+[GPU or demo constraints file](docs/TESTING.md#restore-a-tested-native-environment).
+
+### Install From Source
+
+A checkout uses the repository lock and already selects the CPU PyTorch index:
 
 ```bash
 git clone https://github.com/egor-fedorov/trtvideo.git
@@ -122,9 +157,6 @@ uv run --locked --no-dev --extra gpu trtvideo doctor
 uv run --locked --no-dev --extra demo trtvideo demo --root .demo-native
 ```
 
-Use different engine, timing-cache and demo paths
-for native and Docker installs: the native TensorRT wheel is 11.5.0.63, not
-the NGC build. Rebuild engines from the static ONNX when switching runtimes.
 Published benchmarks and compatibility reports still require their Docker
 environments. On platforms other than Linux x86_64 the `gpu` and `demo`
 extras install only the base CLI, not a working inference stack. WSL is not
